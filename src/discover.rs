@@ -139,6 +139,41 @@ pub fn mac_bundle(_app: &CatalogApp) -> Option<PathBuf> {
     None
 }
 
+/// How to start the desktop app that goes with a command-line tool: next to the tool, named like
+/// it without `-cli` (`figcraft-cli.exe`, `figcraft.exe`); the app in its bundle on macOS; the
+/// Flatpak itself for a tool that runs in one.
+pub fn find_desktop(app: Option<&CatalogApp>, cli: &[String]) -> Option<Vec<String>> {
+    if let [flatpak, run, command, id] = cli {
+        if run == "run" && command.starts_with("--command=") {
+            return Some(vec![flatpak.clone(), run.clone(), id.clone()]);
+        }
+    }
+    if let Some(program) = app.and_then(mac_bundle).and_then(|bundle| bundle_program(&bundle)) {
+        return Some(vec![program.to_string_lossy().into_owned()]);
+    }
+    let tool = Path::new(cli.first()?);
+    let stem = tool.file_stem()?.to_string_lossy();
+    let name = stem.strip_suffix("-cli")?;
+    let desktop = tool.with_file_name(format!("{name}{}", tool.extension().map(|ext| format!(".{}", ext.to_string_lossy())).unwrap_or_default()));
+    desktop.is_file().then(|| vec![desktop.to_string_lossy().into_owned()])
+}
+
+/// The program a macOS app bundle runs: the one its Info.plist names, else the only one there is.
+fn bundle_program(bundle: &Path) -> Option<PathBuf> {
+    let dir = bundle.join("Contents").join("MacOS");
+    let plist = std::fs::read_to_string(bundle.join("Contents").join("Info.plist")).unwrap_or_default();
+    let named =
+        plist.split("<key>CFBundleExecutable</key>").nth(1).and_then(|rest| rest.split("<string>").nth(1)).and_then(|rest| rest.split("</string>").next());
+    if let Some(program) = named.map(|name| dir.join(name.trim())).filter(|program| program.is_file()) {
+        return Some(program);
+    }
+    let programs: Vec<PathBuf> = std::fs::read_dir(&dir).ok()?.flatten().map(|entry| entry.path()).filter(|path| path.is_file()).collect();
+    match programs.as_slice() {
+        [only] => Some(only.clone()),
+        _ => None,
+    }
+}
+
 /// Whether the desktop app is installed but its command-line tool isn't, and the hub can fetch it.
 pub fn cli_fetchable(app: &CatalogApp) -> bool {
     !app.repo.is_empty() && mac_bundle(app).is_some()
@@ -173,5 +208,25 @@ mod tests {
         assert_eq!(cli_names(&app), ["pdfcraft-cli", "printcraft-cli"]);
         let nameless = CatalogApp { id: "newcraft".into(), ..Default::default() };
         assert_eq!(cli_names(&nameless), ["newcraft-cli"]);
+    }
+
+    #[test]
+    fn the_desktop_app_is_next_to_its_tool() {
+        let dir = std::env::temp_dir().join(format!("crafthub-desktop-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let tool = dir.join(paths::exe_name("figcraft-cli"));
+        let app = dir.join(paths::exe_name("figcraft"));
+        std::fs::write(&tool, b"").unwrap();
+        let cli = vec![tool.to_string_lossy().into_owned()];
+        // Not installed with it: nothing to open.
+        assert_eq!(find_desktop(None, &cli), None);
+        std::fs::write(&app, b"").unwrap();
+        assert_eq!(find_desktop(None, &cli), Some(vec![app.to_string_lossy().into_owned()]));
+        // A tool that isn't called `<app>-cli` says nothing about its app.
+        assert_eq!(find_desktop(None, &[app.to_string_lossy().into_owned()]), None);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let flatpak: Vec<String> = ["/usr/bin/flatpak", "run", "--command=figcraft-cli", "com.example.FigCraft"].map(String::from).to_vec();
+        assert_eq!(find_desktop(None, &flatpak).unwrap(), ["/usr/bin/flatpak", "run", "com.example.FigCraft"]);
     }
 }

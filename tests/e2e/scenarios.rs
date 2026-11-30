@@ -24,7 +24,162 @@ pub const ALL: &[Test] = &[
     ("zed_settings_keep_their_comments", zed_settings_keep_their_comments),
     ("an_idle_engine_stops_and_the_next_session_starts_it", an_idle_engine_stops_and_the_next_session_starts_it),
     ("requests_wake_an_idle_engine_on_its_library", requests_wake_an_idle_engine_on_its_library),
+    ("a_live_server_opens_the_app_when_a_command_needs_it", a_live_server_opens_the_app_when_a_command_needs_it),
+    ("a_live_server_is_turned_on_and_off_on_its_own", a_live_server_is_turned_on_and_off_on_its_own),
+    ("a_tool_that_outlives_its_app_does_not_reopen_it_for_lists", a_tool_that_outlives_its_app_does_not_reopen_it_for_lists),
 ];
+
+/// FigCraft's tool keeps running when FigCraft is closed, and reaches it again on each call.
+fn a_tool_that_outlives_its_app_does_not_reopen_it_for_lists() {
+    let hub = TestHub::new("a_tool_that_outlives_its_app_does_not_reopen_it_for_lists");
+    hub.engines_outlive_their_app();
+    let (_, live_port, control) = hub.add_live_app("fake");
+    let mut a = hub.connect("fake-live");
+    a.initialize("client-a");
+    a.tool("app_open", json!({}));
+    hub.wait_for_server(live_port, "the engine", |status| status["engine"]["state"] == "ready");
+    let tools = ["echo", "rendezvous", "announce", "crash", "app_open"];
+    assert_eq!(tool_names(&a.call("tools/list", json!({}))), tools);
+
+    // Closed: the engine still runs, but lists are answered as before, without opening the app.
+    hub.close_app(control);
+    let status = hub.wait_for_server(live_port, "the app to be closed", |status| status["live"]["appOpen"] == false);
+    assert_eq!(status["engine"]["state"], "ready", "{status}");
+    assert_eq!(tool_names(&a.call("tools/list", json!({}))), tools);
+    assert_eq!(a.call("prompts/list", json!({}))["result"], json!({ "prompts": [] }));
+    let mut b = hub.connect("fake-live");
+    assert_eq!(b.initialize("client-b")["serverInfo"]["name"], "fake-engine");
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(hub.app_starts().len(), 1, "lists don't open the app");
+
+    // A command opens it again, and the same engine reaches it.
+    let echoed = b.tool("echo", json!({ "text": "back" }));
+    assert_eq!(content(&echoed)["text"], "back", "{echoed}");
+    assert_eq!(hub.app_starts().len(), 2);
+    assert_eq!(hub.engine_starts().len(), 1);
+}
+
+/// The servers in the test client's settings file.
+fn servers_in(file: &std::path::Path) -> Value {
+    let text = fs::read_to_string(file).unwrap_or_default();
+    serde_json::from_str::<Value>(&text).unwrap_or_else(|e| panic!("not JSON ({e}): {text}"))["mcpServers"].clone()
+}
+
+fn a_live_server_is_turned_on_and_off_on_its_own() {
+    let hub = TestHub::new("a_live_server_is_turned_on_and_off_on_its_own");
+    let client_file = hub.user.join("e2e-client").join("mcp.json");
+    fs::create_dir_all(client_file.parent().unwrap()).unwrap();
+    hub.run(&["clients", "off", "claude-code"]);
+    hub.run(&["clients", "add", "e2e", "--file", arg(&client_file)]);
+    hub.run(&["clients", "on", "e2e"]);
+    let (_, live_port, control) = hub.add_live_app("fake");
+
+    // On: registered under its own name, next to (not instead of) the app's windowless server.
+    hub.run(&["on", "fake-live"]);
+    let servers = servers_in(&client_file);
+    assert_eq!(servers["fake-live"]["args"], json!(["connect", "fake-live"]), "{servers}");
+    assert_eq!(servers["fake"], Value::Null, "the app itself stays off: {servers}");
+    // Its server runs, and the app isn't opened for that, nor for a full round trip.
+    hub.wait_for_server(live_port, "the live server", |status| status["app"] == "fake-live" && status["engine"]["state"] == "idle");
+    let checked = hub.run(&["check", "fake-live"]);
+    assert!(checked.contains("OK") && checked.contains("1 tools"), "{checked}");
+    assert!(hub.app_starts().is_empty());
+    let listed: Value = serde_json::from_str(&hub.run(&["list", "fake-live", "--json"])).unwrap();
+    assert_eq!(listed[0]["state"], "Ready", "{listed}");
+    assert_eq!(listed[0]["liveOf"], "fake", "{listed}");
+    assert_eq!(listed[0]["control"], control, "{listed}");
+
+    // Both at once, each turned off on its own.
+    hub.run(&["on", "fake"]);
+    hub.run(&["off", "fake-live"]);
+    let servers = servers_in(&client_file);
+    assert_eq!(servers["fake-live"], Value::Null, "{servers}");
+    assert_eq!(servers["fake"]["args"], json!(["connect", "fake"]), "{servers}");
+    assert!(!port_in_use(live_port), "the live server still runs");
+
+    // Removing the app forgets its live server too.
+    hub.run(&["on", "fake-live"]);
+    hub.run(&["remove", "fake"]);
+    assert_eq!(servers_in(&client_file), json!({}));
+    assert!(!port_in_use(live_port), "the live server still runs");
+    let said = hub.run_failing(&["on", "fake-live"]);
+    assert!(said.contains("not an app the hub knows"), "{said}");
+}
+
+/// The names of the tools in a `tools/list` answer.
+fn tool_names(answer: &Value) -> Vec<String> {
+    answer["result"]["tools"]
+        .as_array()
+        .unwrap_or_else(|| panic!("a list of tools: {answer}"))
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .map(String::from)
+        .collect()
+}
+
+fn a_live_server_opens_the_app_when_a_command_needs_it() {
+    let hub = TestHub::new("a_live_server_opens_the_app_when_a_command_needs_it");
+    let (_, live_port, control) = hub.add_live_app("fake");
+    let docs = hub.user.join("Docs");
+    fs::create_dir_all(&docs).unwrap();
+    hub.run(&["root", "fake", arg(&docs)]);
+
+    // The first session ever: the app is closed, and the tool can't start without it, so the
+    // session is told to open it, and given app_open alone. Nothing is opened for connecting.
+    let mut a = hub.connect("fake-live");
+    let init = a.initialize("client-a");
+    assert_eq!(init["serverInfo"]["name"], "fake-live", "{init}");
+    assert_eq!(init["capabilities"]["tools"]["listChanged"], true, "{init}");
+    assert!(init["instructions"].as_str().is_some_and(|text| text.contains("app_open") && text.contains("`fake`")), "{init}");
+    assert_eq!(tool_names(&a.call("tools/list", json!({}))), ["app_open"]);
+    assert!(hub.app_starts().is_empty());
+    assert!(hub.engine_starts().is_empty(), "the engine only ran long enough to find the app closed");
+
+    // A command opens the app, with its control port and folders, and the engine attaches to it.
+    let echoed = a.tool("echo", json!({ "text": "hello" }));
+    assert_eq!(content(&echoed)["text"], "hello", "{echoed}");
+    assert_eq!(content(&echoed)["attached"], control, "{echoed}");
+    let opened = hub.app_starts();
+    assert_eq!(opened.len(), 1);
+    let docs = arg(&docs);
+    let port = control.to_string();
+    assert_eq!(opened[0]["args"], json!(["--control", port, "--automation-read-root", docs, "--automation-write-root", docs]));
+    // The tool is not given the folders: attached, the app enforces its own.
+    assert_eq!(hub.engine_args(), ["mcp", "--attach", port.as_str()]);
+    // The engine's tools are not the ones the session was given: it hears so, and lists them again.
+    a.expect("the tools to change", |message| message["method"] == "notifications/tools/list_changed");
+    assert_eq!(tool_names(&a.call("tools/list", json!({}))), ["echo", "rendezvous", "announce", "crash", "app_open"]);
+    let status = hub.status(live_port).expect("the live server answers");
+    assert_eq!(status["live"]["appOpen"], true, "{status}");
+    assert_eq!(status["engine"]["state"], "ready", "{status}");
+
+    // The person closes the app: that is no failure, and nothing opens it again on its own.
+    hub.close_app(control);
+    let status = hub.wait_for_server(live_port, "the engine to rest", |status| status["engine"]["state"] == "idle");
+    assert_eq!(status["live"]["appOpen"], false, "{status}");
+    assert_eq!(status["engine"]["restarts"], 0, "{status}");
+    // Its tools are still listed, from the last time, and so is the engine's answer to initialize.
+    assert_eq!(tool_names(&a.call("tools/list", json!({}))), ["echo", "rendezvous", "announce", "crash", "app_open"]);
+    let mut b = hub.connect("fake-live");
+    let init_b = b.initialize("client-b");
+    assert_eq!(init_b["serverInfo"]["name"], "fake-engine", "{init_b}");
+    assert!(init_b["instructions"].as_str().is_some_and(|text| text.contains("Live hub server")), "{init_b}");
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(hub.app_starts().len(), 1, "listing and connecting don't open the app");
+
+    // The next command opens it again.
+    let echoed = b.tool("echo", json!({ "text": "again" }));
+    assert_eq!(content(&echoed)["text"], "again", "{echoed}");
+    assert_eq!(hub.app_starts().len(), 2);
+    let opened = b.tool("app_open", json!({}));
+    let said = opened["content"][0]["text"].as_str().unwrap_or_default();
+    assert!(said.contains("was open already"), "{opened}");
+
+    // The windowless server says where the app's live server is.
+    let mut c = hub.connect("fake");
+    let init_c = c.initialize("client-c");
+    assert!(init_c["instructions"].as_str().is_some_and(|text| text.contains("`fake-live`")), "{init_c}");
+}
 
 /// What the stand-in engine put in a tool's answer.
 fn content(result: &Value) -> &Value {

@@ -26,7 +26,8 @@ The ArtCraft apps (PhotoCraft, VectorCraft, LightCraft, PdfCraft, FigCraft, Word
 
 - no desktop app has to stay open, and no session starts a copy of its own;
 - sessions see each other's documents, and a photo library opens once for all of them;
-- the apps are registered in your AI clients for you, and kept in step.
+- the apps are registered in your AI clients for you, and kept in step;
+- when you want to watch the work and correct it by hand, an app can also be driven [in its window](#with-the-app-open).
 
 ![The control panel: one row per app, with its folders, port, state and actions](docs/panel.png)
 
@@ -34,7 +35,7 @@ The ArtCraft apps (PhotoCraft, VectorCraft, LightCraft, PdfCraft, FigCraft, Word
 
 - [Quick start](#quick-start)
 - [Install](#install): [update](#update), [uninstall](#uninstall)
-- [Use](#use): [the control panel](#the-control-panel), [command line](#command-line), [let your AI set it up](#let-your-ai-set-it-up), [adding apps](#adding-apps)
+- [Use](#use): [the control panel](#the-control-panel), [command line](#command-line), [with the app open](#with-the-app-open), [let your AI set it up](#let-your-ai-set-it-up), [adding apps](#adding-apps)
 - [Settings](#settings): [AI clients](#ai-clients), [files the engines may use](#files-the-engines-may-use), [ports](#ports), [idle engines](#idle-engines), [photo libraries](#photo-libraries), [language](#language)
 - [How it works](#how-it-works)
 - [Troubleshooting](#troubleshooting)
@@ -112,8 +113,9 @@ crafthub panel     # open the control panel
 | `crafthub list` | Every app: installed or not, its port, and what its server is doing |
 | `crafthub setup` | Add and turn on every installed app that isn't in the hub yet |
 | `crafthub add <app>` | Add one app, for example one you just installed |
-| `crafthub on <app>` / `off <app>` | Turn an app on or off (`all` for every added app) |
+| `crafthub on <app>` / `off <app>` | Turn an app on or off (`all` for every added app); `<app>-live` is its [live server](#with-the-app-open) |
 | `crafthub port <app> <port>` | Move an app's server to another port |
+| `crafthub control <app> <port>` | The control port its live server opens the desktop app with |
 | `crafthub check [<app>]` | A full MCP round trip through the server, as a client would do |
 | `crafthub doctor <app>` | Check everything between the client and the engine, and say what to do |
 | `crafthub restart <app>` | Restart an app's server (`all` for every server that is running) |
@@ -126,6 +128,43 @@ crafthub panel     # open the control panel
 | `crafthub catalog [--update]` | Show which copy of the app list is used, or fetch the current one, signed |
 | `crafthub update-check` | Check GitHub for a newer version of the hub |
 | `crafthub guide` | For AI agents: how to set the hub up for themselves |
+
+### With the app open
+
+The servers are windowless, so what the AI makes is seen only when it is saved and opened. To
+watch it as it is done and correct it by hand, an app can also be driven in its desktop app, open
+on your screen. Its second server, `<app>-live`, does that, next to the windowless one:
+
+```sh
+crafthub on figcraft-live    # or ··· → Also with the app open, in the panel
+```
+
+Then say in the chat which one you mean, for example "in FigCraft Live". A good way to work is to
+start windowless, then ask the AI to save the document and open it in the app.
+
+![The control panel with FigCraft Live and WordCraft Live under their apps, and a row's ··· menu with "Also with the app open"](docs/panel-live.png)
+
+- **It opens the app when a tool needs it**, with a control port (`--control <port>`, 7705 for
+  FigCraft and so on: `crafthub control <app> <port>` changes it), and attaches the app's
+  command-line tool to it. Connecting a session doesn't open it: until then, sessions list the
+  tools from the last time the app was open. The very first time, they get `app_open` alone, then
+  hear that the tools changed.
+- **An app already open on that port is used as it is**, so you can open it yourself, from the
+  ArtCraft launcher for instance, with `--control <port>`. An app opened without it can't be
+  reached: close it, and the next tool call opens it again.
+- **Closing the app is yours to do.** The hub never closes it, and doesn't open it again until a
+  tool needs it.
+- **Files:** the app is opened with the folders the app may use, where it takes them.
+- Sessions share the one window, as they share the engine.
+
+| App | Live server | Kept to folders |
+| --- | --- | --- |
+| FigCraft, VectorCraft, PhotoCraft | yes | yes |
+| DeckCraft, WordCraft, SolidCraft, SoundCraft | yes | no: their desktop apps have no option for it |
+| LightCraft, PdfCraft, GridCraft, Craft Anything | no: their tools' `mcp` can't attach to the app | – |
+
+A custom app gets one when its tool's help names `--attach`, `--connect` or `--bridge`; give its
+desktop app with `crafthub add <id> --cli <tool> --app <app>` when it isn't next to the tool.
 
 ### Let your AI set it up
 
@@ -247,6 +286,7 @@ control panel / crafthub ──────────────────�
 - **`crafthub connect <app>`** is what the AI client launches. It starts the app's server if none is running, so nothing has to be open beforehand, and reconnects by itself when the server restarts.
 - **`crafthub serve <app>`** is the shared server: it runs the engine, forwards each session's requests, returns each answer to whoever asked, and stops the engine when it is [idle](#idle-engines).
 - **Questions from the engine** (a model's answer through sampling, or a question for you through elicitation) go to the session whose request the engine is working on, and are refused rather than sent to the wrong one. When the engine asks which folders it may use (`roots/list`), the server answers with the app's [folders](#files-the-engines-may-use).
+- **`crafthub serve <app>-live`** is a [live server](#with-the-app-open): its engine is the app's tool attached to the desktop app's control port, started when a request needs it, after opening the app. It keeps what the engine listed last time in `~/.crafthub/live`, to answer while the app is closed.
 - **The list of apps** comes from the ArtCraft launcher's signed catalog, so a new app shows up as soon as the launcher knows it, plus the hub's own [extra apps](#adding-apps).
 
 ## Troubleshooting
@@ -269,6 +309,7 @@ Settings, the access token and logs are in `~/.crafthub` (`%USERPROFILE%\.crafth
 Known limits:
 
 - **Some engines can't be kept to a folder:** GridCraft, LightCraft and Craft Anything can open or save any file you can, as when their tools run on their own.
+- **A desktop app's control port is the app's, not the hub's.** A live server's engine reaches the app on it without the hub's token: the app decides who may drive it (PhotoCraft asks for a token, which the hub gives it and its tool). The same goes for its folders: DeckCraft, WordCraft, SolidCraft and SoundCraft can't be opened kept to some, and an app you open yourself uses the folders you open it with.
 - **An older signed catalog passes too:** a signature says who published it, not when. That is as much as the launcher checks.
 - **The update check** is one request a day to github.com, sending nothing but the request itself.
 - **Programs running as you are trusted:** they can read the token, as they can read everything else of yours.

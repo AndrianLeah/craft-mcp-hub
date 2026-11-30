@@ -10,6 +10,13 @@
 #                  the hub passes the same folders to both. Absent: the engine can't be confined
 #   multi_root     those flags may be repeated, for several folders
 #   root_required  the engine has no file access at all without a folder
+#   live           how the tool drives the desktop app instead, for the app's `<app>-live` server:
+#                    args        what follows `<app>-cli`; `{port}` is the app's control port
+#                    roots       the desktop app takes the same folder flags, so the hub opens it
+#                                with the app's folders
+#                    token_file  the flag that takes a file holding the control token, given to
+#                                both the desktop app and the tool
+#                  The hub opens the desktop app with `--control PORT`.
 #
 # An app that isn't listed here is probed when it is added (see `probe` in src/profiles.rs).
 
@@ -20,6 +27,8 @@
 port = 7801
 root_flags = ["--automation-read-root", "--automation-write-root"]
 root_required = true
+# The tool exits when the app isn't open. Bridge mode needs the control token.
+live = { args = ["mcp", "--bridge", "127.0.0.1:{port}"], roots = true, token_file = "--control-token-file" }
 
 [vectorcraft]
 port = 7802
@@ -27,6 +36,8 @@ port = 7802
 args = ["mcp", "--headless"]
 root_flags = ["--automation-read-root", "--automation-write-root"]
 multi_root = true
+# The tool exits when the app isn't open.
+live = { args = ["mcp", "--connect", "127.0.0.1:{port}"], roots = true }
 
 [lightcraft]
 port = 7803
@@ -43,15 +54,21 @@ root_flags = ["--automation-read-root", "--automation-write-root"]
 port = 7805
 root_flags = ["--automation-read-root", "--automation-write-root"]
 multi_root = true
+# The tool exits when the app isn't open.
+live = { args = ["mcp", "--attach", "{port}"], roots = true }
 
 [wordcraft]
 port = 7806
 root_flags = ["--automation-read-root", "--automation-write-root"]
+# The tool starts without the app and reaches it on each call. The app has no folder option.
+live = { args = ["mcp", "--connect", "127.0.0.1:{port}"] }
 
 [deckcraft]
 port = 7807
 root_flags = ["--automation-read-root", "--automation-write-root"]
 multi_root = true
+# The tool exits when the app isn't open. The app has no folder option.
+live = { args = ["mcp", "--connect", "127.0.0.1:{port}"] }
 
 # No folder option in its command-line tool.
 [gridcraft]
@@ -82,6 +99,8 @@ probe = true
 [soundcraft]
 port = 7815
 probe = true
+# The tool starts without the app and reaches it on each call.
+live = { args = ["mcp", "--connect", "127.0.0.1:{port}"] }
 
 [cadcraft]
 port = 7816
@@ -98,6 +117,8 @@ probe = true
 [solidcraft]
 port = 7819
 probe = true
+# The tool starts without the app and reaches it on each call.
+live = { args = ["mcp", "--connect", "127.0.0.1:{port}"] }
 
 [mailcraft]
 port = 7820

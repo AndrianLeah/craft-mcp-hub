@@ -35,6 +35,8 @@ pub enum Mark {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Topic {
     Program,
+    /// A live server's desktop app.
+    App,
     Files,
     /// The port, when something else has it.
     Port,
@@ -89,8 +91,13 @@ pub struct Diagnosis {
 
 /// The checklist's lines before the checks run, by topic and name: what the panel shows as waiting.
 pub fn planned(id: &str) -> Vec<(Topic, String)> {
-    let mut lines = vec![(Topic::Program, "Program".to_string()), (Topic::Files, "Files".to_string())];
-    if Hub::load().app(id).is_some_and(|app| app.installed()) {
+    let app = Hub::load().app(id);
+    let mut lines = vec![(Topic::Program, "Program".to_string())];
+    if app.as_ref().is_some_and(|app| app.live.is_some()) {
+        lines.push((Topic::App, "App".to_string()));
+    }
+    lines.push((Topic::Files, "Files".to_string()));
+    if app.is_some_and(|app| app.installed()) {
         lines.extend([(Topic::Server, "Server".to_string()), (Topic::Engine, "Engine".to_string())]);
     }
     lines.extend(clients::enabled(&Config::load()).iter().map(|client| (Topic::Client, client.name.to_string())));
@@ -159,6 +166,7 @@ pub fn diagnose(id: &str, mut progress: impl FnMut(&[Check])) -> Diagnosis {
 
     catalog(&hub.catalog, &mut out, &mut todo);
     program(&app, &mut out, &mut checks, &mut todo);
+    desktop(&app, &mut out, &mut checks, &mut todo);
     progress(&checks);
     files(&app, &mut out, &mut checks);
     progress(&checks);
@@ -203,6 +211,37 @@ pub fn diagnose(id: &str, mut progress: impl FnMut(&[Check])) -> Diagnosis {
     Diagnosis { checks, report: out.join("\n") }
 }
 
+/// For a live server: the desktop app it opens, and whether it is open.
+fn desktop(app: &App, out: &mut Vec<String>, checks: &mut Vec<Check>, todo: &mut Vec<String>) {
+    let Some(live) = &app.live else { return };
+    let open = control::port_in_use(live.control);
+    match (&live.desktop, open) {
+        (_, true) => {
+            out.push(format!("[OK]  App       open: something listens on its control port {}", live.control));
+            checks.push(Check::new(Topic::App, "App", Mark::Ok, format!("open, on control port {}", live.control)));
+        }
+        (Some(_), false) => {
+            out.push(format!(
+                "[--]  App       not open: the first command that needs it opens it as {}",
+                proc::display_command(&app.desktop_command().unwrap_or_default())
+            ));
+            checks.push(Check::new(Topic::App, "App", Mark::Off, "not open: the first command opens it"));
+        }
+        (None, false) => {
+            out.push("[!!]  App       not open, and its desktop app was not found next to its command-line tool, so the server can't open it".to_string());
+            let name = Hub::load().app(&live.base).map_or_else(|| live.base.clone(), |base| base.name);
+            todo.push(format!(
+                "Open {name} yourself with `--control {}` (in the ArtCraft launcher: its launch options), or tell the hub where it is: crafthub add {} --app <path>.",
+                live.control, live.base
+            ));
+            checks.push(Check::new(Topic::App, "App", Mark::Warn, format!("not found: open it yourself with --control {}", live.control)));
+        }
+    }
+    if live.desktop.is_some() || open {
+        out.push(format!("      Opened by hand, it must be given `--control {}`, and the folders it may use.", live.control));
+    }
+}
+
 /// Reports which files the engine may use: it applies whether or not a server is running.
 fn files(app: &App, out: &mut Vec<String>, checks: &mut Vec<Check>) {
     match app.roots() {
@@ -217,6 +256,10 @@ fn files(app: &App, out: &mut Vec<String>, checks: &mut Vec<Check>) {
         Some(roots) => {
             out.push(format!("[OK]  Files     it may read and write only: {}", roots.join(", ")));
             checks.push(Check::new(Topic::Files, "Files", Mark::Ok, format!("only {}", roots.join(", "))));
+        }
+        None if app.live.is_some() => {
+            out.push("[--]  Files     this desktop app can't be opened restricted to a folder: an AI client can have it use any file you can".to_string());
+            checks.push(Check::new(Topic::Files, "Files", Mark::Off, "it can't be limited to a folder"));
         }
         None => {
             out.push("[--]  Files     this engine can't be restricted to a folder: an AI client can have it use any file you can".to_string());
@@ -384,6 +427,15 @@ fn server(
             out.push(format!("[OK]  Engine    ready: {} (pid {}, restarts: {})", engine.server, engine.pid, engine.restarts));
             match &test {
                 Ok(ok) => checks.push(Check::new(Topic::Engine, "Engine", Mark::Ok, format!("ready, with {} tools", ok.tools))),
+                Err(why) => checks.push(Check::new(Topic::Engine, "Engine", Mark::Fail, format!("doesn't answer: {why}")).fix(Fix::Restart)),
+            }
+        }
+        // A live server's engine waits for a command that needs the desktop app. The round trip
+        // above doesn't open the app: it is answered from what the engine said last time.
+        "idle" if app.live.is_some() => {
+            out.push("[OK]  Engine    waiting: it starts, attached to the app, with the first command that needs the app".to_string());
+            match &test {
+                Ok(_) => checks.push(Check::new(Topic::Engine, "Engine", Mark::Ok, "starts with the first command")),
                 Err(why) => checks.push(Check::new(Topic::Engine, "Engine", Mark::Fail, format!("doesn't answer: {why}")).fix(Fix::Restart)),
             }
         }

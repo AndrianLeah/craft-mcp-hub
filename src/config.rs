@@ -1,5 +1,6 @@
 //! The hub's settings: which apps are set up, on which port, and how custom apps are started.
 
+use crate::profiles::LiveProfile;
 use crate::{files, paths};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -9,6 +10,9 @@ use std::time::Duration;
 /// How many minutes an engine may sit with no session before its server stops it, unless the
 /// settings say otherwise.
 pub const IDLE_STOP_MINUTES: f64 = 10.0;
+
+/// What an app's live server is called, after the app's id: `figcraft-live`.
+pub const LIVE_SUFFIX: &str = "-live";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Config {
@@ -94,12 +98,45 @@ pub struct AppConfig {
     /// hub-wide setting. 0: it keeps running.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_stop_minutes: Option<f64>,
+    /// The desktop app's program, for an app whose desktop app isn't next to its command-line tool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop: Option<String>,
+    /// How the tool attaches to the desktop app, instead of the built-in profile's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attach: Option<LiveProfile>,
+    /// The app's live server (`<app>-live`), once it has been set up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live: Option<LiveConfig>,
+}
+
+/// The ports of an app's live server, which drives the desktop app open on the person's screen.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveConfig {
+    /// The port of the hub's `<app>-live` server.
+    pub port: u16,
+    /// The port of the desktop app's control server: the hub opens the app with `--control` and
+    /// this port, and someone who opens it by hand gives it the same.
+    pub control: u16,
 }
 
 impl Config {
     /// The saved settings; empty when there are none yet or the file can't be read.
     pub fn load() -> Config {
         fs::read_to_string(paths::config_file()).ok().and_then(|text| toml::from_str(&text).ok()).unwrap_or_default()
+    }
+
+    /// The port of a server, by the name it is registered under: an app's, or its live server's.
+    pub fn port_of(&self, server: &str) -> Option<u16> {
+        if let Some(saved) = self.apps.get(server) {
+            return Some(saved.port);
+        }
+        let base = server.strip_suffix(LIVE_SUFFIX)?;
+        Some(self.apps.get(base)?.live?.port)
+    }
+
+    /// Every port the hub has given out: the apps', their live servers' and their desktop apps'.
+    pub fn ports(&self) -> Vec<u16> {
+        self.apps.values().flat_map(|app| [Some(app.port), app.live.map(|live| live.port), app.live.map(|live| live.control)]).flatten().collect()
     }
 
     pub fn save(&self) -> Result<(), String> {
@@ -154,6 +191,33 @@ mod tests {
             let config = Config { idle_stop_minutes: Some(nonsense), ..Config::default() };
             assert_eq!(config.idle_stop("any"), None, "{nonsense}");
         }
+    }
+
+    #[test]
+    fn live_servers_keep_their_ports() {
+        let text = "[apps.figcraft]
+port = 7805
+
+[apps.figcraft.live]
+port = 7905
+control = 7705
+
+[apps.wordcraft]
+port = 7806
+";
+        let config: Config = toml::from_str(text).unwrap();
+        assert_eq!(config.port_of("figcraft"), Some(7805));
+        assert_eq!(config.port_of("figcraft-live"), Some(7905));
+        // Set up for the app alone: no live server yet.
+        assert_eq!(config.port_of("wordcraft-live"), None);
+        assert_eq!(config.port_of("nothing-live"), None);
+        let mut ports = config.ports();
+        ports.sort_unstable();
+        assert_eq!(ports, [7705, 7805, 7806, 7905]);
+        // Written back as it was read.
+        let back: Config = toml::from_str(&toml::to_string_pretty(&config).unwrap()).unwrap();
+        assert_eq!(back.apps["figcraft"].live, Some(LiveConfig { port: 7905, control: 7705 }));
+        assert!(!toml::to_string_pretty(&back).unwrap().contains("[apps.wordcraft.live]"));
     }
 
     #[test]

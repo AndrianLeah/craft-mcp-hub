@@ -48,13 +48,35 @@ pub fn display_command(args: &[String]) -> String {
 /// Starts a program that outlives us and shares nothing with us: no console, no stdio, its own
 /// process group.
 pub fn spawn_detached(program: &Path, args: &[String]) -> io::Result<()> {
+    spawn_detached_in(program, args, &crate::paths::hub_home())
+}
+
+/// Opens a desktop app the way [`spawn_detached`] starts a program, in the app's own folder.
+pub fn open_app(program: &Path, args: &[String]) -> io::Result<()> {
+    let folder = program.parent().filter(|dir| dir.is_dir()).map_or_else(crate::paths::hub_home, Path::to_path_buf);
+    spawn_detached_in(program, args, &folder)
+}
+
+fn spawn_detached_in(program: &Path, args: &[String], dir: &Path) -> io::Result<()> {
     let mut command = Command::new(program);
     command.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    let home = crate::paths::hub_home();
-    if home.is_dir() {
-        command.current_dir(home);
+    if dir.is_dir() {
+        command.current_dir(dir);
     }
     detach(command)
+}
+
+/// Whether a program by this file name is running, as far as the system's process list tells.
+pub fn is_running(file_name: &str) -> bool {
+    if cfg!(windows) {
+        let filter = format!("IMAGENAME eq {file_name}");
+        let listed = run(Path::new("tasklist"), &["/FI", filter.as_str(), "/NH"]);
+        listed.ok && listed.stdout.to_ascii_lowercase().contains(&file_name.to_ascii_lowercase())
+    } else {
+        // `pgrep -x` matches the first 15 characters of the name on Linux.
+        let short: String = file_name.chars().take(15).collect();
+        run(Path::new("pgrep"), &["-x", short.as_str()]).ok
+    }
 }
 
 #[cfg(windows)]

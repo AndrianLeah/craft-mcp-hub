@@ -53,9 +53,50 @@ pub struct ServerSpec {
     /// How long the engine may sit with no session and no request before it is stopped; `None`
     /// keeps it running.
     pub idle_stop: Option<Duration>,
+    /// For a live server: the desktop app it drives.
+    pub live: Option<LiveSpec>,
+    /// More for every session to know, after the engine's own instructions. Asked as each session
+    /// connects, so it follows the hub's settings without a restart.
+    pub note: Option<Note>,
 }
 
 pub type ToolUpdate = Arc<dyn Fn() -> Result<bool, String> + Send + Sync>;
+
+pub type Note = Arc<dyn Fn() -> Option<String> + Send + Sync>;
+
+/// A live server drives the desktop app, open on the person's screen, instead of a windowless
+/// engine: its engine is the app's command-line tool attached to the app's control port.
+///
+/// The app is opened by the first request that needs it, never by a session connecting. Until
+/// then sessions are told what the engine answered the last time (kept in `cache`), or, the very
+/// first time, given `app_open` alone. When the engine comes up with other tools than the ones
+/// told, every session hears that the list changed. Closing the app is the person's call: the
+/// engine then ends (or, for a tool that outlives its app, as FigCraft's does, is no longer asked
+/// for lists), and nothing opens the app again until a request needs it.
+pub struct LiveSpec {
+    /// The app's id, whose windowless server is the other way to work with it.
+    pub base: String,
+    /// The app's name, for what sessions and the log are told.
+    pub name: String,
+    /// The desktop app's control port, where the engine reaches it.
+    pub control: u16,
+    /// How to open the desktop app with its control server on that port; empty when it wasn't found.
+    pub open: Vec<String>,
+    /// Where the engine's last answers to `initialize` and the list requests are kept.
+    pub cache: PathBuf,
+    /// How long the app may take to open its control port.
+    pub open_timeout: Duration,
+}
+
+/// The requests a live server answers from what the engine said last time while the app is closed,
+/// with what to answer when it never said anything: the client capability that announces their
+/// changes, and the empty list.
+const LISTS: [(&str, &str, &str); 4] = [
+    ("tools/list", "tools", "tools"),
+    ("prompts/list", "prompts", "prompts"),
+    ("resources/list", "resources", "resources"),
+    ("resources/templates/list", "resources", "resourceTemplates"),
+];
 
 /// When a server looks for a newer engine program.
 #[derive(Clone, Copy)]
@@ -87,6 +128,35 @@ const LIBRARY_INSTRUCTIONS: &str = "Shared hub server: this engine is shared by 
 It starts with no library open (an empty, temporary session) so the desktop app stays free to open its libraries. \
 To work on the user's photos call library_list to see their libraries, then library_open with the one they mean; \
 library_close releases it. Opening another library restarts the engine for every session.";
+
+/// The requests a live server never opens the desktop app for: they only ask what there is.
+fn lists_only(method: &str) -> bool {
+    LISTS.iter().any(|(list, _, _)| *list == method) || matches!(method, "logging/setLevel" | "completion/complete")
+}
+
+/// Whether a desktop app is closed, asked as its tool has just ended: an app that is closing may
+/// let its tool go a moment before its control port.
+fn app_closed(control: u16) -> bool {
+    for _ in 0..4 {
+        if !control::port_in_use(control) {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
+    false
+}
+
+/// What every session of a live server is told, after the engine's own instructions.
+fn live_instructions(live: &LiveSpec) -> String {
+    format!(
+        "Live hub server: these tools drive {name} open on the user's screen, so the user watches each change and can correct it by hand. \
+         The first tool call that needs the app opens it (app_open opens it at once); it stays open, and closing it is the user's call. \
+         Documents made through the windowless `{base}` server are not in this app: to bring one here, save it to a file there, then \
+         open that file with this server's tools. Use this server when the user wants to see or check the work in the app.",
+        name = live.name,
+        base = live.base
+    )
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EngineState {
@@ -157,7 +227,31 @@ struct Pending {
     client: Arc<Client>,
     orig_id: Value,
     progress_token: Option<Value>,
-    add_library_tools: bool,
+    /// A first page of tools, to which the hub's own tools are added.
+    add_tools: bool,
+}
+
+/// What a live server's engine answered last time, kept on disk.
+#[derive(Default)]
+struct Cache {
+    init: Option<Map<String, Value>>,
+    /// The answers to the requests in [`LISTS`], by method.
+    lists: Map<String, Value>,
+}
+
+impl Cache {
+    fn load(file: &Path) -> Cache {
+        let saved = std::fs::read_to_string(file).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()).unwrap_or_default();
+        Cache {
+            init: saved.get("initialize").and_then(Value::as_object).cloned(),
+            lists: saved.get("lists").and_then(Value::as_object).cloned().unwrap_or_default(),
+        }
+    }
+
+    fn save(&self, file: &Path) -> std::io::Result<()> {
+        let saved = json!({ "initialize": self.init, "lists": self.lists });
+        crate::files::write_atomic(file, serde_json::to_string_pretty(&saved).unwrap_or_default().as_bytes())
+    }
 }
 
 /// A request of the engine's, put to a session.
@@ -193,6 +287,10 @@ struct Shared {
     wake_changed: Condvar,
     stopping: AtomicBool,
     started_at: u64,
+    /// A live server's: what its engine answered last time.
+    cache: Mutex<Cache>,
+    /// Held while a live server opens the desktop app, so that it is opened once.
+    app_gate: Mutex<()>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -232,11 +330,14 @@ pub fn run(spec: ServerSpec) -> i32 {
     };
     log.write(&format!("Server {VERSION} started on 127.0.0.1:{} (pid {})", spec.port, std::process::id()));
 
+    let cache = spec.live.as_ref().map(|live| Cache::load(&live.cache)).unwrap_or_default();
+    // A live server's engine waits for a request that needs it (see `engine_loop`).
+    let first_state = if spec.live.is_some() { EngineState::Idle } else { EngineState::Starting };
     let shared = Arc::new(Shared {
         spec,
         log,
         engine: Mutex::new(Engine {
-            state: EngineState::Starting,
+            state: first_state,
             pid: 0,
             started_at: 0,
             generation: 0,
@@ -265,6 +366,8 @@ pub fn run(spec: ServerSpec) -> i32 {
         wake_changed: Condvar::new(),
         stopping: AtomicBool::new(false),
         started_at: timefmt::now_secs(),
+        cache: Mutex::new(cache),
+        app_gate: Mutex::new(()),
     });
 
     let engine = shared.clone();
@@ -305,6 +408,11 @@ impl Shared {
     /// stopped for being idle waits, without counting as a failure, until something wakes it.
     fn engine_loop(self: Arc<Self>) {
         let mut failures: u32 = 0;
+        // A live server's engine needs the desktop app, which may well be closed: it waits for a
+        // request instead of starting with the server.
+        if let Some(live) = &self.spec.live {
+            self.rest_until_woken("", &format!("The engine starts when a request needs it, opening {} if it isn't open.", live.name));
+        }
         while !self.stopping.load(Ordering::Relaxed) {
             // Any start satisfies a library change asked for before it.
             self.switching.store(false, Ordering::Relaxed);
@@ -320,7 +428,22 @@ impl Shared {
             }
             if self.idling.swap(false, Ordering::SeqCst) {
                 failures = 0;
-                self.rest_until_woken();
+                self.rest_until_woken(
+                    "The engine was stopped for being idle as this request reached it: send it again",
+                    "Engine stopped. It starts again on the next request.",
+                );
+                continue;
+            }
+            // A live server's engine ends when the desktop app is closed. That is the person's
+            // call, not a failure: the app isn't opened again until a request needs it.
+            if let Some(live) = self.spec.live.as_ref().filter(|live| app_closed(live.control)) {
+                failures = 0;
+                lock(&self.engine).last_error = ended.clone();
+                self.log.write(&ended);
+                self.rest_until_woken(
+                    &format!("{} was closed as this request reached it: send it again to open it", live.name),
+                    &format!("{} is not open: the engine waits for a request that needs it.", live.name),
+                );
                 continue;
             }
             self.fail(&ended, EngineState::Failed);
@@ -464,9 +587,10 @@ impl Shared {
         }
     }
 
-    /// After the engine was stopped for being idle: waits until a request (or a library change)
-    /// wakes it.
-    fn rest_until_woken(&self) {
+    /// After the engine was stopped for being idle (or, for a live server, ended with the desktop
+    /// app): waits until a request (or a library change) wakes it. `dropped` is what requests that
+    /// reached it as it ended are told, `note` what the log says.
+    fn rest_until_woken(&self, dropped: &str, note: &str) {
         {
             let mut engine = lock(&self.engine);
             engine.state = EngineState::Idle;
@@ -476,15 +600,19 @@ impl Shared {
         *lock(&self.engine_in) = None;
         self.engine_changed.notify_all();
         // Requests that reached it while it was exiting; there should be none.
-        self.drop_pending("The engine was stopped for being idle as this request reached it: send it again");
-        self.log.write("Engine stopped. It starts again on the next request.");
+        self.drop_pending(dropped);
+        self.log.write(note);
 
         let woken = lock(&self.wake);
         let mut woken = self.wake_changed.wait_while(woken, |woken| !*woken && !self.stopping.load(Ordering::Relaxed)).unwrap_or_else(|p| p.into_inner());
         *woken = false;
         drop(woken);
-        lock(&self.engine).wakeups += 1;
-        self.log.write("Starting the engine again");
+        let first = {
+            let mut engine = lock(&self.engine);
+            engine.wakeups += 1;
+            engine.generation == 0
+        };
+        self.log.write(if first { "Starting the engine" } else { "Starting the engine again" });
     }
 
     /// Waits until the engine is ready, waking it when it was stopped for being idle. Gives up after
@@ -492,6 +620,8 @@ impl Shared {
     fn wait_ready(&self, timeout: Duration) -> Result<MutexGuard<'_, Engine>, String> {
         let deadline = Instant::now() + timeout;
         let mut engine = lock(&self.engine);
+        // The start this wait asked for, by the engine's count of starts when it asked.
+        let mut woken_at: Option<u64> = None;
         loop {
             match engine.state {
                 EngineState::Ready => {
@@ -500,9 +630,16 @@ impl Shared {
                     return Ok(engine);
                 }
                 EngineState::Failed | EngineState::Stopped => return Err(self.not_ready(&engine.last_error)),
+                // A live server's engine that came back to rest has ended with the desktop app:
+                // starting it again would only end it again.
+                EngineState::Idle if self.spec.live.is_some() && woken_at.is_some_and(|asked| engine.generation > asked) => {
+                    return Err(self.not_ready(&engine.last_error));
+                }
+                EngineState::Idle if self.spec.live.is_some() && woken_at.is_some() => {}
                 EngineState::Idle => {
                     *lock(&self.wake) = true;
                     self.wake_changed.notify_all();
+                    woken_at = Some(engine.generation);
                 }
                 EngineState::Starting => {}
             }
@@ -674,6 +811,9 @@ impl Shared {
                     let init = message.get("result").and_then(Value::as_object).cloned().unwrap_or_default();
                     let label = rpc::server_label(&init);
                     self.send_to_engine(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }).to_string());
+                    if self.spec.live.is_some() {
+                        self.remember_engine(&init);
+                    }
                     {
                         let mut engine = lock(&self.engine);
                         engine.init = Some(init);
@@ -684,12 +824,18 @@ impl Shared {
                     self.log.write(&format!("Engine ready: {label}"));
                     return;
                 }
+                if let Some(method) = id.as_str().and_then(|id| id.strip_prefix("hub-list:")) {
+                    if let Some(result) = message.get("result") {
+                        self.remember_list(method, result.clone());
+                    }
+                    return;
+                }
                 let Some(pending) = id.as_u64().and_then(|n| lock(&self.pending).remove(&n)) else { return };
                 self.touch();
                 message.insert("id".to_string(), pending.orig_id.clone());
-                if pending.add_library_tools {
+                if pending.add_tools {
                     if let Some(tools) = message.get_mut("result").and_then(|r| r.get_mut("tools")).and_then(Value::as_array_mut) {
-                        tools.extend(library_tool_defs());
+                        tools.extend(self.own_tools());
                     }
                 }
                 pending.client.send_value(&Value::Object(message));
@@ -937,6 +1083,27 @@ impl Shared {
                 return;
             }
         }
+        let first_page = message.get("params").and_then(|p| p.get("cursor")).is_none_or(Value::is_null);
+        if self.spec.live.is_some() {
+            let tool = message.get("params").and_then(|p| p.get("name")).and_then(Value::as_str);
+            if method == "tools/call" && tool == Some("app_open") {
+                client.send_value(&rpc::result(&id, self.call_app_open()));
+                return;
+            }
+            // Lists never open the app: while it is closed, or the engine isn't running, they are
+            // answered with what the engine said last time.
+            if let Some(answer) = self.answer_without_app(&method, first_page) {
+                client.send_value(&rpc::result(&id, answer));
+                return;
+            }
+            // Anything else acts on the app: it is opened first if it isn't open.
+            if !lists_only(&method) {
+                if let Err(why) = self.ensure_app() {
+                    client.send_value(&rpc::error(&id, -32000, &why));
+                    return;
+                }
+            }
+        }
 
         // A request that arrives while the engine starts (or is woken from idle) waits for it.
         if let Err(why) = self.wait_ready(START_TIMEOUT) {
@@ -944,12 +1111,11 @@ impl Shared {
             return;
         }
         let n = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
-        let first_page = message.get("params").and_then(|p| p.get("cursor")).is_none_or(Value::is_null);
         let mut pending = Pending {
             client: client.clone(),
             orig_id: id.clone(),
             progress_token: None,
-            add_library_tools: self.spec.library_tools && method == "tools/list" && first_page,
+            add_tools: (self.spec.library_tools || self.spec.live.is_some()) && method == "tools/list" && first_page,
         };
         if let Some(meta) = message.get_mut("params").and_then(|p| p.get_mut("_meta")).and_then(Value::as_object_mut) {
             if let Some(token) = meta.get("progressToken").cloned() {
@@ -981,21 +1147,46 @@ impl Shared {
         // Kept to know which of the engine's requests the session can be asked.
         *lock(&client.capabilities) = params.and_then(|p| p.get("capabilities")).and_then(Value::as_object).cloned().unwrap_or_default();
         // Wait for the engine only while it is starting (or woken from idle): when it has failed the
-        // session hears at once.
-        let mut reply = match self.wait_ready(START_TIMEOUT) {
-            Ok(engine) => engine.init.clone().unwrap_or_default(),
-            Err(why) => {
-                self.log.write(&format!("Session {} refused. {why}", client.id));
-                client.send_value(&rpc::error(&id, -32000, &why));
-                return;
+        // session hears at once. A live server doesn't open the desktop app for a session that
+        // connects: it answers as its engine did.
+        let mut reply = if self.spec.live.is_some() {
+            self.live_init()
+        } else {
+            match self.wait_ready(START_TIMEOUT) {
+                Ok(engine) => engine.init.clone().unwrap_or_default(),
+                Err(why) => {
+                    self.log.write(&format!("Session {} refused. {why}", client.id));
+                    client.send_value(&rpc::error(&id, -32000, &why));
+                    return;
+                }
             }
         };
         if let Some(capabilities) = reply.get_mut("capabilities").and_then(Value::as_object_mut) {
             route::keep_routable(capabilities);
+            // The lists a live server answers from the last time may change once the app is open:
+            // the server says so, and the session must listen.
+            if self.spec.live.is_some() {
+                for (_, capability, _) in LISTS {
+                    if let Some(declared) = capabilities.get_mut(capability) {
+                        if !declared.is_object() {
+                            *declared = json!({});
+                        }
+                        declared["listChanged"] = json!(true);
+                    }
+                }
+            }
         }
+        let mut notes: Vec<String> = Vec::new();
         if self.spec.library_tools {
+            notes.push(LIBRARY_INSTRUCTIONS.to_string());
+        }
+        if let Some(live) = &self.spec.live {
+            notes.push(live_instructions(live));
+        }
+        notes.extend(self.spec.note.as_ref().and_then(|note| note()));
+        if !notes.is_empty() {
             let own = reply.get("instructions").and_then(Value::as_str).unwrap_or("");
-            let instructions = format!("{own}\n\n{LIBRARY_INSTRUCTIONS}").trim().to_string();
+            let instructions = format!("{own}\n\n{}", notes.join("\n\n")).trim().to_string();
             reply.insert("instructions".to_string(), json!(instructions));
         }
         client.send_value(&rpc::result(&id, Value::Object(reply)));
@@ -1041,8 +1232,9 @@ impl Shared {
                 "state": engine.state.as_str(),
                 "pid": engine.pid,
                 "startedAt": engine.started_at,
-                // Starting again after an idle stop is not a restart.
-                "restarts": engine.generation.saturating_sub(1 + engine.wakeups),
+                // Starting again after an idle stop is not a restart, and neither is a live server's
+                // first start, which a request wakes too.
+                "restarts": engine.generation.saturating_sub(engine.wakeups + u64::from(self.spec.live.is_none())),
                 "server": engine.init.as_ref().map(rpc::server_label).unwrap_or_default(),
                 "command": proc::display_command(&self.spec.engine),
                 "idleStop": self.spec.idle_stop.map_or(0, |limit| limit.as_secs()),
@@ -1054,7 +1246,233 @@ impl Shared {
             "pending": pending,
             "lastError": engine.last_error,
             "stderrTail": engine.stderr_tail,
+            "live": self.spec.live.as_ref().map(|live| json!({
+                "control": live.control,
+                "appOpen": control::port_in_use(live.control),
+                "open": proc::display_command(&live.open),
+            })),
         })
+    }
+
+    // ------------------------------------------------------------ live servers
+
+    /// What a session is told as it connects to a live server: the engine's answer while it runs,
+    /// else its answer from the last time. The very first time, the engine is started without
+    /// opening the app (some tools start without it); when it can't, the session hears that the
+    /// tools are listed once the app is open.
+    fn live_init(&self) -> Map<String, Value> {
+        if let Some(init) = lock(&self.engine).init.clone() {
+            return init;
+        }
+        if let Some(init) = lock(&self.cache).init.clone() {
+            return init;
+        }
+        if let Some(init) = self.start_without_app() {
+            return init;
+        }
+        let live = self.spec.live.as_ref().expect("a live server");
+        let instructions = format!(
+            "{} is not open yet, and this is the first time this server is used, so its tools are not known yet: \
+             call app_open to open it. Its tools are then listed.",
+            live.name
+        );
+        let init = json!({
+            "protocolVersion": "2025-06-18",
+            "capabilities": { "tools": { "listChanged": true } },
+            "serverInfo": { "name": self.spec.app, "version": VERSION },
+            "instructions": instructions,
+        });
+        init.as_object().cloned().unwrap_or_default()
+    }
+
+    /// Starts the engine without the desktop app and waits until it is ready, or has ended for want
+    /// of the app. Returns its answer to `initialize` when it got ready.
+    fn start_without_app(&self) -> Option<Map<String, Value>> {
+        let deadline = Instant::now() + START_TIMEOUT;
+        let mut engine = lock(&self.engine);
+        let mut woken_at = None;
+        loop {
+            match engine.state {
+                EngineState::Ready => return engine.init.clone(),
+                EngineState::Failed | EngineState::Stopped => return None,
+                EngineState::Idle => match woken_at {
+                    None => {
+                        *lock(&self.wake) = true;
+                        self.wake_changed.notify_all();
+                        woken_at = Some(engine.generation);
+                    }
+                    Some(asked) if engine.generation > asked => return None,
+                    Some(_) => {}
+                },
+                EngineState::Starting => {}
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return None;
+            }
+            engine = self.engine_changed.wait_timeout(engine, (deadline - now).min(Duration::from_millis(200))).unwrap_or_else(|p| p.into_inner()).0;
+        }
+    }
+
+    /// The answer to a list request while the app is closed or the engine isn't running, from what
+    /// the engine said last time, or an empty list. `None` for any other request, and while the
+    /// engine runs attached to the open app. (Some tools keep running when their app is closed.)
+    fn answer_without_app(&self, method: &str, first_page: bool) -> Option<Value> {
+        let live = self.spec.live.as_ref()?;
+        if lock(&self.engine).state == EngineState::Ready && control::port_in_use(live.control) {
+            return None;
+        }
+        let answer = match method {
+            "logging/setLevel" => json!({}),
+            "completion/complete" => json!({ "completion": { "values": [] } }),
+            _ => {
+                let (_, _, field) = LISTS.iter().find(|(list, _, _)| *list == method).filter(|_| first_page)?;
+                let empty = || Value::Object(Map::from_iter([(field.to_string(), json!([]))]));
+                let mut answer = lock(&self.cache).lists.get(method).cloned().unwrap_or_else(empty);
+                if let Some(list) = answer.as_object_mut() {
+                    // A later page can't be had without the engine.
+                    list.remove("nextCursor");
+                }
+                if method == "tools/list" {
+                    if let Some(tools) = answer.get_mut("tools").and_then(Value::as_array_mut) {
+                        tools.extend(self.own_tools());
+                    }
+                }
+                answer
+            }
+        };
+        Some(answer)
+    }
+
+    /// Opens the desktop app unless it is open (something listens on its control port), and waits
+    /// for its control port. Returns whether it was opened now.
+    fn ensure_app(&self) -> Result<bool, String> {
+        let live = self.spec.live.as_ref().expect("a live server");
+        let _one_at_a_time = lock(&self.app_gate);
+        if control::port_in_use(live.control) {
+            return Ok(false);
+        }
+        let Some((program, args)) = live.open.split_first() else {
+            return Err(format!(
+                "{name} is not open, and the hub can't open it: its desktop app was not found. Open it with `--control {port}`, \
+                 or tell the hub where it is: crafthub add {base} --app <path>.",
+                name = live.name,
+                port = live.control,
+                base = live.base
+            ));
+        };
+        self.log.write(&format!("Opening {}: {}", live.name, proc::display_command(&live.open)));
+        proc::open_app(Path::new(program), args).map_err(|e| format!("Could not open {}: {e}", live.name))?;
+        let deadline = Instant::now() + live.open_timeout;
+        while Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(250));
+            if control::port_in_use(live.control) {
+                self.log.write(&format!("{} is open, with its control server on port {}", live.name, live.control));
+                return Ok(true);
+            }
+        }
+        let file_name = Path::new(program).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        let hint = if proc::is_running(&file_name) {
+            format!(
+                " It is running, so it was probably open already, without its control server: close it, and the next request opens it again with `--control {}`.",
+                live.control
+            )
+        } else {
+            String::new()
+        };
+        let why = format!("{} did not open its control port {} within {} s.{hint}", live.name, live.control, live.open_timeout.as_secs());
+        self.log.write(&why);
+        Err(why)
+    }
+
+    /// `app_open`: opens the desktop app and attaches the engine to it.
+    fn call_app_open(&self) -> Value {
+        let live = self.spec.live.as_ref().expect("a live server");
+        let opened = match self.ensure_app() {
+            Ok(opened) => opened,
+            Err(why) => return tool_result(true, &why),
+        };
+        match self.wait_ready(START_TIMEOUT) {
+            Ok(_) => {
+                let how = if opened { "is open now" } else { "was open already" };
+                tool_result(
+                    false,
+                    &format!(
+                        "{} {how}, and this server is attached to it (control port {}): its tools act on the window the user sees.",
+                        live.name, live.control
+                    ),
+                )
+            }
+            Err(why) => tool_result(true, &why),
+        }
+    }
+
+    /// The tools the hub adds to the engine's: the library tools, or a live server's `app_open`.
+    fn own_tools(&self) -> Vec<Value> {
+        let mut tools = Vec::new();
+        if self.spec.library_tools {
+            tools.extend(library_tool_defs());
+        }
+        if let Some(live) = &self.spec.live {
+            tools.push(json!({
+                "name": "app_open",
+                "description": format!(
+                    "Opens {} on the user's screen, if it isn't open, and attaches this server to it. Any other tool opens it as well; \
+                     call this one to show the app before working, or when its tools aren't listed yet.",
+                    live.name
+                ),
+                "inputSchema": { "type": "object", "properties": {} },
+                "annotations": { "title": format!("Open {}", live.name), "readOnlyHint": true, "openWorldHint": false },
+            }));
+        }
+        tools
+    }
+
+    /// Keeps the engine's answer to `initialize`, and asks it for its lists, to answer from while
+    /// the app is closed.
+    fn remember_engine(&self, init: &Map<String, Value>) {
+        let declared = init.get("capabilities").and_then(Value::as_object).cloned().unwrap_or_default();
+        {
+            let mut cache = lock(&self.cache);
+            cache.init = Some(init.clone());
+            // A list the engine no longer has is no longer told.
+            cache.lists.retain(|method, _| LISTS.iter().any(|(list, capability, _)| list == method && declared.contains_key(*capability)));
+        }
+        self.save_cache();
+        for (method, capability, _) in LISTS {
+            if declared.contains_key(capability) {
+                self.send_to_engine(&json!({ "jsonrpc": "2.0", "id": format!("hub-list:{method}"), "method": method, "params": {} }).to_string());
+            }
+        }
+    }
+
+    /// Keeps the engine's answer to a list request. When it differs from what sessions were told,
+    /// they hear that the list changed.
+    fn remember_list(&self, method: &str, answer: Value) {
+        let changed = {
+            let mut cache = lock(&self.cache);
+            let changed = cache.lists.get(method) != Some(&answer);
+            cache.lists.insert(method.to_string(), answer);
+            changed
+        };
+        if !changed {
+            return;
+        }
+        self.save_cache();
+        let Some((_, capability, _)) = LISTS.iter().find(|(list, _, _)| *list == method) else { return };
+        // resources/list and resources/templates/list are both announced as the resources changing.
+        let notification = json!({ "jsonrpc": "2.0", "method": format!("notifications/{capability}/list_changed") }).to_string();
+        let sessions: Vec<Arc<Client>> = lock(&self.clients).iter().filter(|c| c.initialized.load(Ordering::Relaxed)).cloned().collect();
+        for session in sessions {
+            session.send(&notification);
+        }
+    }
+
+    fn save_cache(&self) {
+        let Some(live) = &self.spec.live else { return };
+        if let Err(e) = lock(&self.cache).save(&live.cache) {
+            self.log.write(&format!("Could not keep the engine's tools in {}: {e}", live.cache.display()));
+        }
     }
 
     // ------------------------------------------------------------ libraries
@@ -1101,6 +1519,9 @@ impl Shared {
                 match engine.state {
                     EngineState::Ready => return Ok(()),
                     EngineState::Failed => return Err(engine.last_error.clone()),
+                    // A live server's engine, at rest because the desktop app is closed: the next
+                    // start is the new one.
+                    EngineState::Idle if self.spec.live.is_some() => return Ok(()),
                     _ => {}
                 }
             }
