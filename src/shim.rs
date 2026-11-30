@@ -164,7 +164,7 @@ impl Shim {
         while Instant::now() < deadline {
             thread::sleep(Duration::from_millis(500));
             // The server may have come back on another port: the user can move it at any time.
-            let port = Config::load().apps.get(&self.app).map_or(self.port, |saved| saved.port);
+            let port = Config::load().port_of(&self.app).unwrap_or(self.port);
             if !control::port_in_use(port) {
                 continue;
             }

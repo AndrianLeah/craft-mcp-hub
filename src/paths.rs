@@ -36,6 +36,11 @@ pub fn catalog_cache() -> PathBuf {
     hub_home().join("catalog.toml")
 }
 
+/// What the live servers keep: the tools each desktop app had last time, and control tokens.
+pub fn live_dir() -> PathBuf {
+    hub_home().join("live")
+}
+
 /// Where the hub keeps the command-line tools it downloaded itself, one folder per app. On macOS
 /// the ArtCraft launcher installs only the desktop app, so the hub fetches the tool that goes with it.
 pub fn tools_dir() -> PathBuf {

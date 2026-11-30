@@ -11,12 +11,20 @@
 //! - `crash` ends the engine without answering.
 //!
 //! Every answer says which id the engine saw, its process id and the library it has open.
+//!
+//! Started with `mcp --attach PORT`, it is attached to a desktop app instead, as FigCraft's tool
+//! is: it ends at once when nothing listens on the port, and when the app goes away later. Started
+//! with `--control PORT`, it is that desktop app: it listens on the port until it is ended, and
+//! writes its starts down too, marked `app`.
 
 use serde_json::{json, Value};
 use std::fs::OpenOptions;
-use std::io::{BufRead, Write};
+use std::io::{BufRead, Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::thread;
+use std::time::Duration;
 
 /// Set to a file, it makes the test program the engine, which records its starts in that file.
 pub const RECORD_VAR: &str = "CRAFTHUB_E2E_ENGINE";
@@ -30,11 +38,45 @@ Usage: fake-engine mcp [--library DIR] [--automation-read-root DIR]... [--automa
 Repeat either flag to grant access to more folders.
 ";
 
+/// Set, an engine attached to a desktop app keeps running when the app goes away.
+pub const OUTLIVES_APP_VAR: &str = "CRAFTHUB_E2E_OUTLIVES_APP";
+
+fn reach_app(port: u16) -> std::io::Result<TcpStream> {
+    TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), Duration::from_secs(1))
+}
+
+/// The value that follows a flag.
+fn value_of<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+    args.iter().position(|arg| arg == flag).and_then(|i| args.get(i + 1)).map(String::as_str)
+}
+
 pub fn run(record: PathBuf) -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|arg| arg == "--help") {
         print!("{HELP}");
         return ExitCode::SUCCESS;
+    }
+    if args.first().map(String::as_str) != Some("mcp") {
+        if let Some(port) = value_of(&args, "--control").and_then(|port| port.parse().ok()) {
+            return desktop_app(record, port, &args);
+        }
+    }
+    if let Some(port) = value_of(&args, "--attach").and_then(|port| port.parse::<u16>().ok()) {
+        match reach_app(port) {
+            // Ends with the app, as some tools do. Others (FigCraft's) outlive it and reach it
+            // again on each call: so does this one with OUTLIVES_APP_VAR set.
+            Ok(mut app) if std::env::var_os(OUTLIVES_APP_VAR).is_none() => drop(thread::spawn(move || {
+                let mut buffer = [0u8; 64];
+                while matches!(app.read(&mut buffer), Ok(n) if n > 0) {}
+                eprintln!("fake-engine: the app has gone");
+                std::process::exit(4);
+            })),
+            Ok(_) => {}
+            Err(e) => {
+                eprintln!("fake-engine: can't reach the app at 127.0.0.1:{port}: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
     }
     let start = json!({ "pid": std::process::id(), "args": args });
     let written = OpenOptions::new().create(true).append(true).open(&record).and_then(|mut file| file.write_all(format!("{start}\n").as_bytes()));
@@ -45,7 +87,8 @@ pub fn run(record: PathBuf) -> ExitCode {
     eprintln!("fake-engine: started with {}", args.join(" "));
 
     let library = args.iter().position(|arg| arg == "--library").and_then(|i| args.get(i + 1)).cloned();
-    let mut engine = Engine { library, held: None };
+    let attached = value_of(&args, "--attach").and_then(|port| port.parse::<u16>().ok());
+    let mut engine = Engine { library, held: None, attached };
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         if let Ok(message) = serde_json::from_str::<Value>(&line) {
@@ -55,10 +98,36 @@ pub fn run(record: PathBuf) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// The stand-in desktop app: its control server on the port, holding every connection open until
+/// the app is ended.
+fn desktop_app(record: PathBuf, port: u16, args: &[String]) -> ExitCode {
+    let listener = match TcpListener::bind((Ipv4Addr::LOCALHOST, port)) {
+        Ok(listener) => listener,
+        Err(e) => {
+            eprintln!("fake app: can't listen on port {port}: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let start = json!({ "app": true, "pid": std::process::id(), "args": args });
+    let written = OpenOptions::new().create(true).append(true).open(&record).and_then(|mut file| file.write_all(format!("{start}\n").as_bytes()));
+    if written.is_err() {
+        return ExitCode::FAILURE;
+    }
+    for mut connection in listener.incoming().flatten() {
+        thread::spawn(move || {
+            let mut buffer = [0u8; 64];
+            while matches!(connection.read(&mut buffer), Ok(n) if n > 0) {}
+        });
+    }
+    ExitCode::SUCCESS
+}
+
 struct Engine {
     library: Option<String>,
     /// The `rendezvous` call waiting for a second one: its id and text.
     held: Option<(Value, String)>,
+    /// The control port of the desktop app it is attached to.
+    attached: Option<u16>,
 }
 
 fn send(message: &Value) {
@@ -112,6 +181,12 @@ impl Engine {
         let name = params.get("name").and_then(Value::as_str).unwrap_or("");
         let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
         let text = arguments.get("text").and_then(Value::as_str).unwrap_or("").to_string();
+        // Attached, every tool acts on the app, which must be there.
+        if let Some(port) = self.attached {
+            if let Err(e) = reach_app(port) {
+                return answer(&id, json!({ "content": [{ "type": "text", "text": format!("can't reach the app: {e}") }], "isError": true }));
+            }
+        }
         match name {
             "echo" => {
                 if let Some(token) = params.get("_meta").and_then(|meta| meta.get("progressToken")) {
@@ -148,7 +223,7 @@ impl Engine {
     fn reply(&self, id: &Value, text: &str) -> Value {
         json!({
             "content": [{ "type": "text", "text": text }],
-            "structuredContent": { "text": text, "engineId": id, "pid": std::process::id(), "library": self.library },
+            "structuredContent": { "text": text, "engineId": id, "pid": std::process::id(), "library": self.library, "attached": self.attached },
             "isError": false
         })
     }

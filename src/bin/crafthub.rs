@@ -41,6 +41,9 @@ enum Command {
         /// The app's command-line tool, for a custom build or fork
         #[arg(long)]
         cli: Option<String>,
+        /// The desktop app, for its live server, when it isn't next to the command-line tool
+        #[arg(long = "app")]
+        desktop: Option<String>,
         /// Display name
         #[arg(long)]
         name: Option<String>,
@@ -59,12 +62,20 @@ enum Command {
     },
     /// Turn an app off and forget its settings
     Remove { id: String },
-    /// Turn an app on: register it with the AI client and start its server (`all` for every added app)
+    /// Turn an app on: register it with the AI client and start its server (`all` for every added
+    /// app). `<app>-live` is the app's live server, which drives the desktop app open on your screen
     On { app: String },
     /// Turn an app off: remove it from the AI client and stop its server (`all` for every added app)
     Off { app: String },
     /// Move an app's server to another port
     Port { id: String, port: u16 },
+    /// Set the control port the live server opens the desktop app with (`<app> --control PORT`) and
+    /// attaches to: give the app the same one when you open it yourself
+    Control {
+        /// The app, or its live server
+        id: String,
+        port: u16,
+    },
     /// Show or set the folders an app's engine may read and write
     Root {
         id: String,
@@ -174,11 +185,12 @@ fn main() -> ExitCode {
     let ok = match Cli::parse().command {
         Command::List { app, json } => list(app.as_deref(), json),
         Command::Setup => setup(),
-        Command::Add { id, cli, name, like, port, settings, off } => add(&id, AddOptions { cli, name, like, port, settings }, off),
+        Command::Add { id, cli, desktop, name, like, port, settings, off } => add(&id, AddOptions { cli, desktop, name, like, port, settings }, off),
         Command::Remove { id } => done(hub::remove(&id), &format!("{id}: removed")),
         Command::On { app } => each(&app, "on", hub::turn_on),
         Command::Off { app } => each(&app, "off", hub::turn_off),
         Command::Port { id, port } => done(hub::set_port(&id, port), &format!("{id}: port {port}")),
+        Command::Control { id, port } => control_port(&id, port),
         Command::Root { id, dirs, anywhere } => root(&id, dirs, anywhere),
         Command::Check { app } => check(app.as_deref().unwrap_or("all")),
         Command::Doctor { id } => {
@@ -297,6 +309,8 @@ fn list(only: Option<&str>, as_json: bool) -> bool {
                     "id": app.id, "name": app.name, "origin": origin(app), "installed": app.installed(), "added": app.configured,
                     "port": app.port, "state": state.label, "detail": state.detail, "library": state.library,
                     "missingIn": state.partial, "files": app.roots(), "engine": app.engine_command(), "server": state.status,
+                    "liveOf": app.live.as_ref().map(|live| &live.base), "control": app.live.as_ref().map(|live| live.control),
+                    "opensApp": app.desktop_command(), "canGoLive": app.can_go_live(),
                 })
             })
             .collect();
@@ -330,6 +344,14 @@ fn list(only: Option<&str>, as_json: bool) -> bool {
     let new = rows.iter().filter(|(_, s)| s.kind == StateKind::New).count();
     if new > 0 {
         println!("\n{new} installed app(s) not added yet: `crafthub setup` adds and turns them on.");
+    }
+    // The apps whose tool can also drive their open desktop app, and don't do it yet.
+    let set_up: Vec<&str> = rows.iter().filter_map(|(app, _)| app.live.as_ref().map(|live| live.base.as_str())).collect();
+    let can: Vec<&str> =
+        rows.iter().filter(|(app, _)| app.can_go_live() && app.installed() && !set_up.contains(&app.id.as_str())).map(|(app, _)| app.id.as_str()).collect();
+    if only.is_none() && !can.is_empty() {
+        println!("\nAlso with the app open on your screen, to watch and correct the work: {}.", can.join(", "));
+        println!("`crafthub on <app>-live` adds that server next to the windowless one.");
     }
     // What the last check found; `list` itself never goes online.
     if let Some(newer) = update_check::known_newer() {
@@ -409,6 +431,18 @@ fn root(id: &str, dirs: Vec<String>, anywhere: bool) -> bool {
     let message =
         if anywhere { format!("{id}: no restriction, it may use any file you can.") } else { format!("{id}: may read and write {}", dirs.join(", ")) };
     done(hub::set_roots(id, &dirs), &message)
+}
+
+/// `crafthub control`: the port of the desktop app's control server, for the app's live server.
+fn control_port(id: &str, port: u16) -> bool {
+    if !done(hub::set_control(id, port), &format!("{id}: the live server opens the app with --control {port} and attaches to it there.")) {
+        return false;
+    }
+    let base = hub::live_base(id).unwrap_or_else(|| id.to_string());
+    if let Some(live) = Hub::load().app(&hub::live_id(&base)).filter(|live| !live.configured || !clients::registered_anywhere(&live.id)) {
+        println!("It isn't on yet: `crafthub on {}` turns it on.", live.id);
+    }
+    true
 }
 
 /// `crafthub snippet`: the servers as text, for a client whose settings the hub can't edit.
@@ -676,15 +710,18 @@ fn panel() -> bool {
 
 fn serve(id: &str) -> i32 {
     let log = logger::Logger::new(id);
+    // The tool is the app's, for its live server too.
+    let base = hub::live_base(id).unwrap_or_else(|| id.to_string());
     // A tool the hub fetched that has gone missing is fetched again before anything starts. One that
     // is only out of date is updated by the server in the background (`update` below).
-    if Hub::load().app(id).is_some_and(|app| !app.installed() && app.fetchable) {
-        match hub::update_tool(id) {
+    if Hub::load().app(&base).is_some_and(|app| !app.installed() && app.fetchable) {
+        match hub::update_tool(&base) {
             Ok(_) => log.write("Fetched the engine's program"),
             Err(why) => log.write(&format!("Could not fetch the engine's program: {why}")),
         }
     }
-    let Some(app) = Hub::load().app(id) else {
+    let hub = Hub::load();
+    let Some(app) = hub.app(id) else {
         log.write(&format!("`{id}` is not an app the hub knows"));
         return 2;
     };
@@ -692,17 +729,33 @@ fn serve(id: &str) -> i32 {
         log.write(&format!("{} is not installed: its command-line tool was not found", app.name));
         return 2;
     };
-    let updated_id = app.id.clone();
-    let update: server::ToolUpdate = std::sync::Arc::new(move || hub::update_tool(&updated_id));
+    let live = app.live.as_ref().map(|live| server::LiveSpec {
+        base: live.base.clone(),
+        name: hub.app(&live.base).map_or_else(|| app.name.clone(), |base| base.name),
+        control: live.control,
+        open: app.desktop_command().unwrap_or_default(),
+        cache: hub::live_cache_file(&live.base),
+        open_timeout: std::time::Duration::from_secs(60),
+    });
+    // The windowless server tells sessions how to bring the work into the open app, once the app's
+    // live server is set up.
+    let note: Option<server::Note> = app.can_go_live().then(|| {
+        let (id, name) = (app.id.clone(), app.name.clone());
+        let note: server::Note = std::sync::Arc::new(move || hub::live_note(&id, &name));
+        note
+    });
+    let update: server::ToolUpdate = std::sync::Arc::new(move || hub::update_tool(&base));
     server::run(ServerSpec {
         app: app.id.clone(),
         port: app.port,
         engine,
         roots: app.roots().unwrap_or_default(),
-        library_tools: app.profile.library,
+        library_tools: app.profile.library && app.live.is_none(),
         recent: app.recent_files(),
         update: Some(update),
         update_timing: Default::default(),
         idle_stop: app.idle_stop,
+        live,
+        note,
     })
 }

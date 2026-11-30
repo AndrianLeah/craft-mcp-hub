@@ -13,6 +13,7 @@ pub fn text() -> String {
     let apps = hub.apps();
     let on: Vec<&str> = apps.iter().filter(|app| hub::state(app, &registered).is_on()).map(|app| app.id.as_str()).collect();
     let installed = apps.iter().filter(|app| app.installed()).count();
+    let live: Vec<&str> = apps.iter().filter(|app| app.installed() && app.can_go_live()).map(|app| app.id.as_str()).collect();
     let enabled: Vec<&str> = registered.clients().map(|client| client.id).collect();
     let known: Vec<&str> = clients::all_in(&hub.config).iter().map(|client| client.id).collect();
     let list = |items: &[&str]| if items.is_empty() { "none".to_string() } else { items.join(", ") };
@@ -78,6 +79,20 @@ If your servers aren't kept in a JSON or TOML file like that, add them yourself.
 Every app that is on adds its tools to every session, so if the person didn't say which apps they
 want, ask rather than turning all of them on.
 
+### With the app open on the person's screen
+
+Some apps' tools can also drive the desktop app itself, so the person watches the work as it is
+done and corrects it by hand: {live}. Each of those has a second server for that, `<app>-live`,
+turned on and off on its own:
+
+    crafthub on <app>-live
+
+It opens the app (with a control port, `crafthub control <app> <port>`) the first time a tool
+needs it, not when a session connects, and never closes it. Documents made through the windowless
+`<app>` server are not in the app: save them to a file there, then open that file through
+`<app>-live`. Turn it on when the person wants to see or check the work in the app; it adds the
+app's tools a second time to every session.
+
 ## 3. Check, then reload
 
     crafthub check          a full MCP round trip through every app that is on
@@ -102,6 +117,7 @@ person which apps you can now use.
         exe = paths::hub_exe().display(),
         home = paths::hub_home().display(),
         on = list(&on),
+        live = if live.is_empty() { "none of the apps installed here".to_string() } else { live.join(", ") },
         known = list(&known),
         enabled = list(&enabled),
     )

@@ -145,6 +145,8 @@ pub struct TestHub {
     pub user: PathBuf,
     record: PathBuf,
     ports: Mutex<Vec<u16>>,
+    /// Engines attached to a desktop app keep running when the app goes away.
+    outlives_app: std::sync::atomic::AtomicBool,
     bridges: AtomicUsize,
 }
 
@@ -163,6 +165,7 @@ impl TestHub {
             home,
             user,
             ports: Mutex::new(Vec::new()),
+            outlives_app: std::sync::atomic::AtomicBool::new(false),
             bridges: AtomicUsize::new(0),
         }
     }
@@ -201,8 +204,18 @@ impl TestHub {
             .env_remove("CRAFTHUB_CLAUDE")
             .env_remove("CRAFTHUB_INSTALL_DIR")
             .env(engine::RECORD_VAR, &self.record)
+            .env_remove(engine::OUTLIVES_APP_VAR)
             .stdin(Stdio::null());
+        if self.outlives_app.load(Ordering::Relaxed) {
+            command.env(engine::OUTLIVES_APP_VAR, "1");
+        }
         command
+    }
+
+    /// Has the engines started from now on keep running when their desktop app goes away, as
+    /// FigCraft's tool does, and reach it again on each call.
+    pub fn engines_outlive_their_app(&self) {
+        self.outlives_app.store(true, Ordering::Relaxed);
     }
 
     /// Runs `crafthub` with these arguments and returns what it printed. Fails the test when the
@@ -237,6 +250,21 @@ impl TestHub {
         let port = self.on_free_port(|port| ["add", id, "--cli", engine, "--port", port, "--off"].map(String::from).to_vec());
         lock(&self.ports).push(port);
         port
+    }
+
+    /// Adds the stand-in engine as an app started like FigCraft, with the stand-in desktop app as
+    /// its desktop app, and gives its live server (`<id>-live`) and the desktop app's control
+    /// server free ports. Nothing is turned on. Returns the app's port, its live server's and the
+    /// control port.
+    pub fn add_live_app(&self, id: &str) -> (u16, u16, u16) {
+        let engine = arg(self.engine());
+        let port =
+            self.on_free_port(|port| ["add", id, "--cli", engine, "--app", engine, "--like", "figcraft", "--port", port, "--off"].map(String::from).to_vec());
+        let live = format!("{id}-live");
+        let live_port = self.on_free_port(|port| ["port", live.as_str(), port].map(String::from).to_vec());
+        let control = self.on_free_port(|port| ["control", id, port].map(String::from).to_vec());
+        lock(&self.ports).extend([port, live_port]);
+        (port, live_port, control)
     }
 
     pub fn add_app_at(&self, id: &str, port: u16) {
@@ -331,7 +359,24 @@ impl TestHub {
 
     /// Every start of the engine so far, oldest first, each with its process id and arguments.
     pub fn engine_starts(&self) -> Vec<Value> {
+        self.starts().into_iter().filter(|start: &Value| start.get("app").is_none()).collect()
+    }
+
+    /// Every start of the stand-in desktop app so far, oldest first.
+    pub fn app_starts(&self) -> Vec<Value> {
+        self.starts().into_iter().filter(|start: &Value| start.get("app").is_some()).collect()
+    }
+
+    fn starts(&self) -> Vec<Value> {
         fs::read_to_string(&self.record).unwrap_or_default().lines().filter_map(|line| serde_json::from_str(line).ok()).collect()
+    }
+
+    /// Closes the stand-in desktop app, as a person closes the window, and waits for its control
+    /// port to be free.
+    pub fn close_app(&self, control: u16) {
+        let pid = self.app_starts().last().and_then(|start| start["pid"].as_u64()).expect("the app was opened");
+        kill(pid);
+        wait_for("the app to close", || (!port_in_use(control)).then_some(()));
     }
 
     /// The arguments of the engine's latest start.
@@ -385,6 +430,12 @@ impl Drop for TestHub {
     fn drop(&mut self) {
         for port in std::mem::take(&mut *lock(&self.ports)) {
             self.stop_server(port);
+        }
+        // The hub never closes a desktop app it opened: that is the person's call.
+        for start in self.app_starts() {
+            if let Some(pid) = start["pid"].as_u64() {
+                kill(pid);
+            }
         }
         if thread::panicking() {
             self.show_what_happened();

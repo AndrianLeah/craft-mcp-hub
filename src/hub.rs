@@ -3,9 +3,9 @@
 
 use crate::catalog::{self, Catalog, CatalogApp};
 use crate::clients::{self, Snapshot};
-use crate::config::{AppConfig, Config, CustomClient};
+use crate::config::{AppConfig, Config, CustomClient, LiveConfig, LIVE_SUFFIX};
 use crate::control::{self, CheckOk, Probe, Status};
-use crate::profiles::{self, Profile};
+use crate::profiles::{self, LiveProfile, Profile};
 use crate::{discover, fetch, paths, proc, timefmt, VERSION};
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -40,6 +40,27 @@ pub struct App {
     pub idle_stop: Option<Duration>,
     /// The folders chosen for the engine; `None` when none were chosen, an empty list for "anywhere".
     roots: Option<Vec<String>>,
+    /// For an app's live server (`<app>-live`): the desktop app it drives.
+    pub live: Option<Live>,
+}
+
+/// What an app's live server drives: the desktop app, open on the person's screen, which the hub
+/// opens with a control port and the app's command-line tool attaches to.
+#[derive(Debug, Clone)]
+pub struct Live {
+    /// The app this is the live server of.
+    pub base: String,
+    /// The port of the desktop app's control server.
+    pub control: u16,
+    /// How to start the desktop app; `None` when it wasn't found.
+    pub desktop: Option<Vec<String>>,
+    /// How the tool attaches to it.
+    pub attach: LiveProfile,
+}
+
+/// The server name of an app's live server: `figcraft-live`.
+pub fn live_id(base: &str) -> String {
+    format!("{base}{LIVE_SUFFIX}")
 }
 
 impl App {
@@ -52,9 +73,20 @@ impl App {
         self.installed() || self.fetchable
     }
 
-    /// Whether the engine can be told which folders it may read and write.
+    /// Whether the engine can be told which folders it may read and write. For a live server: the
+    /// desktop app, when the hub opens it.
     pub fn confinable(&self) -> bool {
-        !self.profile.root_flags.is_empty()
+        !self.profile.root_flags.is_empty() && self.live.as_ref().is_none_or(|live| live.attach.roots)
+    }
+
+    /// The app whose settings this server uses: the app itself, or the one this is the live server of.
+    pub fn base_id(&self) -> &str {
+        self.live.as_ref().map_or(&self.id, |live| &live.base)
+    }
+
+    /// Whether the app's tool can also drive its desktop app, through a live server.
+    pub fn can_go_live(&self) -> bool {
+        self.live.is_none() && self.profile.live.is_some()
     }
 
     /// The folders the engine may read and write: `None` for an engine that can't be confined,
@@ -77,9 +109,15 @@ impl App {
         Some(roots)
     }
 
-    /// The full command line of the app's windowless MCP engine.
+    /// The full command line of the app's windowless MCP engine; for a live server, the tool
+    /// attached to the desktop app.
     pub fn engine_command(&self) -> Option<Vec<String>> {
         let mut command = self.cli.clone()?;
+        if let Some(live) = &self.live {
+            command.extend(live.attach.args_for(live.control));
+            command.extend(self.token_args());
+            return Some(command);
+        }
         command.extend(self.profile.args.iter().cloned());
         // Always both directions: an engine given one kind of root has no access of the other kind.
         for flag in &self.profile.root_flags {
@@ -91,11 +129,55 @@ impl App {
         Some(command)
     }
 
+    /// For a live server: how the hub opens the desktop app, with its control server on the
+    /// control port and, when it takes them, the app's folders. `None` when it wasn't found.
+    pub fn desktop_command(&self) -> Option<Vec<String>> {
+        let live = self.live.as_ref()?;
+        let mut command = live.desktop.clone()?;
+        command.extend(["--control".to_string(), live.control.to_string()]);
+        if live.attach.roots {
+            for flag in &self.profile.root_flags {
+                for root in self.roots().unwrap_or_default() {
+                    command.push(flag.clone());
+                    command.push(root);
+                }
+            }
+        }
+        command.extend(self.token_args());
+        Some(command)
+    }
+
+    /// The control token's file, given to both the desktop app and the tool, for apps whose
+    /// control server wants one.
+    fn token_args(&self) -> Vec<String> {
+        match self.live.as_ref().and_then(|live| live.attach.token_file.as_ref()) {
+            Some(flag) => vec![flag.clone(), live_token_file(self.base_id()).to_string_lossy().into_owned()],
+            None => Vec::new(),
+        }
+    }
+
     /// The app's settings files that list its recent libraries.
     pub fn recent_files(&self) -> Vec<PathBuf> {
         let base = paths::app_config_dir();
         self.profile.settings.iter().flat_map(|folder| ["ui.json", "recent-catalogs.json"].map(|file| base.join(folder).join(file))).collect()
     }
+}
+
+/// Where a live server keeps the control token of its desktop app (the app makes it when missing).
+pub fn live_token_file(base: &str) -> PathBuf {
+    paths::live_dir().join(format!("{base}.token"))
+}
+
+/// Where a live server keeps what its engine answered last time, to list the tools while the
+/// desktop app is closed.
+pub fn live_cache_file(base: &str) -> PathBuf {
+    paths::live_dir().join(format!("{base}.json"))
+}
+
+/// The ports an app's live server would prefer: its own, and its desktop app's control port.
+fn preferred_live_ports(base_port: u16) -> (Option<u16>, Option<u16>) {
+    let usable = |port: u16| (port >= 1024).then_some(port);
+    (base_port.checked_add(100).and_then(usable), base_port.checked_sub(100).and_then(usable))
 }
 
 /// A stable colour for an app the catalog gives none.
@@ -115,6 +197,34 @@ impl Hub {
     }
 
     fn resolve(&self, id: &str) -> Option<App> {
+        if let Some(live) = id.strip_suffix(LIVE_SUFFIX).and_then(|base| self.resolve_live(base)) {
+            return Some(live);
+        }
+        self.resolve_app(id)
+    }
+
+    /// An app's live server: there is one for every app whose tool can attach to its desktop app;
+    /// it is configured once its ports have been given.
+    fn resolve_live(&self, base: &str) -> Option<App> {
+        let app = self.resolve_app(base)?;
+        let attach = app.profile.live.clone()?;
+        let saved = self.config.apps.get(base);
+        let ports = saved.and_then(|saved| saved.live);
+        let (port, control) = preferred_live_ports(app.port);
+        let given = saved.and_then(|saved| saved.desktop.clone()).filter(|program| Path::new(program).is_file()).map(|program| vec![program]);
+        let desktop = given.or_else(|| app.cli.as_deref().and_then(|cli| discover::find_desktop(self.catalog.get(base), cli)));
+        Some(App {
+            id: live_id(base),
+            name: format!("{} Live", app.name),
+            tagline: format!("Drives the {} window open on your screen", app.name),
+            port: ports.map_or(port.unwrap_or(0), |ports| ports.port),
+            configured: ports.is_some(),
+            live: Some(Live { base: base.to_string(), control: ports.map_or(control.unwrap_or(0), |ports| ports.control), desktop, attach }),
+            ..app
+        })
+    }
+
+    fn resolve_app(&self, id: &str) -> Option<App> {
         let listed = self.catalog.get(id);
         let saved = self.config.apps.get(id);
         if listed.is_none() && saved.is_none() {
@@ -131,6 +241,7 @@ impl Hub {
             profile.root_flags = saved.root_flags.clone().unwrap_or(profile.root_flags);
             profile.multi_root = saved.multi_root.unwrap_or(profile.multi_root);
             profile.root_required = saved.root_required.unwrap_or(profile.root_required);
+            profile.live = saved.attach.clone().or(profile.live);
         }
         let given = saved.map(|s| &s.cli).filter(|cli| !cli.is_empty());
         let cli = match given {
@@ -157,6 +268,7 @@ impl Hub {
             idle_stop: self.config.idle_stop(id),
             // `root` is how one folder was saved before an engine could have several.
             roots: saved.and_then(|s| s.roots.clone().or_else(|| s.root.clone().map(|root| vec![root]))),
+            live: None,
         })
     }
 
@@ -164,11 +276,20 @@ impl Hub {
         self.resolve(id)
     }
 
-    /// Every app: the catalog's in its order, then the custom ones.
+    /// Every app: the catalog's in its order, then the custom ones. An app's live server follows
+    /// it once it has been set up.
     pub fn apps(&self) -> Vec<App> {
         let listed = self.catalog.apps.iter().map(|a| a.id.as_str());
         let custom = self.config.apps.keys().map(String::as_str).filter(|id| self.catalog.get(id).is_none());
-        listed.chain(custom).filter_map(|id| self.resolve(id)).collect()
+        listed
+            .chain(custom)
+            .filter_map(|id| self.resolve_app(id))
+            .flat_map(|app| {
+                let set_up = self.config.apps.get(&app.id).is_some_and(|saved| saved.live.is_some());
+                let live = if set_up { self.resolve_live(&app.id) } else { None };
+                std::iter::once(app).chain(live)
+            })
+            .collect()
     }
 }
 
@@ -308,7 +429,29 @@ fn running_state(app: &App, probe: Probe) -> AppState {
         }
         Probe::Up(status) => {
             let stale = stale(app, &status);
+            let open = status.live.as_ref().is_some_and(|live| live.app_open);
             let mut state = match status.engine.state.as_str() {
+                "ready" if app.live.is_some() && !open => AppState::new(
+                    StateKind::On,
+                    "On",
+                    format!("{} · app closed: it opens on the next command", plural(status.sessions, "session", "sessions")),
+                    "The app was closed. The next command that needs it opens it again.",
+                ),
+                "ready" if app.live.is_some() => {
+                    let tip = format!("Server pid {} · attached to the app on port {}", status.pid, app.live.as_ref().map_or(0, |live| live.control));
+                    AppState::new(StateKind::On, "On", format!("{} · app open", plural(status.sessions, "session", "sessions")), tip)
+                }
+                "idle" if app.live.is_some() => {
+                    let (detail, tip) = if open {
+                        ("app open: attaches on the next request", "The app is open; the server attaches to it on the next request.")
+                    } else {
+                        (
+                            "opens the app when needed",
+                            "The app is not open: the first command that needs it opens it. Until then, sessions list its tools from the last time.",
+                        )
+                    };
+                    AppState::new(StateKind::Ready, "Ready", detail, tip)
+                }
                 "ready" => {
                     let tip = format!("Server pid {} · engine {} (pid {})", status.pid, status.engine.server, status.engine.pid);
                     AppState::new(StateKind::On, "On", plural(status.sessions, "session", "sessions"), tip)
@@ -334,7 +477,10 @@ fn running_state(app: &App, probe: Probe) -> AppState {
 pub fn stale(app: &App, status: &Status) -> bool {
     let expected = proc::display_command(&app.engine_command().unwrap_or_default());
     let idle_stop = app.idle_stop.map_or(0, |limit| limit.as_secs());
-    status.version != VERSION || status.engine.command != expected || status.engine.idle_stop != idle_stop
+    // A live server also opens the desktop app the way it was told when it started.
+    let opens = app.live.is_some().then(|| proc::display_command(&app.desktop_command().unwrap_or_default()));
+    let opened = status.live.as_ref().map(|live| live.open.clone());
+    status.version != VERSION || status.engine.command != expected || status.engine.idle_stop != idle_stop || opens != opened
 }
 
 /// What an idle engine is, in a sentence.
@@ -349,13 +495,38 @@ fn unknown(id: &str) -> String {
     format!("`{id}` is not an app the hub knows. `crafthub list` shows them; a custom build is added with `crafthub add {id} --cli <path>`.")
 }
 
-/// Why this app can't use the port, or `None` when it can.
-pub fn port_conflict(config: &Config, id: &str, port: u16) -> Option<String> {
+/// What each port the hub has given out is for: an app's server, a live server, or a desktop
+/// app's control server (`figcraft-live control`).
+fn port_owners(config: &Config) -> Vec<(String, u16)> {
+    let mut owners = Vec::new();
+    for (id, app) in &config.apps {
+        owners.push((id.clone(), app.port));
+        if let Some(live) = app.live {
+            owners.push((live_id(id), live.port));
+            owners.push((format!("{} control", live_id(id)), live.control));
+        }
+    }
+    owners
+}
+
+/// Why this port can't be given to `owner` (a server, or a live server's `<id> control`), from the
+/// ports the hub has already given out; `None` when it can.
+fn port_taken(config: &Config, owner: &str, port: u16) -> Option<String> {
     if port < 1024 {
         return Some(format!("Port {port} is reserved by the system: use 1024 or higher."));
     }
-    if let Some((other, _)) = config.apps.iter().find(|(other, app)| other.as_str() != id && app.port == port) {
-        return Some(format!("Port {port} is already given to {other}."));
+    let (other, _) = port_owners(config).into_iter().find(|(other, given)| other != owner && *given == port)?;
+    let what = match other.strip_suffix(" control") {
+        Some(live) => format!("the desktop app of {live} (its control port)"),
+        None => other,
+    };
+    Some(format!("Port {port} is already given to {what}."))
+}
+
+/// Why this app can't use the port, or `None` when it can.
+pub fn port_conflict(config: &Config, id: &str, port: u16) -> Option<String> {
+    if let Some(taken) = port_taken(config, id, port) {
+        return Some(taken);
     }
     match control::status(port) {
         Probe::Down => None,
@@ -368,7 +539,8 @@ pub fn port_conflict(config: &Config, id: &str, port: u16) -> Option<String> {
 /// A port for an app: the one it would prefer if no other app has it, else the first one from
 /// 7830 that no app has, no known app uses by default and nothing is listening on.
 pub fn free_port(config: &Config, preferred: Option<u16>) -> u16 {
-    let taken = |port: u16| config.apps.values().any(|a| a.port == port);
+    let given = config.ports();
+    let taken = |port: u16| given.contains(&port);
     if let Some(port) = preferred.filter(|p| !taken(*p)) {
         return port;
     }
@@ -380,6 +552,8 @@ pub fn free_port(config: &Config, preferred: Option<u16>) -> u16 {
 pub struct AddOptions {
     /// The command-line tool of a custom app (or of a catalog app installed somewhere unusual).
     pub cli: Option<String>,
+    /// The desktop app, for one that isn't next to its command-line tool.
+    pub desktop: Option<String>,
     pub name: Option<String>,
     /// Start it like this known app instead of working it out from its help.
     pub like: Option<String>,
@@ -397,6 +571,9 @@ pub fn valid_id(id: &str) -> bool {
 pub fn add(id: &str, options: AddOptions) -> Result<App, String> {
     if !valid_id(id) {
         return Err(format!("`{id}` can't be an app id: use lowercase letters, digits and dashes."));
+    }
+    if id.ends_with(LIVE_SUFFIX) {
+        return Err(format!("`{id}` can't be an app id: names ending in {LIVE_SUFFIX} are for the apps' live servers (`crafthub on <app>{LIVE_SUFFIX}`)."));
     }
     let mut hub = Hub::load();
     let listed = hub.catalog.get(id).cloned();
@@ -422,6 +599,12 @@ pub fn add(id: &str, options: AddOptions) -> Result<App, String> {
     if let Some(name) = options.name {
         saved.name = Some(name);
     }
+    if let Some(desktop) = options.desktop {
+        if !Path::new(&desktop).is_file() {
+            return Err(format!("There is no file at {desktop}."));
+        }
+        saved.desktop = Some(desktop);
+    }
 
     // A custom app, or one whose profile isn't verified, is started the way a known app is
     // (--like) or the way its own help suggests.
@@ -440,6 +623,7 @@ pub fn add(id: &str, options: AddOptions) -> Result<App, String> {
         saved.root_flags = Some(profile.root_flags.clone());
         saved.multi_root = Some(profile.multi_root);
         saved.root_required = Some(profile.root_required);
+        saved.attach = profile.live.clone();
         if profile.library {
             let name = saved.name.clone().or_else(|| listed.as_ref().map(|l| l.name.clone())).unwrap_or_else(|| id.to_string());
             let folders = if options.settings.is_empty() { saved.settings.clone().unwrap_or_else(|| vec![name]) } else { options.settings.clone() };
@@ -561,22 +745,18 @@ pub fn start_server(app: &App) -> Result<(), String> {
     Ok(())
 }
 
-/// Turns an app on: adds it if needed, registers it with the client, starts its server.
+/// Turns an app on: adds it if needed, registers it with the client, starts its server. For an
+/// app's live server the app is added too (not turned on), and the live server given its ports.
 pub fn turn_on(id: &str) -> Result<(), String> {
-    let mut app = Hub::load().app(id).ok_or_else(|| unknown(id))?;
-    if !app.installed() && app.fetchable {
-        let hub = Hub::load();
-        ensure_cli(hub.catalog.get(id).ok_or_else(|| unknown(id))?)?;
-        app = Hub::load().app(id).ok_or_else(|| unknown(id))?;
-    } else if app.installed() {
-        refresh_fetched(&app);
-    }
-    if !app.installed() {
-        return Err(format!("{} is not installed.", app.name));
-    }
-    if !app.configured {
-        app = add(id, AddOptions::default())?;
-    }
+    let app = Hub::load().app(id).ok_or_else(|| unknown(id))?;
+    let app = match &app.live {
+        Some(live) => {
+            let base = live.base.clone();
+            set_up(&base)?;
+            set_up_live(&base, None, None)?
+        }
+        None => set_up(id)?,
+    };
     let config = Config::load();
     if let Some(conflict) = port_conflict(&config, id, app.port) {
         return Err(conflict);
@@ -595,6 +775,77 @@ pub fn turn_on(id: &str) -> Result<(), String> {
     } else {
         Err(format!("{} is on, but could not be registered everywhere.\n{}", app.name, failures.join("\n")))
     }
+}
+
+/// Makes sure an app can be started: its tool is there (fetched first, where the hub fetches it)
+/// and it has been added. Returns it.
+fn set_up(id: &str) -> Result<App, String> {
+    let mut app = Hub::load().app(id).ok_or_else(|| unknown(id))?;
+    if !app.installed() && app.fetchable {
+        let hub = Hub::load();
+        ensure_cli(hub.catalog.get(id).ok_or_else(|| unknown(id))?)?;
+        app = Hub::load().app(id).ok_or_else(|| unknown(id))?;
+    } else if app.installed() {
+        refresh_fetched(&app);
+    }
+    if !app.installed() {
+        return Err(format!("{} is not installed.", app.name));
+    }
+    if !app.configured {
+        app = add(id, AddOptions::default())?;
+    }
+    Ok(app)
+}
+
+/// Gives an app's live server its ports, keeping the ones it has unless others are asked for. The
+/// app must have been added. Returns the live server.
+fn set_up_live(base: &str, port: Option<u16>, control: Option<u16>) -> Result<App, String> {
+    let hub = Hub::load();
+    let app = hub.app(base).ok_or_else(|| unknown(base))?;
+    if app.profile.live.is_none() {
+        return Err(cannot_go_live(&app));
+    }
+    let id = live_id(base);
+    let mut config = hub.config;
+    let saved = config.apps.get(base).ok_or_else(|| format!("{base} has not been added yet: `crafthub add {base}`."))?;
+    let had = saved.live;
+    let (preferred_port, preferred_control) = preferred_live_ports(saved.port);
+    let port = match port.or(had.map(|live| live.port)) {
+        Some(port) => port,
+        None => free_port(&config, preferred_port.filter(|port| !control::port_in_use(*port))),
+    };
+    if let Some(conflict) = port_taken(&config, &id, port) {
+        return Err(conflict);
+    }
+    // Given out before the control port is chosen, so that the two can't be the same.
+    let keep = |config: &mut Config, live: LiveConfig| {
+        if let Some(saved) = config.apps.get_mut(base) {
+            saved.live = Some(live);
+        }
+    };
+    keep(&mut config, LiveConfig { port, control: had.map_or(0, |live| live.control) });
+    let control = match control.or(had.map(|live| live.control)) {
+        Some(control) => control,
+        // The desktop app may already be open on that port: being in use doesn't rule it out.
+        None => free_port(&config, preferred_control),
+    };
+    if let Some(conflict) = port_taken(&config, &format!("{id} control"), control) {
+        return Err(conflict);
+    }
+    let live = LiveConfig { port, control };
+    keep(&mut config, live);
+    if had != Some(live) {
+        config.save()?;
+    }
+    Hub::load().app(&id).ok_or_else(|| unknown(&id))
+}
+
+/// Why an app has no live server.
+fn cannot_go_live(app: &App) -> String {
+    format!(
+        "{}'s command-line tool can't drive the open app: its `mcp` command has no option to attach to it. Its windowless engine (`{}`) is all there is.",
+        app.name, app.id
+    )
 }
 
 /// What to tell someone who turns an app on while no AI client is enabled.
@@ -771,6 +1022,14 @@ pub fn set_port(id: &str, port: u16) -> Result<(), String> {
         return Err(conflict);
     }
     let running = was_running(&app);
+    if let Some(live) = &app.live {
+        if running {
+            control::shutdown(app.port, id);
+        }
+        set_up(&live.base)?;
+        let moved = set_up_live(&live.base, Some(port), None)?;
+        return if running { start_server(&moved) } else { Ok(()) };
+    }
     if !app.configured {
         add(id, AddOptions { port: Some(port), ..Default::default() })?;
     } else {
@@ -788,6 +1047,10 @@ pub fn set_port(id: &str, port: u16) -> Result<(), String> {
 /// Sets the folders an app's engine may read and write. An empty list lifts the restriction, for
 /// an engine that works without one.
 pub fn set_roots(id: &str, dirs: &[String]) -> Result<(), String> {
+    // A live server opens the desktop app with its app's folders.
+    if let Some(base) = live_base(id) {
+        return set_roots(&base, dirs);
+    }
     let app = Hub::load().app(id).ok_or_else(|| unknown(id))?;
     if !app.confinable() {
         return Err(format!("The {} engine can't be restricted to a folder: its command-line tool has no option for it.", app.name));
@@ -808,14 +1071,60 @@ pub fn set_roots(id: &str, dirs: &[String]) -> Result<(), String> {
         saved.roots = Some(dirs.to_vec());
         saved.root = None;
     })?;
-    match Hub::load().app(id) {
+    let hub = Hub::load();
+    // The live server opens the desktop app with the new folders from now on. An app that is
+    // already open keeps the ones it was opened with.
+    if let Some(live) = hub.app(&live_id(id)).filter(|live| live.configured && was_running(live)) {
+        start_server(&live)?;
+    }
+    match hub.app(id) {
         Some(changed) if was_running(&changed) => start_server(&changed),
         _ => Ok(()),
     }
 }
 
-/// Forgets an app: turns it off and drops its settings.
+/// What sessions of an app's windowless server are told about its live server, once it is set up.
+pub fn live_note(id: &str, name: &str) -> Option<String> {
+    Config::load().apps.get(id)?.live?;
+    Some(format!(
+        "The user can also have this work in {name} open on their screen, to watch it and correct it by hand: \
+         save it to a file, then open that file with the tools of the `{live}` server, which drives the app.",
+        live = live_id(id)
+    ))
+}
+
+/// The app a live server belongs to, for the name of one (`figcraft-live`: `figcraft`).
+pub fn live_base(id: &str) -> Option<String> {
+    Hub::load().app(id)?.live.map(|live| live.base)
+}
+
+/// Sets the port of the desktop app's control server, which the live server opens it with and
+/// attaches to. `id` is the app or its live server. The live server is set up if it wasn't, but
+/// not turned on.
+pub fn set_control(id: &str, port: u16) -> Result<(), String> {
+    let base = live_base(id).unwrap_or_else(|| id.to_string());
+    let app = Hub::load().app(&base).ok_or_else(|| unknown(&base))?;
+    if app.profile.live.is_none() {
+        return Err(cannot_go_live(&app));
+    }
+    set_up(&base)?;
+    let changed = set_up_live(&base, None, Some(port))?;
+    if was_running(&changed) {
+        start_server(&changed)?;
+    }
+    Ok(())
+}
+
+/// Forgets an app: turns it and its live server off and drops its settings. For a live server,
+/// only the live server is turned off and forgotten.
 pub fn remove(id: &str) -> Result<(), String> {
+    if let Some(base) = live_base(id) {
+        turn_off(id)?;
+        return edit(&base, |saved| saved.live = None);
+    }
+    if Hub::load().app(&live_id(id)).is_some_and(|live| live.configured) {
+        turn_off(&live_id(id))?;
+    }
     turn_off(id)?;
     let mut config = Config::load();
     config.apps.remove(id);
@@ -876,6 +1185,7 @@ mod tests {
             configured: true,
             idle_stop: None,
             roots: Some(vec!["/photos".into(), "/more".into()]),
+            live: None,
         };
         // PhotoCraft takes one folder: only the first is passed.
         assert_eq!(app.engine_command().unwrap(), ["photocraft-cli", "mcp", "--automation-read-root", "/photos", "--automation-write-root", "/photos"]);
@@ -912,6 +1222,87 @@ mod tests {
         assert_eq!(gridcraft.roots(), None);
     }
 
+    /// FigCraft's live server, as the hub resolves it, with its desktop app at `/apps/figcraft`.
+    fn figcraft_live(roots: Option<Vec<String>>) -> App {
+        let profile = profiles::builtin("figcraft").unwrap().clone();
+        App {
+            id: "figcraft-live".into(),
+            name: "FigCraft Live".into(),
+            tagline: String::new(),
+            origin: Origin::Official,
+            color: [0, 0, 0],
+            cli: Some(vec!["figcraft-cli".into()]),
+            fetchable: false,
+            port: 7905,
+            configured: true,
+            idle_stop: None,
+            roots,
+            live: Some(Live { base: "figcraft".into(), control: 7705, desktop: Some(vec!["/apps/figcraft".into()]), attach: profile.live.clone().unwrap() }),
+            profile,
+        }
+    }
+
+    #[test]
+    fn a_live_server_attaches_to_the_app_it_opens_with_the_folders() {
+        let live = figcraft_live(Some(vec!["/design".into()]));
+        assert_eq!(live.base_id(), "figcraft");
+        assert!(!live.can_go_live());
+        // The tool attaches on the control port, and is not given the folders: it would refuse them.
+        assert_eq!(live.engine_command().unwrap(), ["figcraft-cli", "mcp", "--attach", "7705"]);
+        // The desktop app is, as it enforces them in this mode.
+        assert_eq!(
+            live.desktop_command().unwrap(),
+            ["/apps/figcraft", "--control", "7705", "--automation-read-root", "/design", "--automation-write-root", "/design"]
+        );
+        // Left free on purpose: opened without any.
+        assert_eq!(figcraft_live(Some(Vec::new())).desktop_command().unwrap(), ["/apps/figcraft", "--control", "7705"]);
+
+        // A desktop app with no folder option can't be confined: the files column says so.
+        let mut wordcraft = figcraft_live(Some(vec!["/docs".into()]));
+        wordcraft.profile = profiles::builtin("wordcraft").unwrap().clone();
+        wordcraft.live.as_mut().unwrap().attach = wordcraft.profile.live.clone().unwrap();
+        assert!(!wordcraft.confinable());
+        assert_eq!(wordcraft.roots(), None);
+        assert_eq!(wordcraft.desktop_command().unwrap(), ["/apps/figcraft", "--control", "7705"]);
+
+        // No desktop app found: the server can't open it, but attaches to one opened by hand.
+        let mut missing = figcraft_live(None);
+        missing.live.as_mut().unwrap().desktop = None;
+        assert_eq!(missing.desktop_command(), None);
+        assert!(missing.engine_command().is_some());
+    }
+
+    #[test]
+    fn a_live_server_shares_the_control_token_with_its_app() {
+        let mut photocraft = figcraft_live(Some(vec!["/photos".into()]));
+        photocraft.profile = profiles::builtin("photocraft").unwrap().clone();
+        let live = photocraft.live.as_mut().unwrap();
+        live.base = "photocraft".into();
+        live.attach = photocraft.profile.live.clone().unwrap();
+        let token = live_token_file("photocraft").to_string_lossy().into_owned();
+        let engine = photocraft.engine_command().unwrap();
+        assert_eq!(engine[1..], ["mcp", "--bridge", "127.0.0.1:7705", "--control-token-file", token.as_str()]);
+        let desktop = photocraft.desktop_command().unwrap();
+        assert!(desktop.ends_with(&["--control-token-file".to_string(), token.clone()]), "{desktop:?}");
+    }
+
+    #[test]
+    fn live_ports_are_given_out_once() {
+        let config: Config =
+            toml::from_str("[apps.figcraft]\nport = 7805\n\n[apps.figcraft.live]\nport = 7905\ncontrol = 7705\n\n[apps.wordcraft]\nport = 7806\n").unwrap();
+        assert_eq!(preferred_live_ports(7806), (Some(7906), Some(7706)));
+        assert_eq!(preferred_live_ports(1100), (Some(1200), None));
+        assert!(port_taken(&config, "wordcraft-live", 7905).is_some_and(|why| why.contains("figcraft-live")));
+        let why = port_taken(&config, "wordcraft-live control", 7705).unwrap();
+        assert!(why.contains("desktop app of figcraft-live"), "{why}");
+        // Its own ports are its own.
+        assert_eq!(port_taken(&config, "figcraft-live", 7905), None);
+        assert_eq!(port_taken(&config, "figcraft-live control", 7705), None);
+        assert_eq!(port_taken(&config, "wordcraft-live", 7906), None);
+        // A new app doesn't get them either.
+        assert_eq!(free_port(&config, Some(7905)), free_port(&config, None));
+    }
+
     #[test]
     fn an_idle_engine_is_ready_for_the_next_session() {
         let app = App {
@@ -927,6 +1318,7 @@ mod tests {
             configured: true,
             idle_stop: Some(Duration::from_secs(600)),
             roots: None,
+            live: None,
         };
         let engine = control::EngineStatus {
             state: "idle".into(),

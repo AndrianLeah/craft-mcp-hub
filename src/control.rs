@@ -44,6 +44,19 @@ pub struct Status {
     pub pending: usize,
     pub last_error: String,
     pub stderr_tail: Vec<String>,
+    /// For a live server: the desktop app it drives.
+    pub live: Option<LiveStatus>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LiveStatus {
+    /// The desktop app's control port.
+    pub control: u16,
+    /// Whether something listens on it: the app, open.
+    pub app_open: bool,
+    /// How the server opens the app (empty when it wasn't found).
+    pub open: String,
 }
 
 pub enum Probe {

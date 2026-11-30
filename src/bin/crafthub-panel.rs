@@ -441,6 +441,8 @@ struct Row {
     state: AppState,
     /// For an app whose port another program has: a free one to move it to, as the hub picks them.
     free_port: Option<u16>,
+    /// The app's live server has been set up: it has a row of its own.
+    live_set_up: bool,
 }
 
 /// What a check found: a few words for the row, and the whole answer for its tooltip.
@@ -677,7 +679,8 @@ fn refresh(shared: &Mutex<Shared>) {
         .map(|app| {
             let state = hub::state(&app, &registered);
             let free_port = (state.kind == StateKind::PortBusy).then(|| hub::free_port(&hub.config, None));
-            Row { app, state, free_port }
+            let live_set_up = hub.config.apps.get(&app.id).is_some_and(|saved| saved.live.is_some());
+            Row { app, state, free_port, live_set_up }
         })
         .collect();
     let enabled: Vec<&str> = registered.clients().map(|client| client.id).collect();
@@ -711,7 +714,11 @@ fn worker(shared: Arc<Mutex<Shared>>, jobs: Receiver<Job>, ctx: egui::Context) {
 }
 
 fn run(job: Job, shared: &Mutex<Shared>, ctx: &egui::Context) {
-    let name = |id: &str| lock(shared).rows.iter().find(|r| r.app.id == id).map_or(id.to_string(), |r| r.app.name.clone());
+    let name = |id: &str| {
+        let shown = lock(shared).rows.iter().find(|r| r.app.id == id).map(|r| r.app.name.clone());
+        // A live server that isn't set up yet has no row.
+        shown.unwrap_or_else(|| Hub::load().app(id).map_or_else(|| id.to_string(), |app| app.name))
+    };
     // Says what is going on: in the status line, and next to a spinner in the app's row.
     let busy = |app: Option<&str>, text: String, doing: &str, step: Option<(usize, usize)>| {
         lock(shared).busy = Some(Busy { text, doing: doing.to_string(), app: app.map(str::to_string), step });
@@ -1318,8 +1325,14 @@ impl Panel {
                 Origin::Official => {}
             }
         });
-        let tagline = if app.tagline.is_empty() { app.id.as_str() } else { app.tagline.as_str() };
-        name.label(RichText::new(tagline).size(SMALL_SIZE).color(MUTED)).on_hover_text(tagline);
+        let tagline = if app.live.is_some() {
+            tr!("The app, open on your screen")
+        } else if app.tagline.is_empty() {
+            app.id.clone()
+        } else {
+            app.tagline.clone()
+        };
+        name.label(RichText::new(&tagline).size(SMALL_SIZE).color(MUTED)).on_hover_text(&tagline);
 
         let mut files = cell(ui, second, columns.files.0, columns.files.1, second.height(), inline);
         if columns.compact && app.configured && (app.profile.library || app.confinable()) {
@@ -1380,7 +1393,7 @@ impl Panel {
 
         let actions_x = columns.state + STATE_WIDTH + GAP;
         let mut actions = cell(ui, first, actions_x, columns.width - actions_x - ROW_PAD, first.height(), Layout::right_to_left(Align::Center));
-        self.actions(&mut actions, app, state, wait);
+        self.actions(&mut actions, row, wait);
     }
 
     /// What the engine works on: the open library with its Release button, or the folders it may
@@ -1478,7 +1491,8 @@ impl Panel {
 
     /// The row's buttons, added from the right edge inwards so the main one lines up in every row:
     /// ⋯, Diagnose, and the one that turns the app on or off.
-    fn actions(&mut self, ui: &mut Ui, app: &App, state: &AppState, wait: bool) {
+    fn actions(&mut self, ui: &mut Ui, row: &Row, wait: bool) {
+        let (app, state) = (&row.app, &row.state);
         ui.spacing_mut().item_spacing.x = 6.0;
         // Green means turning on: solid for adding, an outline for turning on again. On the first
         // run, Set up everything is the one solid button, and each row's Add steps back to an outline.
@@ -1496,7 +1510,10 @@ impl Panel {
         }
         let on = state.is_on();
         let custom = app.origin == Origin::Custom;
-        if !(on || custom) {
+        let live = app.live.is_some();
+        // The app's tool can also drive the app open on the screen, and that isn't set up yet.
+        let can_go_live = app.can_go_live() && app.configured && app.installed() && !row.live_set_up;
+        if !(on || custom || live || can_go_live) {
             return;
         }
         let more = ui.add_enabled(!wait, Flat::new("···", Look::Plain).padding(8.0).min_width(29.0)).on_hover_text(tr!("More"));
@@ -1514,8 +1531,20 @@ impl Panel {
                 }
                 ui.separator();
             }
-            // Only an app added by hand can be taken out: the others come back from the catalog.
-            if menu_item(ui, &tr!("Remove from the hub"), RED, (!custom).then(|| tr!("custom apps only")).as_deref(), custom).clicked() {
+            if can_go_live {
+                let about = tr!(
+                    "Adds a second server, {name} Live, that opens {name} on your screen and works in it: you watch the work and correct it by hand",
+                    name = app.name
+                );
+                if menu_item(ui, &tr!("Also with the app open"), TEXT, None, true).on_hover_text(about).clicked() {
+                    self.send(Job::TurnOn(hub::live_id(&app.id)));
+                }
+                ui.separator();
+            }
+            // Only an app added by hand can be taken out: the others come back from the catalog. A
+            // live server can be: its app stays.
+            let removable = custom || live;
+            if menu_item(ui, &tr!("Remove from the hub"), RED, (!removable).then(|| tr!("custom apps only")).as_deref(), removable).clicked() {
                 self.send(Job::Remove(app.id.clone()));
             }
         });
@@ -1857,6 +1886,7 @@ impl Panel {
             let text = |s: &str| (!s.trim().is_empty()).then(|| s.trim().to_string());
             let options = AddOptions {
                 cli: text(&form.cli.replace('"', "")),
+                desktop: None,
                 name: text(&form.name),
                 like: text(&form.like),
                 port: None,
@@ -2471,8 +2501,10 @@ fn row_detail(row: &Row, check: Option<&CheckResult>) -> Option<Detail> {
         return Some(Detail::Check { ok: check.ok, short: check.short.clone(), text: check.text.clone() });
     }
     // Ready reads the same whether its server waits for a first session or has stopped its idle
-    // engine to free memory: the tooltip says which. The detail comes from the hub, in English.
-    let detail = if state.kind == StateKind::Ready { tr!("starts with the next session") } else { lang::any(&state.detail) };
+    // engine to free memory: the tooltip says which. A live server says whether the app is open.
+    // The detail comes from the hub, in English.
+    let ready = state.kind == StateKind::Ready && (app.live.is_none() || state.status.is_none());
+    let detail = if ready { tr!("starts with the next session") } else { lang::any(&state.detail) };
     (!detail.is_empty()).then(|| Detail::Text(detail, lang::any(&state.tip)))
 }
 
@@ -2824,13 +2856,14 @@ impl eframe::App for Panel {
 /// `first-run-looking`, `first-run-none` and `first-run-found`, `feedback-working`,
 /// `feedback-done`, `feedback-client`, `feedback-checked`, `feedback-problem` and
 /// `feedback-copied` (the status line), and the windows: `diagnose-checking`, `diagnose-problem`,
-/// `diagnose-good`, `files`, `custom-start`, `custom-chosen`, `error`, `uninstall-confirm`,
+/// `diagnose-good`, `diagnose-live`, `files`, `custom-start`, `custom-chosen`, `error`, `uninstall-confirm`,
 /// `uninstall-working` and `uninstall-done`, `languages` (the language menu open), and the AI
 /// clients: `clients-more` (the list under + Add more open), `clients-gone` (a client turned on
-/// that isn't found any more) and `clients-none` (none found).
+/// that isn't found any more) and `clients-none` (none found). `live` has apps with their live
+/// servers, and the ⋯ menu that adds one.
 mod demo {
     use super::*;
-    use crafthub::config::{AppConfig, Config};
+    use crafthub::config::{AppConfig, Config, LiveConfig};
     use crafthub::control::Status;
 
     /// An app as a scene has it.
@@ -2854,6 +2887,8 @@ mod demo {
         free_port: Option<u16>,
         /// What a check found: whether it answered, in a few words.
         check: Option<(bool, &'static str)>,
+        /// The row is the app's live server, with this control port; `port` is the live server's.
+        live: Option<u16>,
     }
 
     const APP: Made = Made {
@@ -2871,6 +2906,7 @@ mod demo {
         missing_from: &[],
         free_port: None,
         check: None,
+        live: None,
     };
 
     const PICTURES: Option<&[&str]> = Some(&["C:\\Users\\Public\\Pictures"]);
@@ -2914,6 +2950,15 @@ mod demo {
         Made { id: "designcraft", port: 7809, roots: Some(&[]), confinable: true, kind: StateKind::Off, ..APP },
         Made { id: "soundcraft", port: 7810, roots: MUSIC, confinable: true, kind: StateKind::Off, ..APP },
         Made { id: "photocraft", alias: Some("photocraft-menu"), port: 7801, roots: PICTURES, detail: "2 sessions", sessions: 2, ..APP },
+    ];
+
+    const LIVE: &[Made] = &[
+        Made { id: "figcraft", port: 7805, roots: DESKTOP, detail: "no sessions", ..APP },
+        Made { id: "figcraft", live: Some(7705), port: 7905, detail: "1 session · app open", sessions: 1, ..APP },
+        Made { id: "vectorcraft", port: 7802, roots: DOCUMENTS, detail: "2 sessions", sessions: 2, ..APP },
+        Made { id: "wordcraft", port: 7806, roots: DOCUMENTS, detail: "no sessions", ..APP },
+        Made { id: "wordcraft", live: Some(7706), port: 7906, kind: StateKind::Ready, detail: "opens the app when needed", ..APP },
+        Made { id: "photocraft", port: 7801, roots: PICTURES, detail: "1 session", sessions: 1, ..APP },
     ];
 
     const FOUND: &[Made] = &[
@@ -2975,7 +3020,7 @@ mod demo {
         // The apps' names, taglines and colours come from the catalog; the rest is made up here.
         let program = std::env::current_exe().unwrap_or_default().to_string_lossy().into_owned();
         let mut config = Config::default();
-        for app in made {
+        for app in made.iter().filter(|app| app.live.is_none()) {
             let saved = AppConfig {
                 port: app.port,
                 cli: vec![program.clone()],
@@ -2985,11 +3030,17 @@ mod demo {
             };
             config.apps.insert(app.id.to_string(), saved);
         }
+        for app in made {
+            if let (Some(control), Some(saved)) = (app.live, config.apps.get_mut(app.id)) {
+                saved.live = Some(LiveConfig { port: app.port, control });
+            }
+        }
         let hub = Hub { config, catalog: catalog::load() };
         let mut rows: Vec<Row> = made
             .iter()
             .filter_map(|made| {
-                let mut app = hub.app(made.id)?;
+                let id = if made.live.is_some() { hub::live_id(made.id) } else { made.id.to_string() };
+                let mut app = hub.app(&id)?;
                 app.configured = made.kind != StateKind::New;
                 if let Some(alias) = made.alias {
                     app.id = alias.to_string();
@@ -3000,17 +3051,18 @@ mod demo {
                 state.library = made.library.map(str::to_string);
                 state.stale = made.stale;
                 state.missing_from = made.missing_from.to_vec();
-                if made.kind == StateKind::On {
-                    state.status = Some(Status { app: made.id.to_string(), port: made.port, sessions: made.sessions, ..Status::default() });
+                if made.kind == StateKind::On || made.live.is_some() {
+                    state.status = Some(Status { app: app.id.clone(), port: made.port, sessions: made.sessions, ..Status::default() });
                 }
-                Some(Row { app, state, free_port: made.free_port })
+                let live_set_up = made.live.is_none() && hub.config.apps.get(made.id).is_some_and(|saved| saved.live.is_some());
+                Some(Row { app, state, free_port: made.free_port, live_set_up })
             })
             .collect();
         let plain = Hub { config: Config::default(), catalog: catalog::load() };
         for id in absent {
             if let Some(mut app) = plain.app(id) {
                 (app.cli, app.fetchable, app.configured) = (None, false, false);
-                rows.push(Row { app, state: state(StateKind::NotInstalled), free_port: None });
+                rows.push(Row { app, state: state(StateKind::NotInstalled), free_port: None, live_set_up: false });
             }
         }
         rows
@@ -3024,6 +3076,7 @@ mod demo {
             "first-run-looking" => (&[], &[]),
             "first-run-none" => (&[], ABSENT),
             "first-run-found" => (FOUND, &[]),
+            "live" => (LIVE, &[]),
             _ => (MAIN, &[]),
         };
         let checks = made
@@ -3061,7 +3114,7 @@ mod demo {
             "feedback-copied" => Some(Note::done(tr!("Update command copied."), tr!("Paste it into a terminal, then come back here."))),
             _ => None,
         };
-        let newer = !matches!(scene, "readme" | "first-run-looking" | "first-run-none" | "first-run-found");
+        let newer = !matches!(scene, "readme" | "live" | "first-run-looking" | "first-run-none" | "first-run-found");
         // The built-in clients, a few of them found and turned on, or none for "clients-none".
         let (found, on): (&[&str], &[&str]) = match scene {
             "clients-none" => (&[], &[]),
@@ -3133,6 +3186,19 @@ mod demo {
                 checks.extend(clients());
                 Some(view("vectorcraft", "VectorCraft", checks, report("VectorCraft")))
             }
+            "diagnose-live" => {
+                let mut checks = vec![
+                    program("figcraft-cli 0.18.1"),
+                    check(Topic::App, "App", Mark::Ok, "open, on control port 7705", None),
+                    files(DESKTOP.unwrap_or_default()[0]),
+                    check(Topic::Server, "Server", Mark::Ok, "running on port 7905, for 5 minutes", None),
+                    check(Topic::Engine, "Engine", Mark::Ok, "ready, with 20 tools", None),
+                ];
+                checks.extend(clients());
+                let mut view = view("figcraft-live", "FigCraft Live", checks, report("FigCraft Live"));
+                view.planned.insert(1, (Topic::App, "App".to_string()));
+                Some(view)
+            }
             "diagnose-good" => {
                 let mut checks = vec![
                     program("photocraft-cli 0.23.1"),
@@ -3173,6 +3239,7 @@ mod demo {
                 panel.absent_open = true;
             }
             "languages" => ctx.memory_mut(|memory| memory.open_popup(egui::Id::new("languages"))),
+            "live" => ctx.memory_mut(|memory| memory.open_popup(egui::Id::new(("more", "photocraft")))),
             "clients-more" | "clients-none" => ctx.memory_mut(|memory| memory.open_popup(egui::Id::new("more clients"))),
             "files" => {
                 panel.root_edit = Some(RootEdit {

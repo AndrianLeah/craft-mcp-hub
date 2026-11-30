@@ -1,7 +1,7 @@
 //! How an app's command-line tool is started as a windowless MCP engine.
 
 use crate::proc;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::OnceLock;
@@ -34,6 +34,32 @@ pub struct Profile {
     /// The arguments are not known: work them out from the tool's help when the app is added.
     #[serde(default)]
     pub probe: bool,
+    /// How the tool drives the desktop app, open on the person's screen, instead of a windowless
+    /// engine; `None` when it can't.
+    #[serde(default)]
+    pub live: Option<LiveProfile>,
+}
+
+/// How an app's command-line tool attaches to its desktop app, for the app's `<app>-live` server.
+/// The hub opens the desktop app with `--control PORT`, and the tool reaches it on that port.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveProfile {
+    /// What follows the tool, with `{port}` standing for the app's control port.
+    pub args: Vec<String>,
+    /// Whether the desktop app takes the same folder flags as the engine, so it can be opened
+    /// with the app's folders. In this mode the tool refuses them: the app enforces its own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub roots: bool,
+    /// The flag that takes a file holding the control token, given to both the app and the tool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_file: Option<String>,
+}
+
+impl LiveProfile {
+    /// The tool's arguments for an app listening on this control port.
+    pub fn args_for(&self, port: u16) -> Vec<String> {
+        self.args.iter().map(|arg| arg.replace("{port}", &port.to_string())).collect()
+    }
 }
 
 fn default_args() -> Vec<String> {
@@ -51,6 +77,7 @@ impl Default for Profile {
             multi_root: false,
             root_required: false,
             probe: true,
+            live: None,
         }
     }
 }
@@ -106,7 +133,25 @@ fn from_help(help: &str) -> Profile {
         profile.multi_root = ["more than once", "Repeat either flag", "repeatable"].iter().any(|phrase| help.contains(phrase));
         profile.root_required = help.contains("an omitted root denies");
     }
+    profile.live = live_from_help(help);
     profile
+}
+
+/// How a tool attaches to its running desktop app, from the way its help names the option. The
+/// desktop app's own options are not known, so it is opened without folders.
+fn live_from_help(help: &str) -> Option<LiveProfile> {
+    let takes = |flag: &str| help.split(|c: char| c.is_whitespace() || matches!(c, '[' | ']' | '|' | ',' | '=')).any(|word| word == flag);
+    let args = if takes("--attach") {
+        vec!["mcp", "--attach", "{port}"]
+    } else if takes("--bridge") {
+        vec!["mcp", "--bridge", "127.0.0.1:{port}"]
+    } else if takes("--connect") {
+        vec!["mcp", "--connect", "127.0.0.1:{port}"]
+    } else {
+        return None;
+    };
+    let token_file = takes("--control-token-file").then(|| "--control-token-file".to_string());
+    Some(LiveProfile { args: args.into_iter().map(String::from).collect(), roots: false, token_file })
 }
 
 #[cfg(test)]
@@ -142,6 +187,31 @@ mod tests {
         let word = from_help("mcp [--automation-read-root DIR] [--automation-write-root DIR] a root left out grants none of its access.");
         assert!(word.root_flags.len() == 2 && !word.multi_root && !word.root_required);
         assert!(library.root_flags.is_empty());
+        assert_eq!(library.live, None);
+        // `--connect` after the tool's own name: the desktop app is reached on its control port.
+        assert_eq!(vector.live.unwrap().args_for(7702), ["mcp", "--connect", "127.0.0.1:7702"]);
+    }
+
+    #[test]
+    fn probes_how_a_tool_attaches_to_its_app() {
+        let attach = from_help(
+            "Options:
+      --attach <PORT>
+          Attach to the app started with `x --control PORT`",
+        );
+        assert_eq!(attach.live.unwrap().args, ["mcp", "--attach", "{port}"]);
+        let bridge = from_help(
+            "--bridge <127.0.0.1:PORT>  Bridge to the app
+--control-token-file <PATH>  A file holding the control token",
+        );
+        let bridge = bridge.live.unwrap();
+        assert_eq!(bridge.args_for(9), ["mcp", "--bridge", "127.0.0.1:9"]);
+        assert_eq!(bridge.token_file.as_deref(), Some("--control-token-file"));
+        assert!(!bridge.roots, "the desktop app's own options are not known");
+        let connect = from_help("x-cli mcp [--connect HOST:PORT | --author NAME]");
+        assert_eq!(connect.live.unwrap().args, ["mcp", "--connect", "127.0.0.1:{port}"]);
+        // A word that only contains the flag's name is not the flag.
+        assert_eq!(from_help("--connect-timeout <S>  how long to wait").live, None);
     }
 
     #[test]
@@ -179,6 +249,25 @@ Commands:
         assert_eq!((shapecraft.port, shapecraft.args.as_slice(), shapecraft.probe), (Some(7821), &["mcp".to_string()][..], false));
         for app in ["gridcraft", "lightcraft", "craft-anything", "shapecraft"] {
             assert!(builtin(app).unwrap().root_flags.is_empty(), "{app}");
+        }
+    }
+
+    #[test]
+    fn knows_which_tools_drive_their_open_app() {
+        let figcraft = builtin("figcraft").unwrap().live.clone().unwrap();
+        assert_eq!(figcraft.args_for(7705), ["mcp", "--attach", "7705"]);
+        assert!(figcraft.roots);
+        let photocraft = builtin("photocraft").unwrap().live.clone().unwrap();
+        assert_eq!(photocraft.args_for(7701), ["mcp", "--bridge", "127.0.0.1:7701"]);
+        assert_eq!(photocraft.token_file.as_deref(), Some("--control-token-file"));
+        for (app, roots) in [("vectorcraft", true), ("deckcraft", false), ("wordcraft", false), ("solidcraft", false), ("soundcraft", false)] {
+            let live = builtin(app).unwrap().live.clone().unwrap_or_else(|| panic!("{app} has a live profile"));
+            assert_eq!(live.roots, roots, "{app}");
+            assert!(live.args.iter().any(|arg| arg.contains("{port}")), "{app}");
+        }
+        // Their tools' `mcp` can't attach to the app.
+        for app in ["lightcraft", "pdfcraft", "gridcraft", "craft-anything"] {
+            assert_eq!(builtin(app).unwrap().live, None, "{app}");
         }
     }
 }

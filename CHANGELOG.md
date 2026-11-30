@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Work with the app open on your screen** ([#19](https://github.com/AndrianLeah/craft-mcp-hub/issues/19)). FigCraft, VectorCraft, PhotoCraft, DeckCraft, WordCraft, SolidCraft and SoundCraft can also be driven in their desktop app, so you watch the AI work and correct it by hand. Each has a second server for it, `<app>-live` (`crafthub on figcraft-live`, or **Also with the app open** in the row's ··· menu), next to the windowless one, which stays the default: in the chat, say which one you mean. The live server opens the app with a control port the first time a tool needs it, not when a session connects, and attaches the app's tool to it; an app already open on that port is used as it is. Until then, sessions list the app's tools from the last time it was open, and the first time ever they get `app_open`, then hear that the tools changed. Closing the app is yours to do, and nothing opens it again until a tool needs it. The app is opened with the folders it may use, where it takes them (FigCraft, VectorCraft, PhotoCraft); PhotoCraft also gets a control token, shared with its tool. `crafthub control <app> <port>` sets the control port, to open the app yourself with `--control <port>`, from the ArtCraft launcher for instance. The windowless server tells sessions how to bring work over: save it to a file, then open it through `<app>-live`.
+
 ## 0.7.0
 
 - **A new icon:** an engraved octopus on jade green, made by [Roccobot](https://github.com/Roccobot) with ChatGPT Astra 6.2 Max. It has its own drawings for the small sizes, and a version made for each system: the Windows programs, the Mac app and the Dock, and the panel's window on Linux. Its files and their editable sources are in [`assets/icons`](assets/icons).
