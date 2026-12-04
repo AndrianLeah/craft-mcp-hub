@@ -466,9 +466,8 @@ fn the_engine_gets_the_folders_it_may_use() {
     // `check` starts the server and makes a full round trip through it.
     let checked = hub.run(&["check", "fake"]);
     assert!(checked.contains("OK") && checked.contains("7 tools") && checked.contains("fake-engine 1.0"), "{checked}");
-    // Until folders are chosen: the home folder, for reading and for writing.
-    let home = arg(&hub.user);
-    assert_eq!(hub.engine_args(), ["mcp", "--automation-read-root", home, "--automation-write-root", home]);
+    // Until folders are chosen: any file, so no folder options, as when its tool runs on its own.
+    assert_eq!(hub.engine_args(), ["mcp"]);
 
     // Two folders: the server restarts with both, each for reading and for writing.
     let (one, two) = (hub.user.join("One"), hub.user.join("Two"));

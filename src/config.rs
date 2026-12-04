@@ -86,12 +86,19 @@ pub struct AppConfig {
     /// Whether the engine has no file access without a folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root_required: Option<bool>,
-    /// The folders the engine may read and write. Not set: the home folder. Empty: any file.
+    /// What lifts the limit the engine keeps to without folders.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub any_args: Option<Vec<String>>,
+    /// The folders the engine may read and write. Not set or empty: any file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub roots: Option<Vec<String>>,
     /// One folder, as it was saved before an engine could have several. Read, never written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root: Option<String>,
+    /// For an engine that saves into one folder only: that folder. Not set: the first of the
+    /// folders, or with any file, the drive of the home folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub save_root: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub custom: bool,
     /// Minutes this app's engine may sit with no session before it is stopped, instead of the
