@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.0
 
 - **Any file by default, folders if you want them.** An engine now may open and save any file you can until you keep it to some folders, as when its tool runs on its own; it used to be kept to your home folder. **Change…** puts *Any file I can open* first. FigCraft and PhotoCraft have no file access without folders, so for any file they get every drive of the computer (not network drives). PhotoCraft can be kept to several folders now, and saves into one folder only: with any file, the drive of your home folder until you choose another; with folders, the one marked *saves here*. `crafthub root photocraft --save <folder>` sets it from the command line. SolidCraft can be kept to folders too, and is told to use any file otherwise; before, it kept to its own folders and those of the designs it opened.
 - **The AI clients at the top fit on one line.** It shows the clients the apps are registered with, as many as fit, then *+N* for the rest, with their list; **+ Add more** is always at the end, and lists the other clients, those on this computer first.
