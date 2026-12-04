@@ -2182,7 +2182,8 @@ fn quiet_link(ui: &mut Ui, text: &str) -> egui::Response {
 }
 
 /// A choice in a card: a round button, and what `add` says about it. The chosen card is jade.
-/// Returns whether the card was clicked.
+/// Returns whether the card was clicked. Only a card not chosen yet can be: sensed over the
+/// chosen card's buttons, which come before it, the card would take their clicks.
 fn choice(ui: &mut Ui, selected: bool, add: impl FnOnce(&mut Ui, bool)) -> bool {
     let (fill, border) = if selected { (JADE_WASH, JADE) } else { (Color32::TRANSPARENT, LINE_HOVER) };
     let card = egui::Frame::new().fill(fill).stroke(Stroke::new(1.0_f32, border)).corner_radius(8).inner_margin(Margin::same(14)).show(ui, |ui| {
@@ -2202,7 +2203,7 @@ fn choice(ui: &mut Ui, selected: bool, add: impl FnOnce(&mut Ui, bool)) -> bool 
             });
         });
     });
-    card.response.interact(Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+    !selected && card.response.interact(Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
 /// A folder in the list of those an app may use, with × to take it away. Returns whether × was
@@ -3332,5 +3333,30 @@ mod tests {
         assert_eq!(short_failure("the program on port 7802 does not answer", Duration::from_millis(300)), "no answer in 1 s");
         assert_eq!(short_failure("no server is running on port 7801", Duration::ZERO), "not running");
         assert_eq!(short_failure("Unknown tool", Duration::ZERO), "Unknown tool");
+    }
+
+    #[test]
+    fn a_button_in_the_chosen_card_takes_its_click() {
+        // One frame of a chosen card with a button in it: where the button is, and whether it
+        // was clicked.
+        let ctx = egui::Context::default();
+        let frame = |events: Vec<egui::Event>| {
+            let (mut at, mut clicked) = (Pos2::ZERO, false);
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600.0, 400.0))), events, ..Default::default() };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    choice(ui, true, |ui, _| {
+                        let button = ui.button("Choose another folder…");
+                        (at, clicked) = (button.rect.center(), button.clicked());
+                    });
+                });
+            });
+            (at, clicked)
+        };
+        let (at, _) = frame(Vec::new());
+        let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame(vec![egui::Event::PointerMoved(at)]);
+        frame(vec![press(true)]);
+        assert!(frame(vec![press(false)]).1, "the card took the button's click");
     }
 }
