@@ -21,16 +21,22 @@ pub struct Profile {
     pub library: bool,
     #[serde(default)]
     pub settings: Vec<String>,
-    /// The flags that each take a folder the engine may use: one for reading, one for writing.
-    /// Empty for an engine that can't be confined to folders.
+    /// The flags that each take a folder the engine may use: one for reading and one for writing,
+    /// or one for both. Empty for an engine that can't be confined to folders.
     #[serde(default)]
     pub root_flags: Vec<String>,
     /// Whether those flags may be repeated, for several folders.
     #[serde(default)]
     pub multi_root: bool,
+    /// Whether the engine writes into one folder only, even when it reads from several.
+    #[serde(default)]
+    pub single_write_root: bool,
     /// Whether the engine has no file access at all unless it is given a folder.
     #[serde(default)]
     pub root_required: bool,
+    /// What lifts the limit an engine keeps to without folders, so it may use any file.
+    #[serde(default)]
+    pub any_args: Vec<String>,
     /// The arguments are not known: work them out from the tool's help when the app is added.
     #[serde(default)]
     pub probe: bool,
@@ -75,7 +81,9 @@ impl Default for Profile {
             settings: Vec::new(),
             root_flags: Vec::new(),
             multi_root: false,
+            single_write_root: false,
             root_required: false,
+            any_args: Vec::new(),
             probe: true,
             live: None,
         }
@@ -132,15 +140,28 @@ fn from_help(help: &str) -> Profile {
         // How the tools that take several folders say so.
         profile.multi_root = ["more than once", "Repeat either flag", "repeatable"].iter().any(|phrase| help.contains(phrase));
         profile.root_required = help.contains("an omitted root denies");
+    } else if takes(help, "--allow-path") {
+        // One flag for both directions, given once per folder. Without it the tool keeps to
+        // folders of its own, and another flag lifts that.
+        profile.root_flags = vec!["--allow-path".to_string()];
+        profile.multi_root = true;
+        if takes(help, "--allow-any-path") {
+            profile.any_args = vec!["--allow-any-path".to_string()];
+        }
     }
     profile.live = live_from_help(help);
     profile
 }
 
+/// Whether the help names this flag, as a word of its own.
+fn takes(help: &str, flag: &str) -> bool {
+    help.split(|c: char| c.is_whitespace() || matches!(c, '[' | ']' | '|' | ',' | '=')).any(|word| word == flag)
+}
+
 /// How a tool attaches to its running desktop app, from the way its help names the option. The
 /// desktop app's own options are not known, so it is opened without folders.
 fn live_from_help(help: &str) -> Option<LiveProfile> {
-    let takes = |flag: &str| help.split(|c: char| c.is_whitespace() || matches!(c, '[' | ']' | '|' | ',' | '=')).any(|word| word == flag);
+    let takes = |flag: &str| takes(help, flag);
     let args = if takes("--attach") {
         vec!["mcp", "--attach", "{port}"]
     } else if takes("--bridge") {
@@ -187,6 +208,11 @@ mod tests {
         let word = from_help("mcp [--automation-read-root DIR] [--automation-write-root DIR] a root left out grants none of its access.");
         assert!(word.root_flags.len() == 2 && !word.multi_root && !word.root_required);
         assert!(library.root_flags.is_empty());
+        // One flag for both directions, and one that lifts the tool's own limit.
+        let solid = from_help("solidcraft-cli mcp [--headless] [--allow-path DIR]... [--allow-any-path] [--require-allow-path]");
+        assert_eq!((solid.root_flags, solid.multi_root, solid.root_required), (vec!["--allow-path".to_string()], true, false));
+        assert_eq!(solid.any_args, ["--allow-any-path"]);
+        assert!(library.any_args.is_empty() && deck.any_args.is_empty());
         assert_eq!(library.live, None);
         // `--connect` after the tool's own name: the desktop app is reached on its control port.
         assert_eq!(vector.live.unwrap().args_for(7702), ["mcp", "--connect", "127.0.0.1:7702"]);
@@ -234,8 +260,8 @@ Commands:
     #[test]
     fn knows_which_engines_take_folders() {
         for (app, several, required) in [
-            ("photocraft", false, true),
-            ("figcraft", true, false),
+            ("photocraft", true, true),
+            ("figcraft", true, true),
             ("vectorcraft", true, false),
             ("deckcraft", true, false),
             ("wordcraft", false, false),
@@ -244,7 +270,12 @@ Commands:
             let profile = builtin(app).unwrap();
             assert_eq!(profile.root_flags, ["--automation-read-root", "--automation-write-root"], "{app}");
             assert_eq!((profile.multi_root, profile.root_required), (several, required), "{app}");
+            // PhotoCraft reads from several folders but saves into one.
+            assert_eq!(profile.single_write_root, app == "photocraft", "{app}");
         }
+        let solidcraft = builtin("solidcraft").unwrap();
+        assert_eq!((solidcraft.root_flags.as_slice(), solidcraft.multi_root, solidcraft.probe), (&["--allow-path".to_string()][..], true, false));
+        assert_eq!(solidcraft.any_args, ["--allow-any-path"]);
         let shapecraft = builtin("shapecraft").unwrap();
         assert_eq!((shapecraft.port, shapecraft.args.as_slice(), shapecraft.probe), (Some(7821), &["mcp".to_string()][..], false));
         for app in ["gridcraft", "lightcraft", "craft-anything", "shapecraft"] {

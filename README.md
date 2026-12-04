@@ -99,7 +99,7 @@ Or **Uninstall…** in the panel. It shows what it will do and asks first, then 
 
 ### The control panel
 
-One row per app, with the folders it may use, its port and its state, and **Turn on/off** and **Diagnose**. When something is wrong, the fix is a click away under the state: *Use free port 7811*, *Restart it*, *Add it to Codex too*. The AI clients found on this computer are at the top, and **+ Add more** lists the others. Closing the panel stops nothing: servers run until you turn their app off.
+One row per app, with the folders it may use, its port and its state, and **Turn on/off** and **Diagnose**. When something is wrong, the fix is a click away under the state: *Use free port 7811*, *Restart it*, *Add it to Codex too*. The AI clients the apps are registered with are at the top, as many as fit, then *+N* for the rest; **+ Add more** lists the others, those on this computer first. Closing the panel stops nothing: servers run until you turn their app off.
 
 ### Command line
 
@@ -120,7 +120,7 @@ crafthub panel     # open the control panel
 | `crafthub doctor <app>` | Check everything between the client and the engine, and say what to do |
 | `crafthub restart <app>` | Restart an app's server (`all` for every server that is running) |
 | `crafthub close-library <app>` | Close the photo library an app has open |
-| `crafthub root <app> [<folder>…]` | Show or set the folders an app's engine may read and write |
+| `crafthub root <app> [<folder>…]` | Show or set the [files](#files-the-engines-may-use) an app's engine may use |
 | `crafthub tools [<app>]` | Fetch the command-line tools of apps installed without one (macOS) |
 | `crafthub clients [on\|off <client>]` | Show the AI clients, or enable or disable one |
 | `crafthub clients add <id> --file <path>` | Describe a client the hub doesn't know (`remove <id>` forgets it) |
@@ -229,24 +229,29 @@ crafthub clients off vscode   # take the hub's servers out of it again
 
 ### Files the engines may use
 
-An AI drives these engines, so the hub keeps each one to the folders you choose: it can't open or save anything outside them. Until you choose, that is your home folder.
+An engine may open and save any file you can, as when its tool runs on its own, until you keep it to some folders: then it can't open or save anything outside them.
 
-| Engine | Kept to folders | How many |
+| Engine | Any file | Kept to folders |
 | --- | --- | --- |
-| PhotoCraft | yes (no file access at all without one) | one |
+| VectorCraft, DeckCraft, SoundCraft, SolidCraft | yes | several |
 | WordCraft, PdfCraft | yes | one |
-| FigCraft, VectorCraft, DeckCraft | yes | several |
-| GridCraft, LightCraft, Craft Anything | no: their command-line tools have no option for it | – |
+| FigCraft | every drive of the computer | several |
+| PhotoCraft | reads every drive, saves into one folder | several, saving into one of them |
+| GridCraft, LightCraft, Craft Anything | always: their tools have no option for it | – |
+
+- **FigCraft and PhotoCraft** have no file access at all without folders, so for any file they are given every drive of the computer: its disks and what is plugged in when the app starts, not network drives (keep it to a folder there to reach one).
+- **PhotoCraft saves into one folder only.** With any file, it is the drive of your home folder until you choose another; with folders, one of them.
 
 Change them with **Change…** in the app's row, or:
 
 ```sh
 crafthub root figcraft                       # what it may use now
 crafthub root figcraft ~/Design D:\Assets    # these folders, and everything in them
-crafthub root figcraft --anywhere            # lift the restriction
+crafthub root figcraft --anywhere            # any file again
+crafthub root photocraft --save D:\Exports   # where PhotoCraft saves
 ```
 
-The restriction is the engine's own (`--automation-read-root`, `--automation-write-root`, with the same folders for both).
+The restriction is the engine's own: `--automation-read-root` and `--automation-write-root`, with the same folders for both except PhotoCraft's save folder, and SolidCraft's `--allow-path`. A running app restarts to apply it.
 
 ### Ports
 
@@ -308,7 +313,7 @@ Settings, the access token and logs are in `~/.crafthub` (`%USERPROFILE%\.crafth
 
 Known limits:
 
-- **Some engines can't be kept to a folder:** GridCraft, LightCraft and Craft Anything can open or save any file you can, as when their tools run on their own.
+- **Engines use any file you can until you keep them to folders**, as when their tools run on their own; GridCraft, LightCraft and Craft Anything can't be kept to any.
 - **A desktop app's control port is the app's, not the hub's.** A live server's engine reaches the app on it without the hub's token: the app decides who may drive it (PhotoCraft asks for a token, which the hub gives it and its tool). The same goes for its folders: DeckCraft, WordCraft, SolidCraft and SoundCraft can't be opened kept to some, and an app you open yourself uses the folders you open it with.
 - **An older signed catalog passes too:** a signature says who published it, not when. That is as much as the launcher checks.
 - **The update check** is one request a day to github.com, sending nothing but the request itself.

@@ -244,18 +244,19 @@ fn desktop(app: &App, out: &mut Vec<String>, checks: &mut Vec<Check>, todo: &mut
 
 /// Reports which files the engine may use: it applies whether or not a server is running.
 fn files(app: &App, out: &mut Vec<String>, checks: &mut Vec<Check>) {
-    match app.roots() {
-        // Chosen on purpose, so it is reported but not listed as something to fix.
-        Some(roots) if roots.is_empty() => {
+    match app.files() {
+        // The default, or chosen on purpose: reported, but not listed as something to fix.
+        Some(files) if files.any() => {
             out.push(format!(
-                "[!!]  Files     no restriction: an AI client can have it open or save any file you can (crafthub root {} <folder> restricts it)",
+                "[!!]  Files     {}: an AI client can have it open or save any file you can (crafthub root {} <folder> restricts it)",
+                files.describe(),
                 app.id
             ));
-            checks.push(Check::new(Topic::Files, "Files", Mark::Warn, "any file you can open"));
+            checks.push(Check::new(Topic::Files, "Files", Mark::Warn, files.describe()));
         }
-        Some(roots) => {
-            out.push(format!("[OK]  Files     it may read and write only: {}", roots.join(", ")));
-            checks.push(Check::new(Topic::Files, "Files", Mark::Ok, format!("only {}", roots.join(", "))));
+        Some(files) => {
+            out.push(format!("[OK]  Files     {}", files.describe()));
+            checks.push(Check::new(Topic::Files, "Files", Mark::Ok, files.describe()));
         }
         None if app.live.is_some() => {
             out.push("[--]  Files     this desktop app can't be opened restricted to a folder: an AI client can have it use any file you can".to_string());

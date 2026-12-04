@@ -6,6 +6,55 @@ pub fn home_dir() -> PathBuf {
     std::env::home_dir().unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// The drive the home folder is on, as a folder: `C:\` on Windows, `/` elsewhere.
+pub fn home_drive() -> String {
+    let home = home_dir();
+    match home.ancestors().last().filter(|top| top.has_root()) {
+        Some(top) => top.to_string_lossy().into_owned(),
+        None if cfg!(windows) => "C:\\".to_string(),
+        None => "/".to_string(),
+    }
+}
+
+/// Every drive of this computer, as a folder: on Windows the drive letters of its disks that are
+/// ready (`C:\`, `F:\`), elsewhere `/`. An engine that has no file access without folders is given
+/// these for any file. Network drives are left out: one that is away could hold this up, and an
+/// engine refuses a folder that isn't there.
+pub fn drives() -> Vec<String> {
+    #[cfg(windows)]
+    {
+        extern "system" {
+            fn GetLogicalDrives() -> u32;
+            fn GetDriveTypeW(root: *const u16) -> u32;
+        }
+        // The drives of this computer: removable, fixed, CD or DVD, RAM disk.
+        const LOCAL: [u32; 4] = [2, 3, 5, 6];
+        // SAFETY: takes nothing and returns a bit mask of the drive letters in use.
+        let letters = unsafe { GetLogicalDrives() };
+        let drives: Vec<String> = (0..26u8)
+            .filter(|bit| letters & (1 << bit) != 0)
+            .map(|bit| format!("{}:\\", (b'A' + bit) as char))
+            .filter(|drive| {
+                let wide: Vec<u16> = drive.encode_utf16().chain([0]).collect();
+                // SAFETY: a NUL-terminated wide string that outlives the call. It doesn't touch
+                // the drive.
+                LOCAL.contains(&unsafe { GetDriveTypeW(wide.as_ptr()) })
+            })
+            // A card reader or a DVD drive with nothing in it is no folder.
+            .filter(|drive| std::path::Path::new(drive).is_dir())
+            .collect();
+        if drives.is_empty() {
+            vec![home_drive()]
+        } else {
+            drives
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        vec![home_drive()]
+    }
+}
+
 /// The hub's own folder (settings, token, logs). It is in the home folder rather than the platform's
 /// app-data folder on purpose: Claude's desktop app on Windows is an MSIX package, and what its child
 /// processes write under AppData lands in a private copy that other programs can't see.

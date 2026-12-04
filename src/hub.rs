@@ -38,10 +38,43 @@ pub struct App {
     pub configured: bool,
     /// How long its engine may sit with no session before the server stops it; `None` never.
     pub idle_stop: Option<Duration>,
-    /// The folders chosen for the engine; `None` when none were chosen, an empty list for "anywhere".
+    /// The folders chosen for the engine; `None` or an empty list for any file.
     roots: Option<Vec<String>>,
+    /// For an engine that saves into one folder only: the one chosen, if any.
+    save_root: Option<String>,
     /// For an app's live server (`<app>-live`): the desktop app it drives.
     pub live: Option<Live>,
+}
+
+/// The files an app's engine may use, as they were chosen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Files {
+    /// The folders it is kept to, and everything in them; none for any file.
+    pub folders: Vec<String>,
+    /// For any file: the engine has no file access without folders, so it is given every drive
+    /// of the computer instead.
+    pub every_drive: bool,
+    /// For an engine that saves into one folder only: that folder.
+    pub save: Option<String>,
+}
+
+impl Files {
+    pub fn any(&self) -> bool {
+        self.folders.is_empty()
+    }
+
+    /// In a few words: "any file you can open", "only D:\Photos".
+    pub fn describe(&self) -> String {
+        let what = match self.folders.as_slice() {
+            [] if self.every_drive => "any file on this computer's drives".to_string(),
+            [] => "any file you can open".to_string(),
+            folders => format!("only {}", folders.join(", ")),
+        };
+        match &self.save {
+            Some(save) if self.folders.len() != 1 => format!("{what}; it saves only into {save}"),
+            _ => what,
+        }
+    }
 }
 
 /// What an app's live server drives: the desktop app, open on the person's screen, which the hub
@@ -89,24 +122,77 @@ impl App {
         self.live.is_none() && self.profile.live.is_some()
     }
 
-    /// The folders the engine may read and write: `None` for an engine that can't be confined,
-    /// an empty list for one that could be but was left free to use any file.
+    /// The files the engine may use: `None` for an engine that can't be confined.
     ///
-    /// Until folders are chosen it is the home folder: an AI client gets the person's own files,
-    /// not the whole computer.
-    pub fn roots(&self) -> Option<Vec<String>> {
+    /// Until folders are chosen it is any file, as when the app's tool runs on its own.
+    pub fn files(&self) -> Option<Files> {
         if !self.confinable() {
             return None;
         }
-        let home = || vec![paths::home_dir().to_string_lossy().into_owned()];
-        let mut roots = self.roots.clone().unwrap_or_else(home);
-        if roots.is_empty() && self.profile.root_required {
-            roots = home();
+        let profile = &self.profile;
+        let mut folders = self.roots.clone().unwrap_or_default();
+        if !profile.multi_root {
+            folders.truncate(1);
         }
-        if !self.profile.multi_root {
-            roots.truncate(1);
+        let every_drive = folders.is_empty() && profile.root_required;
+        // An engine left free to use any file has no folder to save into.
+        let save = (profile.single_write_root && (!folders.is_empty() || every_drive)).then(|| match &self.save_root {
+            Some(save) if folders.is_empty() || folders.contains(save) => save.clone(),
+            _ => folders.first().cloned().unwrap_or_else(paths::home_drive),
+        });
+        Some(Files { folders, every_drive, save })
+    }
+
+    /// The folders the engine is given, to read from and to write to: none for any file, unless
+    /// it has no file access without folders.
+    fn given_folders(&self) -> Option<(Vec<String>, Vec<String>)> {
+        let files = self.files()?;
+        let mut read = match files.folders {
+            _ if files.every_drive && self.profile.multi_root => paths::drives(),
+            _ if files.every_drive => vec![paths::home_drive()],
+            folders => folders,
+        };
+        let write = match &files.save {
+            Some(save) => vec![save.clone()],
+            None => read.clone(),
+        };
+        // What it saves, it may open again.
+        for folder in &write {
+            let covered = read.iter().any(|reading| Path::new(folder).starts_with(reading));
+            if !covered && self.profile.multi_root {
+                read.push(folder.clone());
+            }
         }
-        Some(roots)
+        Some((read, write))
+    }
+
+    /// Every folder the engine is given, to read or to write; none for any file. They are its
+    /// answer to `roots/list`.
+    pub fn given_roots(&self) -> Vec<String> {
+        let (mut folders, write) = self.given_folders().unwrap_or_default();
+        for folder in write {
+            if !folders.contains(&folder) {
+                folders.push(folder);
+            }
+        }
+        folders
+    }
+
+    /// The engine's folder options for the files it may use.
+    fn root_args(&self) -> Vec<String> {
+        let Some((read, write)) = self.given_folders() else { return Vec::new() };
+        if read.is_empty() && write.is_empty() {
+            // Any file: an engine that keeps to folders of its own is told not to.
+            return self.profile.any_args.clone();
+        }
+        let given = |flag: &String, folders: Vec<String>| folders.into_iter().flat_map(|folder| [flag.clone(), folder]).collect::<Vec<_>>();
+        match self.profile.root_flags.as_slice() {
+            // One flag for both directions.
+            [both] => given(both, self.given_roots()),
+            // Always both directions: an engine given one kind of root has no access of the other kind.
+            [reading, writing, ..] => [given(reading, read), given(writing, write)].concat(),
+            [] => Vec::new(),
+        }
     }
 
     /// The full command line of the app's windowless MCP engine; for a live server, the tool
@@ -119,13 +205,7 @@ impl App {
             return Some(command);
         }
         command.extend(self.profile.args.iter().cloned());
-        // Always both directions: an engine given one kind of root has no access of the other kind.
-        for flag in &self.profile.root_flags {
-            for root in self.roots().unwrap_or_default() {
-                command.push(flag.clone());
-                command.push(root);
-            }
-        }
+        command.extend(self.root_args());
         Some(command)
     }
 
@@ -136,12 +216,7 @@ impl App {
         let mut command = live.desktop.clone()?;
         command.extend(["--control".to_string(), live.control.to_string()]);
         if live.attach.roots {
-            for flag in &self.profile.root_flags {
-                for root in self.roots().unwrap_or_default() {
-                    command.push(flag.clone());
-                    command.push(root);
-                }
-            }
+            command.extend(self.root_args());
         }
         command.extend(self.token_args());
         Some(command)
@@ -238,9 +313,14 @@ impl Hub {
             }
             profile.library = saved.library.unwrap_or(profile.library);
             profile.settings = saved.settings.clone().unwrap_or(profile.settings);
-            profile.root_flags = saved.root_flags.clone().unwrap_or(profile.root_flags);
-            profile.multi_root = saved.multi_root.unwrap_or(profile.multi_root);
-            profile.root_required = saved.root_required.unwrap_or(profile.root_required);
+            // The folder options were saved when they were worked out from the tool's help: once
+            // the hub has a verified profile for the app, that one knows them better.
+            if saved.custom || profiles::builtin(id).is_none_or(|builtin| builtin.probe) {
+                profile.root_flags = saved.root_flags.clone().unwrap_or(profile.root_flags);
+                profile.multi_root = saved.multi_root.unwrap_or(profile.multi_root);
+                profile.root_required = saved.root_required.unwrap_or(profile.root_required);
+                profile.any_args = saved.any_args.clone().unwrap_or(profile.any_args);
+            }
             profile.live = saved.attach.clone().or(profile.live);
         }
         let given = saved.map(|s| &s.cli).filter(|cli| !cli.is_empty());
@@ -268,6 +348,7 @@ impl Hub {
             idle_stop: self.config.idle_stop(id),
             // `root` is how one folder was saved before an engine could have several.
             roots: saved.and_then(|s| s.roots.clone().or_else(|| s.root.clone().map(|root| vec![root]))),
+            save_root: saved.and_then(|s| s.save_root.clone()),
             live: None,
         })
     }
@@ -623,6 +704,7 @@ pub fn add(id: &str, options: AddOptions) -> Result<App, String> {
         saved.root_flags = Some(profile.root_flags.clone());
         saved.multi_root = Some(profile.multi_root);
         saved.root_required = Some(profile.root_required);
+        saved.any_args = (!profile.any_args.is_empty()).then(|| profile.any_args.clone());
         saved.attach = profile.live.clone();
         if profile.library {
             let name = saved.name.clone().or_else(|| listed.as_ref().map(|l| l.name.clone())).unwrap_or_else(|| id.to_string());
@@ -1044,25 +1126,31 @@ pub fn set_port(id: &str, port: u16) -> Result<(), String> {
     }
 }
 
-/// Sets the folders an app's engine may read and write. An empty list lifts the restriction, for
-/// an engine that works without one.
-pub fn set_roots(id: &str, dirs: &[String]) -> Result<(), String> {
+/// Sets the folders an app's engine may read and write; an empty list lets it use any file. For
+/// an engine that saves into one folder only, `save` is that folder (`None` keeps the one chosen
+/// before): one of the folders, or with any file, any folder.
+pub fn set_roots(id: &str, dirs: &[String], save: Option<&str>) -> Result<(), String> {
     // A live server opens the desktop app with its app's folders.
     if let Some(base) = live_base(id) {
-        return set_roots(&base, dirs);
+        return set_roots(&base, dirs, save);
     }
     let app = Hub::load().app(id).ok_or_else(|| unknown(id))?;
     if !app.confinable() {
         return Err(format!("The {} engine can't be restricted to a folder: its command-line tool has no option for it.", app.name));
     }
-    if dirs.is_empty() && app.profile.root_required {
-        return Err(format!("The {} engine has no file access at all without a folder: give it one.", app.name));
-    }
     if dirs.len() > 1 && !app.profile.multi_root {
         return Err(format!("The {} engine takes one folder only. Give it a folder that holds everything it should reach.", app.name));
     }
-    if let Some(missing) = dirs.iter().find(|dir| !Path::new(dir).is_dir()) {
+    if let Some(missing) = dirs.iter().map(String::as_str).chain(save).find(|dir| !Path::new(dir).is_dir()) {
         return Err(format!("There is no folder at {missing}."));
+    }
+    if let Some(save) = save {
+        if !app.profile.single_write_root {
+            return Err(format!("The {} engine saves wherever it may use files: it has no folder of its own to save into.", app.name));
+        }
+        if !dirs.is_empty() && !dirs.iter().any(|dir| dir == save) {
+            return Err(format!("The {} engine saves into one of the folders it may use: give one of {}.", app.name, dirs.join(", ")));
+        }
     }
     if !app.configured {
         add(id, AddOptions::default())?;
@@ -1070,6 +1158,9 @@ pub fn set_roots(id: &str, dirs: &[String]) -> Result<(), String> {
     edit(id, |saved| {
         saved.roots = Some(dirs.to_vec());
         saved.root = None;
+        if let Some(save) = save {
+            saved.save_root = Some(save.to_string());
+        }
     })?;
     let hub = Hub::load();
     // The live server opens the desktop app with the new folders from now on. An app that is
@@ -1170,34 +1261,45 @@ mod tests {
         assert!(!valid_id(""));
     }
 
-    #[test]
-    fn engine_command_adds_profile_arguments_and_roots() {
-        let app = App {
-            id: "photocraft".into(),
-            name: "PhotoCraft".into(),
+    /// An app with its built-in profile, kept to these folders (`None`: none chosen).
+    fn app_with(id: &str, roots: Option<Vec<String>>) -> App {
+        App {
+            id: id.into(),
+            name: id.into(),
             tagline: String::new(),
             origin: Origin::Official,
             color: [0, 0, 0],
-            cli: Some(vec!["photocraft-cli".into()]),
+            cli: Some(vec![format!("{id}-cli")]),
             fetchable: false,
-            profile: profiles::builtin("photocraft").unwrap().clone(),
+            profile: profiles::builtin(id).unwrap().clone(),
             port: 7801,
             configured: true,
             idle_stop: None,
-            roots: Some(vec!["/photos".into(), "/more".into()]),
+            roots,
+            save_root: None,
             live: None,
-        };
-        // PhotoCraft takes one folder: only the first is passed.
-        assert_eq!(app.engine_command().unwrap(), ["photocraft-cli", "mcp", "--automation-read-root", "/photos", "--automation-write-root", "/photos"]);
+        }
+    }
 
-        // An engine that takes several gets each of them, for reading and for writing.
-        let mut figcraft =
-            App { id: "figcraft".into(), cli: Some(vec!["figcraft-cli".into()]), profile: profiles::builtin("figcraft").unwrap().clone(), ..app.clone() };
+    fn two_folders() -> Option<Vec<String>> {
+        Some(vec!["/photos".into(), "/more".into()])
+    }
+
+    /// Each folder after its flag.
+    fn given(flag: &str, folders: &[String]) -> Vec<String> {
+        folders.iter().flat_map(|folder| [flag.to_string(), folder.clone()]).collect()
+    }
+
+    #[test]
+    fn engine_command_adds_profile_arguments_and_roots() {
+        // An engine that takes several folders gets each of them, for reading and for writing.
+        let mut vectorcraft = app_with("vectorcraft", two_folders());
         assert_eq!(
-            figcraft.engine_command().unwrap(),
+            vectorcraft.engine_command().unwrap(),
             [
-                "figcraft-cli",
+                "vectorcraft-cli",
                 "mcp",
+                "--headless",
                 "--automation-read-root",
                 "/photos",
                 "--automation-read-root",
@@ -1208,18 +1310,73 @@ mod tests {
                 "/more"
             ]
         );
-        // Left free on purpose: no restriction is passed.
-        figcraft.roots = Some(Vec::new());
-        assert_eq!(figcraft.engine_command().unwrap(), ["figcraft-cli", "mcp"]);
-        // Nothing chosen yet: the home folder, not the whole computer.
-        figcraft.roots = None;
-        assert_eq!(figcraft.roots().unwrap(), [paths::home_dir().to_string_lossy()]);
-        // PhotoCraft has no file access without a folder, so "anywhere" falls back to the home folder.
-        let photocraft = App { roots: Some(Vec::new()), ..app.clone() };
-        assert_eq!(photocraft.roots().unwrap().len(), 1);
+        assert_eq!(vectorcraft.given_roots(), ["/photos", "/more"]);
+        // Any file, chosen or not yet: no folder options, as when its tool runs on its own.
+        for roots in [None, Some(Vec::new())] {
+            vectorcraft.roots = roots;
+            assert_eq!(vectorcraft.engine_command().unwrap(), ["vectorcraft-cli", "mcp", "--headless"]);
+            assert!(vectorcraft.files().unwrap().any());
+            assert_eq!(vectorcraft.files().unwrap().describe(), "any file you can open");
+            assert!(vectorcraft.given_roots().is_empty());
+        }
+        // An engine that takes one folder gets the first.
+        let wordcraft = app_with("wordcraft", two_folders());
+        assert_eq!(wordcraft.engine_command().unwrap(), ["wordcraft-cli", "mcp", "--automation-read-root", "/photos", "--automation-write-root", "/photos"]);
+        assert_eq!(wordcraft.files().unwrap().describe(), "only /photos");
         // An engine with no such option is left alone.
-        let gridcraft = App { profile: profiles::builtin("gridcraft").unwrap().clone(), ..app };
-        assert_eq!(gridcraft.roots(), None);
+        let gridcraft = app_with("gridcraft", two_folders());
+        assert_eq!(gridcraft.files(), None);
+        assert_eq!(gridcraft.engine_command().unwrap(), ["gridcraft-cli", "mcp"]);
+    }
+
+    #[test]
+    fn an_engine_that_needs_folders_gets_every_drive_for_any_file() {
+        let drives = paths::drives();
+        let figcraft = app_with("figcraft", None);
+        assert!(figcraft.files().unwrap().every_drive);
+        assert_eq!(figcraft.files().unwrap().describe(), "any file on this computer's drives");
+        assert_eq!(figcraft.engine_command().unwrap()[2..], [given("--automation-read-root", &drives), given("--automation-write-root", &drives)].concat());
+
+        // PhotoCraft reads from every drive and saves into one folder: the home folder's drive,
+        // until another one is chosen.
+        let mut photocraft = app_with("photocraft", None);
+        let home = paths::home_drive();
+        assert_eq!(photocraft.files().unwrap().save, Some(home.clone()));
+        assert_eq!(
+            photocraft.engine_command().unwrap()[2..],
+            [given("--automation-read-root", &drives), given("--automation-write-root", std::slice::from_ref(&home))].concat()
+        );
+        photocraft.save_root = Some("/saved".into());
+        assert_eq!(photocraft.engine_command().unwrap().last().map(String::as_str), Some("/saved"));
+        assert!(photocraft.files().unwrap().describe().ends_with("it saves only into /saved"));
+    }
+
+    #[test]
+    fn an_engine_that_saves_into_one_folder_reads_from_all_of_them() {
+        let mut photocraft = app_with("photocraft", two_folders());
+        // Not one of the folders: the first one.
+        photocraft.save_root = Some("/saved".into());
+        assert_eq!(photocraft.files().unwrap().save.as_deref(), Some("/photos"));
+        assert_eq!(
+            photocraft.engine_command().unwrap()[2..],
+            ["--automation-read-root", "/photos", "--automation-read-root", "/more", "--automation-write-root", "/photos"]
+        );
+        photocraft.save_root = Some("/more".into());
+        assert_eq!(photocraft.engine_command().unwrap()[6..], ["--automation-write-root", "/more"]);
+        assert_eq!(photocraft.files().unwrap().describe(), "only /photos, /more; it saves only into /more");
+        // With one folder, saving there goes without saying.
+        photocraft.roots = Some(vec!["/photos".into()]);
+        assert_eq!(photocraft.files().unwrap().describe(), "only /photos");
+    }
+
+    #[test]
+    fn an_engine_with_one_folder_flag_gets_it_once_per_folder() {
+        let mut solidcraft = app_with("solidcraft", Some(vec!["/designs".into(), "/parts".into()]));
+        assert_eq!(solidcraft.engine_command().unwrap(), ["solidcraft-cli", "mcp", "--headless", "--allow-path", "/designs", "--allow-path", "/parts"]);
+        // Any file: it is told to leave the folders it keeps to without any.
+        solidcraft.roots = None;
+        assert_eq!(solidcraft.engine_command().unwrap(), ["solidcraft-cli", "mcp", "--headless", "--allow-any-path"]);
+        assert!(solidcraft.given_roots().is_empty());
     }
 
     /// FigCraft's live server, as the hub resolves it, with its desktop app at `/apps/figcraft`.
@@ -1237,6 +1394,7 @@ mod tests {
             configured: true,
             idle_stop: None,
             roots,
+            save_root: None,
             live: Some(Live { base: "figcraft".into(), control: 7705, desktop: Some(vec!["/apps/figcraft".into()]), attach: profile.live.clone().unwrap() }),
             profile,
         }
@@ -1254,15 +1412,19 @@ mod tests {
             live.desktop_command().unwrap(),
             ["/apps/figcraft", "--control", "7705", "--automation-read-root", "/design", "--automation-write-root", "/design"]
         );
-        // Left free on purpose: opened without any.
-        assert_eq!(figcraft_live(Some(Vec::new())).desktop_command().unwrap(), ["/apps/figcraft", "--control", "7705"]);
+        // Any file: FigCraft takes no file at all without folders, so it is opened with every drive.
+        let drives = paths::drives();
+        assert_eq!(
+            figcraft_live(Some(Vec::new())).desktop_command().unwrap()[3..],
+            [given("--automation-read-root", &drives), given("--automation-write-root", &drives)].concat()
+        );
 
         // A desktop app with no folder option can't be confined: the files column says so.
         let mut wordcraft = figcraft_live(Some(vec!["/docs".into()]));
         wordcraft.profile = profiles::builtin("wordcraft").unwrap().clone();
         wordcraft.live.as_mut().unwrap().attach = wordcraft.profile.live.clone().unwrap();
         assert!(!wordcraft.confinable());
-        assert_eq!(wordcraft.roots(), None);
+        assert_eq!(wordcraft.files(), None);
         assert_eq!(wordcraft.desktop_command().unwrap(), ["/apps/figcraft", "--control", "7705"]);
 
         // No desktop app found: the server can't open it, but attaches to one opened by hand.
@@ -1318,6 +1480,7 @@ mod tests {
             configured: true,
             idle_stop: Some(Duration::from_secs(600)),
             roots: None,
+            save_root: None,
             live: None,
         };
         let engine = control::EngineStatus {

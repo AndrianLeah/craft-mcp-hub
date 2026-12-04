@@ -81,9 +81,13 @@ enum Command {
         id: String,
         /// The folders (several for the engines that take more than one)
         dirs: Vec<String>,
-        /// Lift the restriction: the engine may use any file you can
+        /// Lift the restriction: the engine may use any file you can (the default)
         #[arg(long)]
         anywhere: bool,
+        /// For an engine that saves into one folder only (PhotoCraft): that folder, one of the
+        /// folders given, or with any file, any folder
+        #[arg(long, value_name = "FOLDER")]
+        save: Option<String>,
     },
     /// Test an app's server with a full MCP round trip (`all`, the default, for every app that is on)
     Check { app: Option<String> },
@@ -191,7 +195,7 @@ fn main() -> ExitCode {
         Command::Off { app } => each(&app, "off", hub::turn_off),
         Command::Port { id, port } => done(hub::set_port(&id, port), &format!("{id}: port {port}")),
         Command::Control { id, port } => control_port(&id, port),
-        Command::Root { id, dirs, anywhere } => root(&id, dirs, anywhere),
+        Command::Root { id, dirs, anywhere, save } => root(&id, dirs, anywhere, save),
         Command::Check { app } => check(app.as_deref().unwrap_or("all")),
         Command::Doctor { id } => {
             println!("{}", doctor::report(&id));
@@ -308,7 +312,8 @@ fn list(only: Option<&str>, as_json: bool) -> bool {
                 json!({
                     "id": app.id, "name": app.name, "origin": origin(app), "installed": app.installed(), "added": app.configured,
                     "port": app.port, "state": state.label, "detail": state.detail, "library": state.library,
-                    "missingIn": state.partial, "files": app.roots(), "engine": app.engine_command(), "server": state.status,
+                    "missingIn": state.partial, "files": app.files().map(|files| files.folders),
+                    "savesInto": app.files().and_then(|files| files.save), "engine": app.engine_command(), "server": state.status,
                     "liveOf": app.live.as_ref().map(|live| &live.base), "control": app.live.as_ref().map(|live| live.control),
                     "opensApp": app.desktop_command(), "canGoLive": app.can_go_live(),
                 })
@@ -410,27 +415,36 @@ fn setup() -> bool {
     ok
 }
 
-/// `crafthub root`: show or set the folders an app's engine may read and write.
-fn root(id: &str, dirs: Vec<String>, anywhere: bool) -> bool {
-    if dirs.is_empty() && !anywhere {
-        let Some(app) = Hub::load().app(id) else {
-            eprintln!("`{id}` is not an app the hub knows.");
-            return false;
-        };
-        match app.roots() {
-            None => println!("{id}: this engine can't be restricted to a folder (its command-line tool has no option for it)."),
-            Some(roots) if roots.is_empty() => println!("{id}: no restriction, it may use any file you can."),
-            Some(roots) => println!("{id}: may read and write {}", roots.join(", ")),
-        }
-        return true;
-    }
+/// `crafthub root`: show or set the folders an app's engine may read and write, and for one that
+/// saves into one folder only, that folder.
+fn root(id: &str, dirs: Vec<String>, anywhere: bool, save: Option<String>) -> bool {
     if anywhere && !dirs.is_empty() {
         eprintln!("Give folders or --anywhere, not both.");
         return false;
     }
-    let message =
-        if anywhere { format!("{id}: no restriction, it may use any file you can.") } else { format!("{id}: may read and write {}", dirs.join(", ")) };
-    done(hub::set_roots(id, &dirs), &message)
+    let Some(app) = Hub::load().app(id) else {
+        eprintln!("`{id}` is not an app the hub knows.");
+        return false;
+    };
+    let shown = |app: &App| match app.files() {
+        None => format!("{id}: this engine can't be restricted to a folder (its command-line tool has no option for it)."),
+        Some(files) => format!("{id}: {}.", files.describe()),
+    };
+    if dirs.is_empty() && !anywhere && save.is_none() {
+        println!("{}", shown(&app));
+        return true;
+    }
+    // A save folder alone keeps the folders as they are.
+    let dirs = if dirs.is_empty() && !anywhere { app.files().map(|files| files.folders).unwrap_or_default() } else { dirs };
+    if let Err(problem) = hub::set_roots(id, &dirs, save.as_deref()) {
+        eprintln!("{problem}");
+        return false;
+    }
+    match Hub::load().app(id) {
+        Some(app) => println!("{}", shown(&app)),
+        None => println!("{id}: done."),
+    }
+    true
 }
 
 /// `crafthub control`: the port of the desktop app's control server, for the app's live server.
@@ -749,7 +763,7 @@ fn serve(id: &str) -> i32 {
         app: app.id.clone(),
         port: app.port,
         engine,
-        roots: app.roots().unwrap_or_default(),
+        roots: app.given_roots(),
         library_tools: app.profile.library && app.live.is_none(),
         recent: app.recent_files(),
         update: Some(update),

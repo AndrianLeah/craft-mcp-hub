@@ -14,7 +14,7 @@ use crafthub::config::Config;
 use crafthub::doctor::{self, Check, Fix, Mark, Topic};
 use crafthub::hub::{self, valid_id, AddOptions, App, AppState, Hub, Origin, StateKind};
 use crafthub::update_check::{self, Newer};
-use crafthub::{catalog, clients, profiles, uninstall};
+use crafthub::{catalog, clients, paths, profiles, uninstall};
 use eframe::egui::{self, pos2, vec2, Align, Color32, CornerRadius, FontId, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -297,8 +297,7 @@ fn client_chip(ui: &mut Ui, client: &ClientRow) -> egui::Response {
     let name = painter.layout_no_wrap(client.name.to_string(), FontId::proportional(BODY_SIZE), TEXT);
     let note = (!client.found).then(|| painter.layout_no_wrap(tr!("not installed"), FontId::proportional(SMALL_SIZE), CAPTION));
     let tick = if client.enabled { 16.0 } else { 0.0 };
-    let width = 12.0 + tick + name.size().x + note.as_ref().map_or(0.0, |note| 8.0 + note.size().x) + 12.0;
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 27.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(client_chip_width(ui, client), 27.0), Sense::click());
     let enabled = ui.is_enabled();
     response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, client.enabled, client.name));
     let hovered = enabled && response.hovered();
@@ -323,30 +322,50 @@ fn client_chip(ui: &mut Ui, client: &ClientRow) -> egui::Response {
     response
 }
 
-/// The chip after the clients: an outline with a plus, lit while its list is open.
-fn add_more_chip(ui: &mut Ui, label: &str, open: bool) -> egui::Response {
+/// How wide a client's chip is.
+fn client_chip_width(ui: &Ui, client: &ClientRow) -> f32 {
+    let measure = |text: String, size: f32| ui.painter().layout_no_wrap(text, FontId::proportional(size), TEXT).size().x;
+    let tick = if client.enabled { 16.0 } else { 0.0 };
+    let note = if client.found { 0.0 } else { 8.0 + measure(tr!("not installed"), SMALL_SIZE) };
+    12.0 + tick + measure(client.name.to_string(), BODY_SIZE) + note + 12.0
+}
+
+/// A chip after the clients: an outline, with a plus for the one that adds clients, lit while its
+/// list is open.
+fn outline_chip(ui: &mut Ui, label: &str, plus: bool, open: bool) -> egui::Response {
     let painter = ui.painter().clone();
-    let plus = painter.layout_no_wrap("+".to_string(), FontId::proportional(15.0), MUTED);
+    let plus = plus.then(|| painter.layout_no_wrap("+".to_string(), FontId::proportional(15.0), MUTED));
     let text = painter.layout_no_wrap(label.to_string(), FontId::proportional(BODY_SIZE), TEXT);
-    let width = 10.0 + plus.size().x + 5.0 + text.size().x + 12.0;
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 27.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(outline_chip_width(ui, label, plus.is_some()), 27.0), Sense::click());
     let enabled = ui.is_enabled();
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
     let lit = enabled && (open || response.hovered());
     let fade = |color: Color32| if enabled { color } else { color.gamma_multiply(0.6) };
     let fill = if lit { BUTTON_HOVER } else { Color32::TRANSPARENT };
     painter.rect(rect, CornerRadius::same(14), fill, Stroke::new(1.0_f32, fade(LINE_HOVER)), StrokeKind::Inside);
-    let x = rect.left() + 10.0;
-    let plus_width = plus.size().x;
-    painter.galley_with_override_text_color(pos2(x, rect.center().y - plus.size().y / 2.0), plus, fade(if lit { TEXT } else { MUTED }));
-    painter.galley_with_override_text_color(pos2(x + plus_width + 5.0, rect.center().y - text.size().y / 2.0), text, fade(if lit { IVORY } else { TEXT }));
+    let mut x = rect.left() + 10.0;
+    if let Some(plus) = plus {
+        let plus_width = plus.size().x;
+        painter.galley_with_override_text_color(pos2(x, rect.center().y - plus.size().y / 2.0), plus, fade(if lit { TEXT } else { MUTED }));
+        x += plus_width + 5.0;
+    } else {
+        x += 2.0;
+    }
+    painter.galley_with_override_text_color(pos2(x, rect.center().y - text.size().y / 2.0), text, fade(if lit { IVORY } else { TEXT }));
     response
+}
+
+/// How wide an outline chip is.
+fn outline_chip_width(ui: &Ui, label: &str, plus: bool) -> f32 {
+    let measure = |text: String, size: f32| ui.painter().layout_no_wrap(text, FontId::proportional(size), TEXT).size().x;
+    let plus = if plus { measure("+".to_string(), 15.0) + 5.0 } else { 2.0 };
+    10.0 + plus + measure(label.to_string(), BODY_SIZE) + 12.0
 }
 
 /// A path with the home folder written `~`, and cut at the front, where it matters least, when it
 /// is longer than `max` characters.
 fn home_as_tilde(path: &std::path::Path) -> String {
-    let home = crafthub::paths::home_dir();
+    let home = paths::home_dir();
     let text = match path.strip_prefix(&home) {
         Ok(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
         Err(_) => path.display().to_string(),
@@ -611,7 +630,9 @@ enum Job {
     TurnOff(String),
     Restart(String),
     SetPort(String, u16),
-    SetRoots(String, Vec<String>),
+    /// The folders an app may use (none: any file), and the one it saves into, for an app that
+    /// saves into one folder only.
+    SetRoots(String, Vec<String>, Option<String>),
     CloseLibrary(String),
     Diagnose(String),
     /// Moves an app to a free port, then turns it on.
@@ -768,7 +789,9 @@ fn run(job: Job, shared: &Mutex<Shared>, ctx: &egui::Context) {
     // The app the job is about, and whether it turns it on: for the window that says what went wrong.
     let (about, turns_on) = match &job {
         Job::Add(id) | Job::TurnOn(id) | Job::MoveAndTurnOn(id, _) => (Some(id.clone()), true),
-        Job::Remove(id) | Job::TurnOff(id) | Job::Restart(id) | Job::SetPort(id, _) | Job::SetRoots(id, _) | Job::CloseLibrary(id) => (Some(id.clone()), false),
+        Job::Remove(id) | Job::TurnOff(id) | Job::Restart(id) | Job::SetPort(id, _) | Job::SetRoots(id, _, _) | Job::CloseLibrary(id) => {
+            (Some(id.clone()), false)
+        }
         _ => (None, false),
     };
 
@@ -806,14 +829,18 @@ fn run(job: Job, shared: &Mutex<Shared>, ctx: &egui::Context) {
             let note = Note::done(tr!("{name} is on port {port} now.", name = name, port = port), tr!("Open sessions follow it by themselves."));
             (hub::set_port(&id, port).map(|()| Some(note)), tr!("{name} couldn't move to port {port}.", name = name, port = port))
         }
-        Job::SetRoots(id, dirs) => {
+        Job::SetRoots(id, dirs, save) => {
             let name = name(&id);
             busy(Some(&id), tr!("Changing the files {name} may use…", name = name), &tr!("Changing…"), None);
-            let text = match dirs.as_slice() {
-                [] => tr!("{name} may use any file you can open.", name = name),
-                dirs => tr!("{name} may use only {folders}.", name = name, folders = and_list(&dirs.iter().map(String::as_str).collect::<Vec<_>>())),
+            let folders = and_list(&dirs.iter().map(String::as_str).collect::<Vec<_>>());
+            let text = match (dirs.len(), &save) {
+                (0, None) => tr!("{name} may use any file you can open.", name = name),
+                (0, Some(save)) => tr!("{name} may use any file you can open, and saves into {folder}.", name = name, folder = save),
+                (2.., Some(save)) => tr!("{name} may use only {folders}, and saves into {folder}.", name = name, folders = folders, folder = save),
+                _ => tr!("{name} may use only {folders}.", name = name, folders = folders),
             };
-            (hub::set_roots(&id, &dirs).map(|()| Some(Note::done(text, ""))), tr!("The files {name} may use couldn't be changed.", name = name))
+            let changed = hub::set_roots(&id, &dirs, save.as_deref()).map(|()| Some(Note::done(text, "")));
+            (changed, tr!("The files {name} may use couldn't be changed.", name = name))
         }
         Job::CloseLibrary(id) => {
             let name = name(&id);
@@ -1034,8 +1061,13 @@ struct RootEdit {
     any: bool,
     /// Whether the engine takes more than one folder.
     several: bool,
-    /// Whether the engine has no file access at all without a folder.
-    required: bool,
+    /// Whether the engine saves into one folder only.
+    single_save: bool,
+    /// Whether any file is every drive: the engine has no file access at all without folders.
+    every_drive: bool,
+    /// For an engine that saves into one folder only: that folder. With folders, the first of them
+    /// unless it is one of them.
+    save: String,
     /// Whether the app is on, so it restarts to apply the change.
     running: bool,
 }
@@ -1050,6 +1082,17 @@ impl RootEdit {
             self.folders.push(folder);
         }
         self.any = false;
+    }
+
+    /// The folder it saves into, for an engine that saves into one folder only and is given one.
+    fn saving(&self) -> Option<&str> {
+        if !self.single_save {
+            return None;
+        }
+        if self.any {
+            return self.every_drive.then_some(self.save.as_str());
+        }
+        self.folders.iter().find(|folder| **folder == self.save).or(self.folders.first()).map(String::as_str)
     }
 }
 
@@ -1176,35 +1219,83 @@ impl Panel {
             });
         });
         ui.add_space(10.0);
-        // The AI clients: the ones on this computer, and the ones turned on, as chips that turn them
-        // on and off; the others the hub knows in the list under + Add more.
+        // The AI clients the apps are registered with, as chips that take them out again: as many
+        // as fit on the line, then +N for the rest. + Add more, always at the end, lists the other
+        // clients the hub knows, those on this computer first.
         let hover = |client: &ClientRow| match (client.enabled, client.needs_restart) {
             (true, _) => tr!("Take the hub's servers out of {client}", client = client.name),
             (false, true) => tr!("Register the apps that are on with {client} (restart it afterwards)", client = client.name),
             (false, false) => tr!("Register the apps that are on with {client}", client = client.name),
         };
-        let (shown, others): (Vec<&ClientRow>, Vec<&ClientRow>) = client_rows.iter().partition(|client| client.found || client.enabled);
-        ui.horizontal_wrapped(|ui| {
+        let (enabled, others): (Vec<&ClientRow>, Vec<&ClientRow>) = client_rows.iter().partition(|client| client.enabled);
+        let (found, missing): (Vec<&ClientRow>, Vec<&ClientRow>) = others.into_iter().partition(|client| client.found);
+        ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
             ui.label(caption(&tr!("AI CLIENTS")));
-            if loaded && shown.is_empty() {
+            if loaded && enabled.is_empty() && found.is_empty() {
                 ui.label(RichText::new(tr!("none found on this computer")).color(CAPTION));
             }
-            for client in &shown {
+            let gap = ui.spacing().item_spacing.x;
+            let label = if enabled.is_empty() { tr!("Add a client") } else { tr!("Add more") };
+            let room = ui.available_width() - outline_chip_width(ui, &label, true) - gap;
+            let widths: Vec<f32> = enabled.iter().map(|client| client_chip_width(ui, client) + gap).collect();
+            let fitting = if widths.iter().sum::<f32>() <= room {
+                enabled.len()
+            } else {
+                // Room for +N as well, N being at most all of them.
+                let room = room - outline_chip_width(ui, &format!("+{}", enabled.len()), false) - gap;
+                let mut used = 0.0;
+                widths
+                    .iter()
+                    .take_while(|width| {
+                        used += **width;
+                        used <= room
+                    })
+                    .count()
+            };
+            let (chips, rest) = enabled.split_at(fitting);
+            for client in chips {
                 let chip = ui
                     .add_enabled_ui(!busy, |ui| client_chip(ui, client))
                     .inner
                     .on_hover_text(hover(client))
                     .on_disabled_hover_text(tr!("Busy: wait for what the hub is doing"));
                 if chip.clicked() {
-                    self.send(Job::SetClient(client.id, !client.enabled));
+                    self.send(Job::SetClient(client.id, false));
                 }
+            }
+            if !rest.is_empty() {
+                let id = egui::Id::new("hidden clients");
+                let open = ui.memory(|memory| memory.is_popup_open(id));
+                let names: Vec<&str> = rest.iter().map(|client| client.name).collect();
+                let count = ui
+                    .add_enabled_ui(!busy, |ui| outline_chip(ui, &format!("+{}", rest.len()), false, open))
+                    .inner
+                    .on_hover_text(and_list(&names))
+                    .on_disabled_hover_text(tr!("Busy: wait for what the hub is doing"));
+                if count.clicked() {
+                    ui.memory_mut(|memory| memory.toggle_popup(id));
+                }
+                popup(ui, id, &count, count.rect.left_bottom() + vec2(0.0, 6.0), egui::Align2::LEFT_TOP, 300.0, |ui| {
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(12.0);
+                        ui.label(caption(&tr!("ALSO REGISTERED WITH")));
+                    });
+                    ui.add_space(4.0);
+                    for client in rest {
+                        let note = (!client.found).then(|| tr!("not installed"));
+                        if menu_item(ui, client.name, TEXT, note.as_deref(), true).on_hover_text(hover(client)).clicked() {
+                            self.send(Job::SetClient(client.id, false));
+                        }
+                    }
+                    ui.add_space(4.0);
+                });
             }
             let id = egui::Id::new("more clients");
             let open = ui.memory(|memory| memory.is_popup_open(id));
-            let label = if shown.is_empty() { tr!("Add a client") } else { tr!("Add more") };
             let more = ui
-                .add_enabled_ui(!busy, |ui| add_more_chip(ui, &label, open))
+                .add_enabled_ui(!busy, |ui| outline_chip(ui, &label, true, open))
                 .inner
                 .on_hover_text(tr!("The other AI clients the hub knows, and the way to add one it doesn't"))
                 .on_disabled_hover_text(tr!("Busy: wait for what the hub is doing"));
@@ -1212,15 +1303,18 @@ impl Panel {
                 ui.memory_mut(|memory| memory.toggle_popup(id));
             }
             popup(ui, id, &more, more.rect.left_bottom() + vec2(0.0, 6.0), egui::Align2::LEFT_TOP, 340.0, |ui| {
-                if !others.is_empty() {
+                // Turning one on writes its settings file, so the note says which.
+                for (heading, clients) in [(tr!("ON THIS COMPUTER"), &found), (tr!("NOT FOUND ON THIS COMPUTER"), &missing)] {
+                    if clients.is_empty() {
+                        continue;
+                    }
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         ui.add_space(12.0);
-                        ui.label(caption(&tr!("NOT FOUND ON THIS COMPUTER")));
+                        ui.label(caption(&heading));
                     });
                     ui.add_space(4.0);
-                    // Turning one on writes its settings file, so the note says which.
-                    for client in &others {
+                    for client in clients {
                         if menu_item(ui, client.name, TEXT, Some(&client.file), true).on_hover_text(hover(client)).clicked() {
                             self.send(Job::SetClient(client.id, true));
                         }
@@ -1424,20 +1518,24 @@ impl Panel {
                 }
                 None => drop(ui.label(RichText::new(tr!("Library: none open")).color(MUTED)).on_hover_text(tr!("The AI client opens the library it needs"))),
             }
-        } else if let Some(roots) = app.roots() {
+        } else if let Some(files) = app.files() {
             let room = ui.available_width() - button_room(ui, &tr!("Change…"));
-            match roots.as_slice() {
-                [] => drop(
-                    label_up_to(ui, room, RichText::new(tr!("Any file you can open")).color(AMBER))
-                        .on_hover_text(tr!("Not restricted: an AI client can have this engine open or save any file you can.")),
-                ),
+            // Where an app that saves into one folder only saves, when that isn't plain to see.
+            let saving = files.save.as_ref().filter(|_| files.folders.len() != 1).map(|save| tr!("It saves only into {folder}.", folder = save));
+            match files.folders.as_slice() {
+                [] => {
+                    let tip = tr!("Not restricted: an AI client can have this engine open or save any file you can.");
+                    let tip = saving.map_or(tip.clone(), |saving| format!("{tip} {saving}"));
+                    label_up_to(ui, room, RichText::new(tr!("Any file you can open")).color(AMBER)).on_hover_text(tip);
+                }
                 [only] => drop(label_up_to(ui, room, RichText::new(only).color(TEXT)).on_hover_text(only)),
                 [first, more @ ..] => {
+                    let tip = [Some(files.folders.join("\n")), saving].into_iter().flatten().collect::<Vec<_>>().join("\n");
                     // The count has its own place, so it stays when the first folder is cut short.
                     let count = format!("+{}", more.len());
                     let count_width = ui.painter().layout_no_wrap(count.clone(), FontId::proportional(BODY_SIZE), TEXT).size().x + 8.0;
-                    label_up_to(ui, room - count_width, RichText::new(first).color(TEXT)).on_hover_text(roots.join("\n"));
-                    ui.label(RichText::new(count).color(TEXT)).on_hover_text(roots.join("\n"));
+                    label_up_to(ui, room - count_width, RichText::new(first).color(TEXT)).on_hover_text(&tip);
+                    ui.label(RichText::new(count).color(TEXT)).on_hover_text(&tip);
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1445,10 +1543,12 @@ impl Panel {
                     self.root_edit = Some(RootEdit {
                         id: app.id.clone(),
                         name: app.name.clone(),
-                        folders: roots.clone(),
-                        any: roots.is_empty(),
+                        any: files.any(),
                         several: app.profile.multi_root,
-                        required: app.profile.root_required,
+                        single_save: app.profile.single_write_root,
+                        every_drive: app.profile.root_required,
+                        save: files.save.clone().unwrap_or_else(paths::home_drive),
+                        folders: files.folders,
                         running: state.is_on(),
                     });
                 }
@@ -1732,7 +1832,8 @@ impl Panel {
         }
     }
 
-    /// Files it may use: only some folders, which can be added and taken away, or any file.
+    /// Files it may use: any file, which is where it starts, or only some folders, which can be
+    /// added and taken away. An app that saves into one folder only has that folder chosen too.
     fn files_window(&mut self, ctx: &egui::Context, busy: bool) {
         let Some(edit) = &mut self.root_edit else { return };
         // A folder dropped on the window is added to the list (or takes the place of the one
@@ -1742,10 +1843,31 @@ impl Panel {
                 edit.add(dropped.to_string_lossy().into_owned());
             }
         }
+        let pick = |title: String| rfd::FileDialog::new().set_title(title).pick_folder().map(|folder| folder.to_string_lossy().into_owned());
         let (mut close, mut save) = (false, false);
         let shown = modal(ctx, "files", WINDOW_WIDTH, |ui| {
             let (title, about) = (tr!("Files {name} may use", name = edit.name), tr!("AI clients can open and save files only where you allow it."));
             close |= modal_head(ui, None, &title, &about, true);
+            let any = choice(ui, edit.any, |ui, selected| {
+                ui.label(RichText::new(tr!("Any file I can open")).color(TEXT));
+                ui.label(
+                    RichText::new(tr!("An AI client could open or overwrite any of your files with {name}.", name = edit.name)).size(SMALL_SIZE).color(AMBER),
+                );
+                // It reads from every drive, but saves into one folder.
+                if selected && edit.single_save && edit.every_drive {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(tr!("{name} saves into one folder only:", name = edit.name)).size(SMALL_SIZE).color(MUTED));
+                    folder_line(ui, &edit.save, None, false);
+                    if ui.add(Flat::new(tr!("Choose another folder…"), Look::Plain).small()).clicked() {
+                        if let Some(folder) = pick(tr!("The folder the app saves into")) {
+                            edit.save = folder;
+                        }
+                    }
+                }
+            });
+            if any {
+                edit.any = true;
+            }
             let only = choice(ui, !edit.any, |ui, selected| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(tr!("Only these folders")).color(TEXT));
@@ -1756,38 +1878,31 @@ impl Panel {
                     return;
                 }
                 ui.add_space(4.0);
-                let mut remove = None;
+                // Of two folders or more, the one it saves into is marked, and another can be.
+                let saving = edit.saving().filter(|_| edit.folders.len() > 1).map(str::to_owned);
+                let mut clicked = None;
                 for (index, folder) in edit.folders.iter().enumerate() {
-                    if folder_line(ui, folder) {
-                        remove = Some(index);
+                    let here = saving.as_ref().map(|saving| saving == folder);
+                    if let Some(click) = folder_line(ui, folder, here, true) {
+                        clicked = Some((index, click));
                     }
                 }
-                if let Some(index) = remove {
-                    edit.folders.remove(index);
+                match clicked {
+                    Some((index, FolderClick::Remove)) => {
+                        edit.folders.remove(index);
+                    }
+                    Some((index, FolderClick::SaveHere)) => edit.save = edit.folders[index].clone(),
+                    None => {}
                 }
                 let add = if edit.several || edit.folders.is_empty() { tr!("+ Add a folder…") } else { tr!("Choose another folder…") };
                 if ui.add(Flat::new(add, Look::Plain).small()).on_hover_text(tr!("Or drop a folder on this window")).clicked() {
-                    if let Some(folder) = rfd::FileDialog::new().set_title(tr!("A folder the app may use")).pick_folder() {
-                        edit.add(folder.to_string_lossy().into_owned());
+                    if let Some(folder) = pick(tr!("A folder the app may use")) {
+                        edit.add(folder);
                     }
                 }
             });
             if only {
                 edit.any = false;
-            }
-            // An engine with no file access at all without a folder can't be given any file.
-            if !edit.required {
-                let any = choice(ui, edit.any, |ui, _| {
-                    ui.label(RichText::new(tr!("Any file I can open")).color(TEXT));
-                    ui.label(
-                        RichText::new(tr!("An AI client could open or overwrite any of your files with {name}.", name = edit.name))
-                            .size(SMALL_SIZE)
-                            .color(AMBER),
-                    );
-                });
-                if any {
-                    edit.any = true;
-                }
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
@@ -1804,7 +1919,7 @@ impl Panel {
         });
         if save {
             let folders = if edit.any { Vec::new() } else { edit.folders.clone() };
-            let _ = self.jobs.send(Job::SetRoots(edit.id.clone(), folders));
+            let _ = self.jobs.send(Job::SetRoots(edit.id.clone(), folders, edit.saving().map(str::to_owned)));
         }
         if save || close || shown.should_close() {
             self.root_edit = None;
@@ -2206,23 +2321,51 @@ fn choice(ui: &mut Ui, selected: bool, add: impl FnOnce(&mut Ui, bool)) -> bool 
     !selected && card.response.interact(Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
-/// A folder in the list of those an app may use, with × to take it away. Returns whether × was
-/// clicked.
-fn folder_line(ui: &mut Ui, folder: &str) -> bool {
-    let mut remove = false;
+/// What was clicked in a folder's line.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FolderClick {
+    Remove,
+    SaveHere,
+}
+
+/// A folder in the list of those an app may use. `saving`, for an app that saves into one of
+/// its folders: whether it saves into this one, said, or could, with a link to make it so.
+/// `removable`: with × to take it away.
+fn folder_line(ui: &mut Ui, folder: &str, saving: Option<bool>, removable: bool) -> Option<FolderClick> {
+    let mut clicked = None;
     egui::Frame::new().fill(INK).corner_radius(6).inner_margin(Margin::symmetric(12, 1)).show(ui, |ui| {
         ui.set_width(ui.available_width());
+        // Its height when there is no × to give it one.
+        ui.set_min_height(line_height(ui, 16.0));
         ui.horizontal(|ui| {
-            let room = ui.available_width() - 24.0;
+            let mark = saving.map(|here| if here { tr!("saves here") } else { tr!("Save here") });
+            let mark_width =
+                mark.as_ref().map_or(0.0, |mark| ui.painter().layout_no_wrap(mark.clone(), FontId::proportional(SMALL_SIZE), MUTED).size().x + 12.0);
+            let room = ui.available_width() - if removable { 24.0 } else { 0.0 } - mark_width;
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
             label_up_to(ui, room, RichText::new(folder).color(TEXT)).on_hover_text(folder);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let cross = egui::Label::new(RichText::new("×").size(16.0).color(MUTED)).sense(Sense::click());
-                remove = ui.add(cross).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr!("Take it away")).clicked();
+                if removable {
+                    let cross = egui::Label::new(RichText::new("×").size(16.0).color(MUTED)).sense(Sense::click());
+                    if ui.add(cross).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr!("Take it away")).clicked() {
+                        clicked = Some(FolderClick::Remove);
+                    }
+                }
+                match (saving, mark) {
+                    (Some(true), Some(mark)) => drop(ui.label(RichText::new(mark).size(SMALL_SIZE).color(JADE_TEXT))),
+                    (Some(false), Some(mark)) => {
+                        let link = egui::Label::new(RichText::new(mark).size(SMALL_SIZE).color(MUTED).underline()).sense(Sense::click());
+                        let response = ui.add(link).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr!("Save what it makes into this folder"));
+                        if response.clicked() {
+                            clicked = Some(FolderClick::SaveHere);
+                        }
+                    }
+                    _ => {}
+                }
             });
         });
     });
-    remove
+    clicked
 }
 
 /// A heading that folds what is under it, with a word about what that is. Returns whether it was
@@ -2860,7 +3003,9 @@ impl eframe::App for Panel {
 /// `diagnose-good`, `diagnose-live`, `files`, `custom-start`, `custom-chosen`, `error`, `uninstall-confirm`,
 /// `uninstall-working` and `uninstall-done`, `languages` (the language menu open), and the AI
 /// clients: `clients-more` (the list under + Add more open), `clients-gone` (a client turned on
-/// that isn't found any more) and `clients-none` (none found). `live` has apps with their live
+/// that isn't found any more), `clients-none` (none found), `clients-many` (more turned on than
+/// fit on the line) and `clients-hidden` (with the list of those that don't open). `files-any`
+/// is the files window with any file chosen. `live` has apps with their live
 /// servers, and the ⋯ menu that adds one.
 mod demo {
     use super::*;
@@ -3120,6 +3265,10 @@ mod demo {
         let (found, on): (&[&str], &[&str]) = match scene {
             "clients-none" => (&[], &[]),
             "clients-gone" => (&["claude-code"], &["claude-code", "cursor"]),
+            "clients-many" | "clients-hidden" => (
+                &["claude-code", "claude-desktop", "vscode", "codex", "gemini-cli", "antigravity", "copilot-cli"],
+                &["claude-code", "claude-desktop", "vscode", "codex", "antigravity", "copilot-cli", "zed"],
+            ),
             _ => (&["claude-code", "claude-desktop", "vscode", "codex"], &["claude-code", "claude-desktop", "codex"]),
         };
         let clients = clients::all_in(&Config::default())
@@ -3242,6 +3391,7 @@ mod demo {
             "languages" => ctx.memory_mut(|memory| memory.open_popup(egui::Id::new("languages"))),
             "live" => ctx.memory_mut(|memory| memory.open_popup(egui::Id::new(("more", "photocraft")))),
             "clients-more" | "clients-none" => ctx.memory_mut(|memory| memory.open_popup(egui::Id::new("more clients"))),
+            "clients-hidden" => ctx.memory_mut(|memory| memory.open_popup(egui::Id::new("hidden clients"))),
             "files" => {
                 panel.root_edit = Some(RootEdit {
                     id: "photocraft".to_string(),
@@ -3249,7 +3399,22 @@ mod demo {
                     folders: vec!["C:\\Users\\Public\\Pictures".to_string(), "D:\\Photos\\Edits".to_string()],
                     any: false,
                     several: true,
-                    required: false,
+                    single_save: true,
+                    every_drive: true,
+                    save: "D:\\Photos\\Edits".to_string(),
+                    running: true,
+                })
+            }
+            "files-any" => {
+                panel.root_edit = Some(RootEdit {
+                    id: "photocraft".to_string(),
+                    name: "PhotoCraft".to_string(),
+                    folders: Vec::new(),
+                    any: true,
+                    several: true,
+                    single_save: true,
+                    every_drive: true,
+                    save: "C:\\".to_string(),
                     running: true,
                 })
             }

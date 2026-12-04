@@ -6,10 +6,15 @@
 #                  starts it with none and gives the AI client library_list / library_open / library_close
 #   settings       the app's settings folders (under the system's per-user settings folder), where its
 #                  recent libraries are listed
-#   root_flags     the flags that each take a folder the engine may read (first) and write (second);
-#                  the hub passes the same folders to both. Absent: the engine can't be confined
+#   root_flags     the flags that each take a folder the engine may read (first) and write (second),
+#                  or one flag for both; the hub passes the same folders to both. Absent: the engine
+#                  can't be confined
 #   multi_root     those flags may be repeated, for several folders
-#   root_required  the engine has no file access at all without a folder
+#   single_write_root  the write flag takes one folder only, even when the read flag takes several:
+#                  the hub passes the folder chosen to save into
+#   root_required  the engine has no file access at all without a folder: for any file, the hub
+#                  gives it every drive
+#   any_args       what lifts the limit the engine keeps to without folders, for any file
 #   live           how the tool drives the desktop app instead, for the app's `<app>-live` server:
 #                    args        what follows `<app>-cli`; `{port}` is the app's control port
 #                    roots       the desktop app takes the same folder flags, so the hub opens it
@@ -21,11 +26,14 @@
 # An app that isn't listed here is probed when it is added (see `probe` in src/profiles.rs).
 
 # Verified with the installed apps (Windows, November 2026). The folder flags were tested for each
-# engine: with them it refuses to open or save outside the folders, without them it uses any file.
+# engine: with them it refuses to open or save outside the folders, without them it uses any file,
+# except PhotoCraft and FigCraft (December 2026), which take whole drives as folders instead.
 
 [photocraft]
 port = 7801
 root_flags = ["--automation-read-root", "--automation-write-root"]
+multi_root = true
+single_write_root = true
 root_required = true
 # The tool exits when the app isn't open. Bridge mode needs the control token.
 live = { args = ["mcp", "--bridge", "127.0.0.1:{port}"], roots = true, token_file = "--control-token-file" }
@@ -54,6 +62,8 @@ root_flags = ["--automation-read-root", "--automation-write-root"]
 port = 7805
 root_flags = ["--automation-read-root", "--automation-write-root"]
 multi_root = true
+# Without folders it refuses to start, unless the ArtCraft Launcher lets agents use FigCraft.
+root_required = true
 # The tool exits when the app isn't open.
 live = { args = ["mcp", "--attach", "{port}"], roots = true }
 
@@ -77,6 +87,17 @@ port = 7808
 # No folder option either (it has its own --restricted mode, which the hub doesn't use).
 [craft-anything]
 port = 7810
+
+# Verified in December 2026. Without folders it keeps to its own and to those of the designs
+# opened; --allow-path gives it one more, --allow-any-path lifts the limit.
+[solidcraft]
+port = 7819
+args = ["mcp", "--headless"]
+root_flags = ["--allow-path"]
+multi_root = true
+any_args = ["--allow-any-path"]
+# The tool starts without the app and reaches it on each call.
+live = { args = ["mcp", "--connect", "127.0.0.1:{port}"] }
 
 # Not verified yet: only a default port, the arguments are probed from the tool's --help.
 
@@ -113,12 +134,6 @@ probe = true
 [materialcraft]
 port = 7818
 probe = true
-
-[solidcraft]
-port = 7819
-probe = true
-# The tool starts without the app and reaches it on each call.
-live = { args = ["mcp", "--connect", "127.0.0.1:{port}"] }
 
 [mailcraft]
 port = 7820
