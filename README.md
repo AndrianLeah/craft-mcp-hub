@@ -26,6 +26,7 @@ The ArtCraft apps (PhotoCraft, VectorCraft, LightCraft, PdfCraft, FigCraft, Word
 
 - no desktop app has to stay open, and no session starts a copy of its own;
 - sessions see each other's documents, and a photo library opens once for all of them;
+- when two AIs should work on separate things, one can move onto a [private engine](#working-apart) of its own;
 - the apps are registered in your AI clients for you, and kept in step;
 - when you want to watch the work and correct it by hand, an app can also be driven [in its window](#with-the-app-open).
 
@@ -35,7 +36,7 @@ The ArtCraft apps (PhotoCraft, VectorCraft, LightCraft, PdfCraft, FigCraft, Word
 
 - [Quick start](#quick-start)
 - [Install](#install): [update](#update), [uninstall](#uninstall)
-- [Use](#use): [the control panel](#the-control-panel), [command line](#command-line), [with the app open](#with-the-app-open), [let your AI set it up](#let-your-ai-set-it-up), [adding apps](#adding-apps)
+- [Use](#use): [the control panel](#the-control-panel), [command line](#command-line), [with the app open](#with-the-app-open), [working apart](#working-apart), [let your AI set it up](#let-your-ai-set-it-up), [adding apps](#adding-apps)
 - [Settings](#settings): [AI clients](#ai-clients), [files the engines may use](#files-the-engines-may-use), [ports](#ports), [idle engines](#idle-engines), [photo libraries](#photo-libraries), [language](#language)
 - [How it works](#how-it-works)
 - [Troubleshooting](#troubleshooting)
@@ -168,6 +169,28 @@ start windowless, then ask the AI to save the document and open it in the app.
 A custom app gets one when its tool's help names `--attach`, `--connect` or `--bridge`; give its
 desktop app with `crafthub add <id> --cli <tool> --app <app>` when it isn't next to the tool.
 
+### Working apart
+
+Sessions share an app's engine: its open documents, its selection and its undo history. When two
+AIs should work on separate things at once, ask one of them to work apart: it calls
+`workspace_open` and moves onto a private engine of its own, a workspace named `w1`, `w2` and so
+on. Only the shared engine runs until a session asks, and there can be as many as there are
+sessions.
+
+- **Another session can join** a private workspace by its name, to work on the same documents.
+  `workspace_leave` goes back to the shared engine, and `workspace_list` shows them all.
+- **Documents don't move with a session:** save one to a file and open it in the other workspace.
+  The same file open in two workspaces is two copies, and the last save wins.
+- **A private workspace with no session ends** after the [idle](#idle-engines) time (10 minutes),
+  with its unsaved documents.
+- **What can't be done is refused, saying why.** A [photo library](#photo-libraries) can be open in
+  one engine at a time, so opening it in another names where it is open. A live server drives one
+  window, so it has no private engines.
+- **If the server restarts**, a session goes back into its workspace, which starts again empty;
+  its next tool call says so.
+- The panel's row and `crafthub list` count the private engines (*2 sessions · 1 private engine*),
+  and `crafthub doctor` lists them.
+
 ### Let your AI set it up
 
 Tell your AI:
@@ -292,8 +315,8 @@ AI client session ──stdio──▶ crafthub connect photocraft ─┼─▶ 
 control panel / crafthub ────────────────────────────────┘        (127.0.0.1:7801)            (one engine)
 ```
 
-- **`crafthub connect <app>`** is what the AI client launches. It starts the app's server if none is running, so nothing has to be open beforehand, and reconnects by itself when the server restarts.
-- **`crafthub serve <app>`** is the shared server: it runs the engine, forwards each session's requests, returns each answer to whoever asked, and stops the engine when it is [idle](#idle-engines).
+- **`crafthub connect <app>`** is what the AI client launches. It starts the app's server if none is running, so nothing has to be open beforehand, and reconnects by itself when the server restarts, back into its private workspace if it was in one.
+- **`crafthub serve <app>`** is the shared server: it runs the engine, forwards each session's requests, returns each answer to whoever asked, and stops the engine when it is [idle](#idle-engines). A session that [works apart](#working-apart) gets an engine of its own from the same server, and its requests go there.
 - **Questions from the engine** (a model's answer through sampling, or a question for you through elicitation) go to the session whose request the engine is working on, and are refused rather than sent to the wrong one. When the engine asks which folders it may use (`roots/list`), the server answers with the app's [folders](#files-the-engines-may-use).
 - **`crafthub serve <app>-live`** is a [live server](#with-the-app-open): its engine is the app's tool attached to the desktop app's control port, started when a request needs it, after opening the app. It keeps what the engine listed last time in `~/.crafthub/live`, to answer while the app is closed.
 - **The list of apps** comes from the ArtCraft launcher's signed catalog, so a new app shows up as soon as the launcher knows it, plus the hub's own [extra apps](#adding-apps).

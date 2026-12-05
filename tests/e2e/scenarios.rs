@@ -32,6 +32,7 @@ pub const ALL: &[Test] = &[
     ("a_library_is_open_in_one_engine_at_a_time", a_library_is_open_in_one_engine_at_a_time),
     ("a_private_engine_that_does_not_start_leaves_the_session_where_it_was", a_private_engine_that_does_not_start_leaves_the_session_where_it_was),
     ("a_live_server_has_no_private_engines", a_live_server_has_no_private_engines),
+    ("a_session_goes_back_to_its_workspace_when_the_server_restarts", a_session_goes_back_to_its_workspace_when_the_server_restarts),
 ];
 
 /// FigCraft's tool keeps running when FigCraft is closed, and reaches it again on each call.
@@ -873,4 +874,41 @@ fn a_live_server_has_no_private_engines() {
         "{said}"
     );
     assert!(hub.app_starts().is_empty());
+}
+
+fn a_session_goes_back_to_its_workspace_when_the_server_restarts() {
+    let hub = TestHub::new("a_session_goes_back_to_its_workspace_when_the_server_restarts");
+    let port = hub.add_app("fake");
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    let mut b = hub.connect("fake");
+    b.initialize("client-b");
+    a.tool("workspace_open", json!({}));
+    let before = content(&a.tool("echo", json!({ "text": "apart" })))["pid"].clone();
+    // The server tells the bridge which workspace its session is in; the client never sees it.
+    assert_eq!(a.notifications("hub/workspace"), Vec::<Value>::new());
+
+    // Both bridges reconnect, and the one that was in w1 puts its session back in it, on a new
+    // engine.
+    hub.run(&["restart", "fake"]);
+    let after = hub.wait_for_server(port, "both sessions back, one of them in w1", |status| {
+        status["sessions"] == 2 && status["workspaces"][0]["name"] == "w1" && status["workspaces"][0]["sessions"] == 1
+    });
+
+    // Its next tool call is told, once, that the workspace came back empty.
+    let told =
+        wait_for("the session to work again", || a.call("tools/call", json!({ "name": "echo", "arguments": { "text": "again" } })).get("result").cloned());
+    assert_eq!(told["isError"], true, "{told}");
+    assert_eq!(text(&told), "The fake server restarted, and workspace `w1` came back empty: the documents open in it are gone. Send the call again to go on.");
+    let again = content(&a.tool("echo", json!({ "text": "again" })))["pid"].clone();
+    assert_ne!(again, before);
+    assert_eq!(again, after["workspaces"][0]["pid"]);
+
+    // The other session is on the shared engine, as before, and is owed nothing.
+    let shared = wait_for("the other session to work again", || {
+        b.call("tools/call", json!({ "name": "echo", "arguments": { "text": "shared" } })).get("result").cloned()
+    });
+    assert_eq!(content(&shared)["pid"], after["engine"]["pid"], "{shared}");
+    // A new workspace doesn't take the name of the one put back.
+    assert!(text(&b.tool("workspace_open", json!({}))).starts_with("This session is in workspace `w2` now"));
 }

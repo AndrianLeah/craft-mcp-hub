@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Two AIs can work on one app apart.** Sessions share an app's engine, so two of them working on different things edited each other's documents, selection and undo history. When you ask for separate work, a session now moves onto a private engine of its own with `workspace_open`; another session can join it by name, `workspace_leave` goes back to the shared engine, and `workspace_list` shows them all. Only the shared engine runs until a session asks, with no limit on how many. A private workspace with no session ends after the idle time, 10 minutes, with its unsaved documents. What can't be done is refused, saying why: a photo library open in another engine, a workspace that isn't there or has ended, an engine that doesn't start, and live servers, which drive one window and so have none. If the server restarts, a session goes back into its workspace, which starts again empty, and its next tool call says so. The panel's row and `crafthub list` count the private engines, `crafthub doctor` lists them, and releasing a photo library closes it in every engine.
+
 ## 0.9.1
 
 - **WordCraft starts again.** WordCraft 0.20.1 won't start its engine without a folder to read and one to write, so with any file it now gets the drive of your home folder; keep it to a folder to reach another drive. It also refuses to attach to its open app for now, so WordCraft Live won't work until WordCraft allows it again.

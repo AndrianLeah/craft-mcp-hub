@@ -476,6 +476,12 @@ fn server(
     }
     let names = if status.session_names.is_empty() { String::new() } else { format!(" ({})", status.session_names.join(", ")) };
     out.push(format!("      Sessions  {} connected{names} · {} requests so far", status.sessions, status.requests));
+    // The engines sessions opened to work apart from the others.
+    for workspace in &status.workspaces {
+        let sessions = if workspace.sessions == 1 { "1 session".to_string() } else { format!("{} sessions", workspace.sessions) };
+        let library = workspace.library.as_deref().map(|library| format!(", library {library}")).unwrap_or_default();
+        out.push(format!("      Private   {}: {} (pid {}), {sessions}{library}", workspace.name, workspace.state, workspace.pid));
+    }
     match test {
         Ok(ok) => out.push(format!("[OK]  MCP test  {} tools in {} ms", ok.tools, ok.millis)),
         Err(why) => out.push(format!("[XX]  MCP test  {why}")),

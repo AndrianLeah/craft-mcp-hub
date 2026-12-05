@@ -3,7 +3,8 @@
 //! It listens on 127.0.0.1:<port> and speaks newline-delimited JSON-RPC. A connection first presents
 //! the hub token, then talks MCP: `initialize` is answered from the engine's own answer, requests are
 //! forwarded with their ids rewritten so sessions can't collide, and answers go back to whoever asked.
-//! `hub/*` methods are the hub's own (status, shutdown, closeLibrary).
+//! `hub/*` methods are the hub's own (status, shutdown, closeLibrary, and workspace, which puts a
+//! session back in its private workspace after a restart).
 //!
 //! The engine's own requests to its client go the other way: the server answers `ping` and
 //! `roots/list` itself, and puts the rest (sampling, elicitation) to the session they are for, as
@@ -227,6 +228,9 @@ struct Client {
     /// The name of the workspace whose engine the session uses: [`SHARED`] until it opens a
     /// private one. Changed only with `Server::private` held.
     workspace: Mutex<String>,
+    /// What the session's next tool call is told instead of being run: after the server
+    /// restarted, that its workspace came back empty.
+    owed: Mutex<Option<String>>,
 }
 
 impl Client {
@@ -1415,6 +1419,7 @@ impl Server {
             capabilities: Mutex::new(Map::new()),
             connected: AtomicBool::new(true),
             workspace: Mutex::new(SHARED.to_string()),
+            owed: Mutex::new(None),
         });
         lock(&self.common.clients).push(client.clone());
 
@@ -1460,7 +1465,7 @@ impl Server {
             return;
         };
         if let Some(own) = method.strip_prefix("hub/") {
-            self.handle_own(client, id, own);
+            self.handle_own(client, id, own, message.get("params"));
             return;
         }
         workspace.touch();
@@ -1483,6 +1488,10 @@ impl Server {
             return;
         }
         if method == "tools/call" {
+            if let Some(owed) = lock(&client.owed).take() {
+                client.send_value(&rpc::result(&id, tool_result(true, &owed)));
+                return;
+            }
             let params = message.get("params");
             let tool = params.and_then(|p| p.get("name")).and_then(Value::as_str).unwrap_or("");
             let arguments = params.and_then(|p| p.get("arguments")).cloned().unwrap_or_else(|| json!({}));
@@ -1637,22 +1646,87 @@ impl Server {
 
     /// Starts a private workspace and moves the session to it once its engine is ready.
     fn open_workspace(&self, client: &Arc<Client>) -> Value {
-        let name = format!("w{}", self.next_workspace.fetch_add(1, Ordering::Relaxed) + 1);
-        let workspace = Arc::new(Workspace::new(self.common.clone(), &name, EngineState::Starting));
-        lock(&self.private).insert(name.clone(), workspace.clone());
-        workspace.log(&format!("Private workspace opened for session {} ({})", client.id, lock(&client.name)));
-        let engine = workspace.clone();
-        thread::spawn(move || engine.engine_loop());
-        if workspace.wait_ready(START_TIMEOUT).is_err() {
-            let why = lock(&workspace.engine).last_error.clone();
-            let why = if why.is_empty() { format!("it was not ready within {}", timefmt::span(START_TIMEOUT)) } else { why };
-            lock(&self.private).remove(&name);
-            let current = lock(&client.workspace).clone();
+        match self.start_workspace(None, client) {
+            Ok(workspace) => self.move_to(client, &workspace),
+            Err(why) => {
+                let current = lock(&client.workspace).clone();
+                tool_result(true, &format!("The private engine did not start: {why}. This session is still on `{current}`."))
+            }
+        }
+    }
+
+    /// The private workspace `name`, started if it isn't open (with a new name when `None`), once
+    /// its engine is ready. On failure, why its engine did not start; a workspace started for it
+    /// is gone then.
+    fn start_workspace(&self, name: Option<&str>, by: &Client) -> Result<Arc<Workspace>, String> {
+        let (workspace, started) = {
+            // Looked for and added under one lock: two sessions rejoining the same workspace after
+            // a restart start it once.
+            let mut private = lock(&self.private);
+            match name.and_then(|name| private.get(name).cloned()) {
+                Some(open) => (open, false),
+                None => {
+                    let name = name.map_or_else(|| self.fresh_name(&private), str::to_string);
+                    let workspace = Arc::new(Workspace::new(self.common.clone(), &name, EngineState::Starting));
+                    private.insert(name, workspace.clone());
+                    (workspace, true)
+                }
+            }
+        };
+        if started {
+            workspace.log(&format!("Private workspace opened for session {} ({})", by.id, lock(&by.name)));
+            let engine = workspace.clone();
+            thread::spawn(move || engine.engine_loop());
+        }
+        if workspace.wait_ready(START_TIMEOUT).is_ok() {
+            return Ok(workspace);
+        }
+        let why = lock(&workspace.engine).last_error.clone();
+        let why = if why.is_empty() { format!("it was not ready within {}", timefmt::span(START_TIMEOUT)) } else { why };
+        if started {
+            let mut private = lock(&self.private);
+            if private.get(&workspace.name).is_some_and(|open| Arc::ptr_eq(open, &workspace)) {
+                private.remove(&workspace.name);
+            }
+            drop(private);
             let retired = workspace.clone();
             thread::spawn(move || retired.retire("The private engine did not start: ending its workspace"));
-            return tool_result(true, &format!("The private engine did not start: {why}. This session is still on `{current}`."));
         }
-        self.move_to(client, &workspace)
+        Err(why)
+    }
+
+    /// The next name no workspace has had since the server started: after a restart, sessions put
+    /// back in theirs may hold some.
+    fn fresh_name(&self, private: &BTreeMap<String, Arc<Workspace>>) -> String {
+        let ended = lock(&self.ended);
+        loop {
+            let name = format!("w{}", self.next_workspace.fetch_add(1, Ordering::Relaxed) + 1);
+            if !private.contains_key(&name) && !ended.iter().any(|(gone, _)| *gone == name) {
+                return name;
+            }
+        }
+    }
+
+    /// After the server restarted, the bridge puts its session back in the private workspace it
+    /// was in, so it can't fall onto the shared engine unnoticed. The workspace starts again
+    /// empty, and the session's next tool call says so. Answers with the workspace the session is
+    /// in now.
+    fn rejoin(&self, client: &Arc<Client>, params: Option<&Value>) -> Value {
+        let name = params.and_then(|params| params.get("name")).and_then(Value::as_str).unwrap_or(SHARED);
+        let ours = name.len() <= 32 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        if name == SHARED || !ours || self.common.spec.live.is_some() {
+            return json!({ "workspace": lock(&client.workspace).clone() });
+        }
+        let app = &self.common.spec.app;
+        let owed = match self.start_workspace(Some(name), client) {
+            Ok(workspace) => {
+                self.move_to(client, &workspace);
+                format!("The {app} server restarted, and workspace `{name}` came back empty: the documents open in it are gone. Send the call again to go on.")
+            }
+            Err(why) => format!("The {app} server restarted, and workspace `{name}` could not start again: {why}. This session is on the shared engine now."),
+        };
+        *lock(&client.owed) = Some(owed);
+        json!({ "workspace": lock(&client.workspace).clone() })
     }
 
     /// Moves the session to an open private workspace, which shares its engine with the sessions
@@ -1712,6 +1786,8 @@ impl Server {
             *current = to.name.clone();
             from
         };
+        // The bridge keeps it, to put the session back in it after the server restarts.
+        client.send_value(&json!({ "jsonrpc": "2.0", "method": "hub/workspace", "params": { "name": to.name } }));
         // The quiet times start again: the one the session left may now have nobody.
         from.touch();
         to.touch();
@@ -1779,10 +1855,11 @@ impl Server {
         thread::spawn(move || retired.retire(&why));
     }
 
-    fn handle_own(self: &Arc<Self>, client: &Arc<Client>, id: Option<Value>, method: &str) {
+    fn handle_own(self: &Arc<Self>, client: &Arc<Client>, id: Option<Value>, method: &str, params: Option<&Value>) {
         let id = id.unwrap_or(Value::Null);
         match method {
             "status" => client.send_value(&rpc::result(&id, self.status())),
+            "workspace" => client.send_value(&rpc::result(&id, self.rejoin(client, params))),
             // The desktop app wants the library: whichever engine has it lets it go.
             "closeLibrary" => {
                 let mut outcome = Ok(());
