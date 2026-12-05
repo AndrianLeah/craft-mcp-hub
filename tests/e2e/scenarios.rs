@@ -27,6 +27,11 @@ pub const ALL: &[Test] = &[
     ("a_live_server_opens_the_app_when_a_command_needs_it", a_live_server_opens_the_app_when_a_command_needs_it),
     ("a_live_server_is_turned_on_and_off_on_its_own", a_live_server_is_turned_on_and_off_on_its_own),
     ("a_tool_that_outlives_its_app_does_not_reopen_it_for_lists", a_tool_that_outlives_its_app_does_not_reopen_it_for_lists),
+    ("a_session_can_work_apart_on_a_private_engine", a_session_can_work_apart_on_a_private_engine),
+    ("an_empty_private_workspace_ends", an_empty_private_workspace_ends),
+    ("a_library_is_open_in_one_engine_at_a_time", a_library_is_open_in_one_engine_at_a_time),
+    ("a_private_engine_that_does_not_start_leaves_the_session_where_it_was", a_private_engine_that_does_not_start_leaves_the_session_where_it_was),
+    ("a_live_server_has_no_private_engines", a_live_server_has_no_private_engines),
 ];
 
 /// FigCraft's tool keeps running when FigCraft is closed, and reaches it again on each call.
@@ -208,10 +213,13 @@ fn two_sessions_share_one_engine() {
     assert_eq!(init_a, init_b);
     assert!(init_a["instructions"].as_str().is_some_and(|text| text.contains("library_open")), "{init_a}");
 
-    // The engine's tools, then the hub's library tools.
+    // The engine's tools, then the hub's library and workspace tools.
     let tools = a.call("tools/list", json!({}));
     let names: Vec<&str> = tools["result"]["tools"].as_array().expect("a list of tools").iter().filter_map(|tool| tool["name"].as_str()).collect();
-    assert_eq!(names, ["echo", "rendezvous", "announce", "crash", "library_list", "library_open", "library_close"]);
+    assert_eq!(
+        names,
+        ["echo", "rendezvous", "announce", "crash", "library_list", "library_open", "library_close", "workspace_list", "workspace_open", "workspace_leave"]
+    );
 
     // The same id from both sessions at once. The engine sees two different ids, and each answer
     // goes back to the session that asked, under the id it asked with. (The engine keeps both
@@ -465,7 +473,7 @@ fn the_engine_gets_the_folders_it_may_use() {
     hub.add_app("fake");
     // `check` starts the server and makes a full round trip through it.
     let checked = hub.run(&["check", "fake"]);
-    assert!(checked.contains("OK") && checked.contains("7 tools") && checked.contains("fake-engine 1.0"), "{checked}");
+    assert!(checked.contains("OK") && checked.contains("10 tools") && checked.contains("fake-engine 1.0"), "{checked}");
     // Until folders are chosen: any file, so no folder options, as when its tool runs on its own.
     assert_eq!(hub.engine_args(), ["mcp"]);
 
@@ -682,4 +690,187 @@ fn requests_wake_an_idle_engine_on_its_library() {
         status["engine"]["restarts"] == 2 && status["engine"]["state"] == "idle" && status["engine"]["pid"] == 0
     });
     assert_eq!(idle["library"], library, "{idle}");
+}
+
+/// The text of a tool's answer.
+fn text(result: &Value) -> &str {
+    result["content"][0]["text"].as_str().unwrap_or_else(|| panic!("no text in {result}"))
+}
+
+fn a_session_can_work_apart_on_a_private_engine() {
+    let hub = TestHub::new("a_session_can_work_apart_on_a_private_engine");
+    let port = hub.add_app("fake");
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    let mut b = hub.connect("fake");
+    b.initialize("client-b");
+    let shared = content(&b.tool("echo", json!({ "text": "shared" })))["pid"].clone();
+
+    // An engine of its own: another process, started for it, while the other session stays on
+    // the shared one.
+    let opened = a.tool("workspace_open", json!({}));
+    assert_eq!(opened["isError"], false, "{opened}");
+    assert_eq!(
+        text(&opened),
+        "This session is in workspace `w1` now: a private engine, apart from the other sessions. Other sessions can join it with \
+         workspace_open {\"name\": \"w1\"}; workspace_leave goes back to the shared engine."
+    );
+    let private = content(&a.tool("echo", json!({ "text": "apart" })))["pid"].clone();
+    assert_ne!(private, shared);
+    assert_eq!(hub.engine_starts().len(), 2);
+    assert_eq!(content(&b.tool("echo", json!({ "text": "still shared" })))["pid"], shared);
+
+    // What its engine says reaches only the sessions in its workspace. (Sent to the other one, it
+    // would have arrived before that session's next answer.)
+    a.tool("announce", json!({ "text": "only for w1" }));
+    a.expect("the announcement", |message| message["method"] == "notifications/message" && message["params"]["data"] == "only for w1");
+    assert!(b.call("ping", json!({})).get("result").is_some());
+    assert_eq!(b.notifications("notifications/message"), Vec::<Value>::new());
+
+    // Another session joins it by name, and shares its engine.
+    let joined = b.tool("workspace_open", json!({ "name": "w1" }));
+    assert_eq!(text(&joined), "This session is in workspace `w1` now, with 1 other session.");
+    assert_eq!(content(&b.tool("echo", json!({ "text": "together" })))["pid"], private);
+    b.tool("announce", json!({ "text": "for both" }));
+    for session in [&mut a, &mut b] {
+        session.expect("the announcement", |message| message["method"] == "notifications/message" && message["params"]["data"] == "for both");
+    }
+    let status = hub.status(port).expect("the server answers");
+    assert_eq!(status["sessions"], 2, "{status}");
+    assert_eq!(status["workspaces"], json!([{ "name": "w1", "state": "ready", "pid": private, "sessions": 2, "library": null }]), "{status}");
+    let listed = text_json(&a.tool("workspace_list", json!({})));
+    assert_eq!(listed["current"], "w1", "{listed}");
+    let counts: Vec<(&str, u64)> =
+        listed["workspaces"].as_array().expect("a list").iter().map(|w| (w["name"].as_str().unwrap_or(""), w["sessions"].as_u64().unwrap_or(9))).collect();
+    assert_eq!(counts, [("shared", 0), ("w1", 2)], "{listed}");
+
+    // Back to the shared engine; the workspace goes on with the session left in it.
+    let left = b.tool("workspace_leave", json!({}));
+    assert_eq!(text(&left), "This session is on the shared engine now. Workspace `w1` goes on with its other sessions.");
+    assert_eq!(content(&b.tool("echo", json!({ "text": "back" })))["pid"], shared);
+    assert_eq!(text(&b.tool("workspace_leave", json!({}))), "This session is already on the shared engine.");
+    assert_eq!(text(&a.tool("workspace_open", json!({ "name": "w1" }))), "This session is already in workspace `w1`.");
+
+    // A workspace that isn't there is refused, saying which are.
+    let unknown = b.tool("workspace_open", json!({ "name": "w9" }));
+    assert_eq!(unknown["isError"], true, "{unknown}");
+    assert_eq!(text(&unknown), "There is no workspace `w9`. Open now: shared (1 session), w1 (1 session). workspace_open without a name starts a new one.");
+}
+
+fn an_empty_private_workspace_ends() {
+    let hub = TestHub::new("an_empty_private_workspace_ends");
+    let port = hub.add_app("fake");
+    // 1.2 seconds with no session, instead of 10 minutes: for idle engines and private workspaces.
+    hub.stop_idle_engines_after(0.02);
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    a.tool("workspace_open", json!({}));
+    let left = a.tool("workspace_leave", json!({}));
+    assert_eq!(
+        text(&left),
+        "This session is on the shared engine now. Workspace `w1` has no session now: it ends in 1 second, with its unsaved documents, unless one joins it."
+    );
+    hub.wait_for_server(port, "the empty workspace to end", |status| status["workspaces"] == json!([]));
+
+    // Asked for after it ended, it says so.
+    let ended = a.tool("workspace_open", json!({ "name": "w1" }));
+    assert_eq!(ended["isError"], true, "{ended}");
+    let said = text(&ended);
+    assert!(said.starts_with("Workspace `w1` ended "), "{said}");
+    assert!(
+        said.ends_with(" ago, 1 second after its last session left; its unsaved documents are gone. workspace_open without a name starts a new one."),
+        "{said}"
+    );
+
+    // A session that goes away leaves its workspace empty too. Names are never used twice.
+    let mut b = hub.connect("fake");
+    b.initialize("client-b");
+    assert!(text(&b.tool("workspace_open", json!({}))).starts_with("This session is in workspace `w2` now"));
+    hub.wait_for_server(port, "the second workspace to run", |status| status["workspaces"][0]["sessions"] == 1);
+    drop(b);
+    hub.wait_for_server(port, "the workspace of a session that left to end", |status| status["workspaces"] == json!([]));
+}
+
+fn a_library_is_open_in_one_engine_at_a_time() {
+    let hub = TestHub::new("a_library_is_open_in_one_engine_at_a_time");
+    let port = hub.add_app("fake");
+    let library = |name: &str| {
+        let dir = hub.user.join("Photos").join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("catalog.snap"), "").unwrap();
+        arg(&dir).to_string()
+    };
+    let (spain, vienna) = (library("Spain"), library("Vienna"));
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    let mut b = hub.connect("fake");
+    b.initialize("client-b");
+    assert_eq!(a.tool("library_open", json!({ "path": spain }))["isError"], false);
+    let shared = content(&a.tool("echo", json!({ "text": "shared" })))["pid"].clone();
+
+    // The shared engine has it, so a private one can't open it.
+    b.tool("workspace_open", json!({}));
+    let refused = b.tool("library_open", json!({ "path": spain }));
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert_eq!(
+        text(&refused),
+        format!(
+            "`{spain}` is open in the shared engine: a library can be open in one engine at a time. Work on it there (workspace_leave), or close it there \
+             first (library_close)."
+        )
+    );
+
+    // Another library opens in the private engine alone: the shared one runs on, on its own.
+    assert_eq!(b.tool("library_open", json!({ "path": vienna }))["isError"], false);
+    assert_eq!(content(&b.tool("echo", json!({ "text": "private" })))["library"], vienna);
+    let seen = content(&a.tool("echo", json!({ "text": "shared" }))).clone();
+    assert_eq!((&seen["pid"], &seen["library"]), (&shared, &json!(spain)), "{seen}");
+    let refused = a.tool("library_open", json!({ "path": vienna }));
+    assert_eq!(
+        text(&refused),
+        format!(
+            "`{vienna}` is open in workspace `w1`: a library can be open in one engine at a time. Work on it there (workspace_open {{\"name\": \"w1\"}}), \
+             or close it there first (library_close)."
+        )
+    );
+
+    // The desktop app wants its library: every engine lets go of its own.
+    hub.run(&["close-library", "fake"]);
+    let status = hub.status(port).expect("the server answers");
+    assert_eq!(status["library"], Value::Null, "{status}");
+    assert_eq!(status["workspaces"][0]["library"], Value::Null, "{status}");
+}
+
+fn a_private_engine_that_does_not_start_leaves_the_session_where_it_was() {
+    let hub = TestHub::new("a_private_engine_that_does_not_start_leaves_the_session_where_it_was");
+    let port = hub.add_app("fake");
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    let shared = content(&a.tool("echo", json!({ "text": "shared" })))["pid"].clone();
+
+    hub.refuse_engine_starts();
+    let failed = a.tool("workspace_open", json!({}));
+    assert_eq!(failed["isError"], true, "{failed}");
+    // The engine's own reason comes in between.
+    let said = text(&failed);
+    assert!(said.starts_with("The private engine did not start: The engine exited (code 3)"), "{said}");
+    assert!(said.ends_with(". This session is still on `shared`."), "{said}");
+    assert_eq!(content(&a.tool("echo", json!({ "text": "still here" })))["pid"], shared);
+    hub.wait_for_server(port, "the failed workspace to go", |status| status["workspaces"] == json!([]));
+}
+
+fn a_live_server_has_no_private_engines() {
+    let hub = TestHub::new("a_live_server_has_no_private_engines");
+    hub.add_live_app("fake");
+    let mut a = hub.connect("fake-live");
+    a.initialize("client-a");
+    // Not listed; called anyway, refused without opening the app.
+    let refused = a.tool("workspace_open", json!({}));
+    assert_eq!(refused["isError"], true, "{refused}");
+    let said = text(&refused);
+    assert!(
+        said.ends_with("(live) drives the one window on screen, so it has no private engines: use the windowless `fake` server for separate work."),
+        "{said}"
+    );
+    assert!(hub.app_starts().is_empty());
 }

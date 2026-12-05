@@ -44,8 +44,23 @@ pub struct Status {
     pub pending: usize,
     pub last_error: String,
     pub stderr_tail: Vec<String>,
+    /// The private workspaces: engines sessions opened to work apart from the others. The shared
+    /// engine is `engine` above.
+    pub workspaces: Vec<WorkspaceStatus>,
     /// For a live server: the desktop app it drives.
     pub live: Option<LiveStatus>,
+}
+
+/// A private workspace, with an engine of its own.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WorkspaceStatus {
+    pub name: String,
+    /// As the shared engine's: `starting`, `ready`, `failed` or `stopped`.
+    pub state: String,
+    pub pid: u32,
+    pub sessions: usize,
+    pub library: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

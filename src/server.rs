@@ -16,6 +16,12 @@
 //! An engine nobody uses for a while (no session, no request) is stopped to free its memory, while
 //! the server keeps its port. The next `initialize` or request starts it again, on the library it
 //! had open, and waits for it.
+//!
+//! A session can also work apart from the others, when the person asks for it: workspace_open
+//! moves it onto a private engine of its own (a [`Workspace`] besides the shared one), which other
+//! sessions can join by name. Everything the session sends goes to its workspace's engine, and what
+//! an engine announces reaches only its workspace's sessions. A private workspace with no session
+//! for a while ends, with its engine. A live server drives one window, so it has none.
 
 use crate::control::{self, Probe};
 use crate::logger::Logger;
@@ -23,7 +29,7 @@ use crate::route;
 use crate::rpc::{self, clip, read_line};
 use crate::{proc, timefmt, token, VERSION};
 use serde_json::{json, Map, Value};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{BufReader, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -124,10 +130,20 @@ const START_TIMEOUT: Duration = Duration::from_secs(25);
 /// How long an engine asked to exit (its input closed) has before it is ended.
 const EXIT_GRACE: Duration = Duration::from_secs(5);
 
+/// The workspace every session starts in: the engine they all share.
+const SHARED: &str = "shared";
+
+/// How long a private workspace may have no session before it ends, when engines are never stopped
+/// for being idle.
+const PRIVATE_IDLE: Duration = Duration::from_secs(10 * 60);
+
+/// How many ended private workspaces are remembered, to say so when one is asked for.
+const ENDED_KEPT: usize = 50;
+
 const LIBRARY_INSTRUCTIONS: &str = "Shared hub server: this engine is shared by every AI client session on this computer. \
 It starts with no library open (an empty, temporary session) so the desktop app stays free to open its libraries. \
 To work on the user's photos call library_list to see their libraries, then library_open with the one they mean; \
-library_close releases it. Opening another library restarts the engine for every session.";
+library_close releases it. Opening another library restarts the engine for every session that uses it.";
 
 /// The requests a live server never opens the desktop app for: they only ask what there is.
 fn lists_only(method: &str) -> bool {
@@ -206,8 +222,11 @@ struct Client {
     initialized: AtomicBool,
     /// What the session's AI client said it can do, in its `initialize`.
     capabilities: Mutex<Map<String, Value>>,
-    /// Cleared, under the lock of `Shared::asked`, when the session goes away.
+    /// Cleared, under the lock of each workspace's `asked`, when the session goes away.
     connected: AtomicBool,
+    /// The name of the workspace whose engine the session uses: [`SHARED`] until it opens a
+    /// private one. Changed only with `Server::private` held.
+    workspace: Mutex<String>,
 }
 
 impl Client {
@@ -261,12 +280,13 @@ struct Asked {
     engine_id: Value,
 }
 
-/// What the server and its workspace both use.
+/// What the server and its workspaces all use.
 struct Common {
     spec: ServerSpec,
     log: Logger,
     clients: Mutex<Vec<Arc<Client>>>,
-    /// The ids the sessions are asked the engine's requests under.
+    /// The ids the sessions are asked the engines' requests under, never the same in two
+    /// workspaces, so a session's answer finds the one that asked.
     next_asked: AtomicU64,
     stopping: AtomicBool,
     /// A live server's: what its engine answered last time.
@@ -274,8 +294,13 @@ struct Common {
 }
 
 /// An engine, and what is under way with it: the requests sent to it and those it put to sessions.
+/// The server's own is [`SHARED`]; a session can open a private one, which ends some time after
+/// its last session left.
 struct Workspace {
     common: Arc<Common>,
+    name: String,
+    /// A private workspace that has ended: its engine loop stops.
+    retired: AtomicBool,
     engine: Mutex<Engine>,
     engine_changed: Condvar,
     child: Mutex<Option<Child>>,
@@ -298,8 +323,15 @@ struct Workspace {
 /// The sessions' side: their connections, the hub's own methods and a live server's desktop app.
 struct Server {
     common: Arc<Common>,
-    /// The engine every session uses.
+    /// The engine every session uses unless it opened a private one.
     shared: Arc<Workspace>,
+    /// The private workspaces, by name. Held while a session moves, and while one is ended.
+    private: Mutex<BTreeMap<String, Arc<Workspace>>>,
+    /// Private workspaces that ended, with when (seconds since the epoch), the latest last.
+    ended: Mutex<VecDeque<(String, u64)>>,
+    next_workspace: AtomicU64,
+    /// Held while a library is opened, so two workspaces can't open the same one at once.
+    library_gate: Mutex<()>,
     requests: AtomicU64,
     next_client: AtomicU64,
     started_at: u64,
@@ -357,7 +389,11 @@ pub fn run(spec: ServerSpec) -> i32 {
     });
     let server = Arc::new(Server {
         common: common.clone(),
-        shared: Arc::new(Workspace::new(common.clone(), first_state)),
+        shared: Arc::new(Workspace::new(common.clone(), SHARED, first_state)),
+        private: Mutex::new(BTreeMap::new()),
+        ended: Mutex::new(VecDeque::new()),
+        next_workspace: AtomicU64::new(0),
+        library_gate: Mutex::new(()),
         requests: AtomicU64::new(0),
         next_client: AtomicU64::new(0),
         started_at: timefmt::now_secs(),
@@ -374,6 +410,11 @@ pub fn run(spec: ServerSpec) -> i32 {
         let watcher = server.shared.clone();
         thread::spawn(move || watcher.idle_loop(limit));
     }
+    // A live server drives one window: it has no private workspaces to end.
+    if common.spec.live.is_none() {
+        let ender = server.clone();
+        thread::spawn(move || ender.retire_loop());
+    }
     for stream in listener.incoming() {
         if common.stopping.load(Ordering::Relaxed) {
             break;
@@ -389,9 +430,11 @@ pub fn run(spec: ServerSpec) -> i32 {
 impl Workspace {
     // ------------------------------------------------------------ engine
 
-    fn new(common: Arc<Common>, first_state: EngineState) -> Workspace {
+    fn new(common: Arc<Common>, name: &str, first_state: EngineState) -> Workspace {
         Workspace {
             common,
+            name: name.to_string(),
+            retired: AtomicBool::new(false),
             engine: Mutex::new(Engine {
                 state: first_state,
                 pid: 0,
@@ -419,6 +462,29 @@ impl Workspace {
         }
     }
 
+    fn is_private(&self) -> bool {
+        self.name != SHARED
+    }
+
+    /// Writes to the server's log; a private workspace's lines start with its name.
+    fn log(&self, line: &str) {
+        if self.is_private() {
+            self.common.log.write(&format!("[{}] {line}", self.name));
+        } else {
+            self.common.log.write(line);
+        }
+    }
+
+    /// Whether the session uses this workspace's engine.
+    fn serves(&self, client: &Client) -> bool {
+        *lock(&client.workspace) == self.name
+    }
+
+    /// The initialized sessions that use this workspace's engine.
+    fn members(&self) -> Vec<Arc<Client>> {
+        lock(&self.common.clients).iter().filter(|c| c.initialized.load(Ordering::Relaxed) && self.serves(c)).cloned().collect()
+    }
+
     fn engine_command(&self) -> Vec<String> {
         let mut command = self.common.spec.engine.clone();
         if let Some(library) = &lock(&self.engine).library {
@@ -437,12 +503,12 @@ impl Workspace {
         if let Some(live) = &self.common.spec.live {
             self.rest_until_woken("", &format!("The engine starts when a request needs it, opening {} if it isn't open.", live.name));
         }
-        while !self.common.stopping.load(Ordering::Relaxed) {
+        while !self.ended() {
             // Any start satisfies a library change asked for before it.
             self.switching.store(false, Ordering::Relaxed);
             let began = Instant::now();
             let ended = self.run_engine();
-            if self.common.stopping.load(Ordering::Relaxed) {
+            if self.ended() {
                 break;
             }
             if self.switching.load(Ordering::Relaxed) {
@@ -463,7 +529,7 @@ impl Workspace {
             if let Some(live) = self.common.spec.live.as_ref().filter(|live| app_closed(live.control)) {
                 failures = 0;
                 lock(&self.engine).last_error = ended.clone();
-                self.common.log.write(&ended);
+                self.log(&ended);
                 self.rest_until_woken(
                     &format!("{} was closed as this request reached it: send it again to open it", live.name),
                     &format!("{} is not open: the engine waits for a request that needs it.", live.name),
@@ -482,10 +548,15 @@ impl Workspace {
 
     // ------------------------------------------------------------ idle engines
 
-    /// The sessions that have been initialized: connections that only ask the hub's own status
-    /// (the panel, `crafthub list`) are not sessions.
+    /// The server is stopping, or this private workspace has ended.
+    fn ended(&self) -> bool {
+        self.common.stopping.load(Ordering::Relaxed) || self.retired.load(Ordering::SeqCst)
+    }
+
+    /// The sessions that use this engine and have been initialized: connections that only ask the
+    /// hub's own status (the panel, `crafthub list`) are not sessions.
     fn sessions(&self) -> usize {
-        lock(&self.common.clients).iter().filter(|c| c.initialized.load(Ordering::Relaxed)).count()
+        self.members().len()
     }
 
     /// The requests under way: the sessions' to the engine, and the engine's waiting on a
@@ -548,7 +619,7 @@ impl Workspace {
             engine.generation
         };
         self.engine_changed.notify_all();
-        self.common.log.write(&format!("No session for {}: stopping the engine to free its memory. The next request starts it again.", timefmt::span(limit)));
+        self.log(&format!("No session for {}: stopping the engine to free its memory. The next request starts it again.", timefmt::span(limit)));
         *lock(&self.engine_in) = None;
         let deadline = Instant::now() + EXIT_GRACE;
         loop {
@@ -566,7 +637,7 @@ impl Workspace {
         // Held while ending it, so no newer engine can start in between and be ended instead.
         let engine = lock(&self.engine);
         if engine.generation == generation {
-            self.common.log.write(&format!("The engine did not exit within {}: ending it", timefmt::span(EXIT_GRACE)));
+            self.log(&format!("The engine did not exit within {}: ending it", timefmt::span(EXIT_GRACE)));
             self.kill_engine();
         }
     }
@@ -585,7 +656,7 @@ impl Workspace {
         self.engine_changed.notify_all();
         // Requests that reached it while it was exiting; there should be none.
         self.drop_pending(dropped);
-        self.common.log.write(note);
+        self.log(note);
 
         let woken = lock(&self.wake);
         let mut woken =
@@ -597,7 +668,7 @@ impl Workspace {
             engine.wakeups += 1;
             engine.generation == 0
         };
-        self.common.log.write(if first { "Starting the engine" } else { "Starting the engine again" });
+        self.log(if first { "Starting the engine" } else { "Starting the engine again" });
     }
 
     /// Waits until the engine is ready, waking it when it was stopped for being idle. Gives up after
@@ -669,7 +740,7 @@ impl Workspace {
             return "Could not open the engine's pipes".to_string();
         };
         lock(&self.engine).pid = child.id();
-        self.common.log.write(&format!("Engine started (pid {}): {}", child.id(), proc::display_command(&command_line)));
+        self.log(&format!("Engine started (pid {}): {}", child.id(), proc::display_command(&command_line)));
         *lock(&self.child) = Some(child);
 
         let (to_engine, lines) = mpsc::channel::<Vec<u8>>();
@@ -689,7 +760,7 @@ impl Workspace {
                 if line.trim().is_empty() {
                     continue;
                 }
-                shared.common.log.write(&format!("[engine] {}", clip(&line, 2000)));
+                shared.log(&format!("[engine] {}", clip(&line, 2000)));
                 let mut engine = lock(&shared.engine);
                 engine.stderr_tail.push_back(clip(&line, 500));
                 while engine.stderr_tail.len() > 20 {
@@ -717,7 +788,7 @@ impl Workspace {
             }
             match serde_json::from_str::<Value>(&line) {
                 Ok(Value::Object(message)) => self.handle_engine_message(message, &line),
-                _ => self.common.log.write(&format!("Not JSON from the engine: {}", clip(&line, 300))),
+                _ => self.log(&format!("Not JSON from the engine: {}", clip(&line, 300))),
             }
         }
 
@@ -760,7 +831,7 @@ impl Workspace {
         }
         *lock(&self.engine_in) = None;
         self.engine_changed.notify_all();
-        self.common.log.write(why);
+        self.log(why);
         self.drop_pending(why);
     }
 
@@ -806,7 +877,7 @@ impl Workspace {
                         engine.last_error.clear();
                     }
                     self.engine_changed.notify_all();
-                    self.common.log.write(&format!("Engine ready: {label}"));
+                    self.log(&format!("Engine ready: {label}"));
                     return;
                 }
                 if let Some(method) = id.as_str().and_then(|id| id.strip_prefix("hub-list:")) {
@@ -863,8 +934,7 @@ impl Workspace {
                     client.send_value(&Value::Object(message));
                 }
                 _ => {
-                    let sessions: Vec<Arc<Client>> = lock(&self.common.clients).iter().filter(|c| c.initialized.load(Ordering::Relaxed)).cloned().collect();
-                    for session in sessions {
+                    for session in self.members() {
                         session.send(raw);
                     }
                 }
@@ -877,7 +947,7 @@ impl Workspace {
     /// tells the engine why it can't.
     fn ask_session(&self, engine_id: Value, method: &str, mut message: Map<String, Value>) {
         let refuse = |code: i64, why: &str| {
-            self.common.log.write(&format!("{method} from the engine refused: {why}"));
+            self.log(&format!("{method} from the engine refused: {why}"));
             self.send_to_engine(&rpc::error(&engine_id, code, why).to_string());
         };
         let named = route::named_request(message.get("params"));
@@ -907,7 +977,7 @@ impl Workspace {
             }
             asked.insert(n, Asked { client: client.clone(), engine_id });
         }
-        self.common.log.write(&format!("{method} from the engine put to {session}"));
+        self.log(&format!("{method} from the engine put to {session}"));
         // The session knows the request this belongs to by its own id, not the server's.
         let meta = message.get_mut("params").and_then(|p| p.get_mut("_meta")).and_then(Value::as_object_mut);
         if let (Some(meta), Some(related)) = (meta, related) {
@@ -921,18 +991,123 @@ impl Workspace {
 
     /// A session's answer to a request of the engine's: back to the engine, under the engine's id.
     /// Only the session the request was put to can answer it.
-    fn answer_engine(&self, client: &Client, mut message: Map<String, Value>) {
-        let Some(n) = message.get("id").and_then(Value::as_u64) else { return };
+    /// Returns whether the request was this engine's.
+    fn answer_engine(&self, client: &Client, message: &Map<String, Value>) -> bool {
+        let Some(n) = message.get("id").and_then(Value::as_u64) else { return false };
         let asked = {
             let mut asked = lock(&self.asked);
             if asked.get(&n).is_none_or(|a| a.client.id != client.id) {
-                return;
+                return false;
             }
             asked.remove(&n)
         };
-        let Some(asked) = asked else { return };
+        let Some(asked) = asked else { return false };
+        let mut message = message.clone();
         message.insert("id".to_string(), asked.engine_id);
         self.send_to_engine(&Value::Object(message).to_string());
+        true
+    }
+
+    /// A session gives up on a request of its own: the engine hears so, under its id for it.
+    /// Returns whether the request was this engine's.
+    fn cancel(&self, client: &Client, message: &Map<String, Value>) -> bool {
+        let wanted = message.get("params").and_then(|p| p.get("requestId"));
+        let ours = lock(&self.pending).iter().find(|(_, p)| p.client.id == client.id && Some(&p.orig_id) == wanted).map(|(n, _)| *n);
+        let Some(n) = ours else { return false };
+        let mut message = message.clone();
+        if let Some(params) = message.get_mut("params").and_then(Value::as_object_mut) {
+            params.insert("requestId".to_string(), json!(n));
+            self.send_to_engine(&Value::Object(message).to_string());
+        }
+        true
+    }
+
+    /// Sends a session's request to the engine, under an id of the server's, once the engine is
+    /// ready. `add_tools`: a first page of tools, to which the hub's own are added. Returns whether
+    /// the engine was ready for it.
+    fn forward(&self, client: &Arc<Client>, id: Value, mut message: Map<String, Value>, add_tools: bool) -> bool {
+        // A request that arrives while the engine starts (or is woken from idle) waits for it.
+        if let Err(why) = self.wait_ready(START_TIMEOUT) {
+            client.send_value(&rpc::error(&id, -32000, &why));
+            return false;
+        }
+        let n = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
+        let mut pending = Pending { client: client.clone(), orig_id: id.clone(), progress_token: None, add_tools };
+        if let Some(meta) = message.get_mut("params").and_then(|p| p.get_mut("_meta")).and_then(Value::as_object_mut) {
+            if let Some(token) = meta.get("progressToken").cloned() {
+                pending.progress_token = Some(token);
+                meta.insert("progressToken".to_string(), route::progress_token(n));
+            }
+        }
+        lock(&self.pending).insert(n, pending);
+        message.insert("id".to_string(), json!(n));
+        if !self.send_to_engine(&Value::Object(message).to_string()) {
+            lock(&self.pending).remove(&n);
+            client.send_value(&rpc::error(&id, -32000, &format!("The {} engine is not answering", self.common.spec.app)));
+        }
+        true
+    }
+
+    /// A session has gone: its requests are dropped, and the engine hears that the ones it put to
+    /// it won't be answered.
+    fn forget_session(&self, client: &Client) {
+        lock(&self.pending).retain(|_, pending| pending.client.id != client.id);
+        let mut unanswered = Vec::new();
+        {
+            let mut asked = lock(&self.asked);
+            client.connected.store(false, Ordering::Relaxed);
+            asked.retain(|_, a| {
+                let mine = a.client.id == client.id;
+                if mine {
+                    unanswered.push(a.engine_id.clone());
+                }
+                !mine
+            });
+        }
+        for engine_id in unanswered {
+            self.send_to_engine(&rpc::error(&engine_id, -32000, "The AI client session this request was put to has disconnected").to_string());
+        }
+    }
+
+    /// What the status and workspace_list say about it.
+    fn summary(&self) -> Value {
+        let sessions = self.sessions();
+        let engine = lock(&self.engine);
+        json!({ "name": self.name, "state": engine.state.as_str(), "pid": engine.pid, "sessions": sessions, "library": engine.library })
+    }
+
+    /// Whether to end this private workspace now (see [`retire_decision`]).
+    fn retire_now(&self, limit: Duration) -> Idle {
+        let (sessions, in_flight) = (self.sessions(), self.in_flight());
+        let engine = lock(&self.engine);
+        retire_decision(limit, engine.state == EngineState::Starting, sessions, in_flight, engine.last_activity.elapsed())
+    }
+
+    /// Ends a private workspace's engine for good: asks it to exit, the way an MCP client does (by
+    /// closing its input), and ends it if it doesn't. The engine loop then stops.
+    fn retire(&self, why: &str) {
+        self.retired.store(true, Ordering::SeqCst);
+        {
+            let mut engine = lock(&self.engine);
+            engine.state = EngineState::Stopped;
+            engine.last_error = why.to_string();
+            engine.init = None;
+        }
+        self.engine_changed.notify_all();
+        // Cuts short a pause after a failed start.
+        *lock(&self.wake) = true;
+        self.wake_changed.notify_all();
+        self.log(why);
+        *lock(&self.engine_in) = None;
+        let deadline = Instant::now() + EXIT_GRACE;
+        while lock(&self.child).is_some() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        if lock(&self.child).is_some() {
+            self.log(&format!("The engine did not exit within {}: ending it", timefmt::span(EXIT_GRACE)));
+            self.kill_engine();
+        }
+        self.drop_pending(why);
     }
 
     fn not_ready(&self, last_error: &str) -> String {
@@ -1005,8 +1180,7 @@ impl Workspace {
         let Some((_, capability, _)) = LISTS.iter().find(|(list, _, _)| *list == method) else { return };
         // resources/list and resources/templates/list are both announced as the resources changing.
         let notification = json!({ "jsonrpc": "2.0", "method": format!("notifications/{capability}/list_changed") }).to_string();
-        let sessions: Vec<Arc<Client>> = lock(&self.common.clients).iter().filter(|c| c.initialized.load(Ordering::Relaxed)).cloned().collect();
-        for session in sessions {
+        for session in self.members() {
             session.send(&notification);
         }
     }
@@ -1014,7 +1188,7 @@ impl Workspace {
     fn save_cache(&self) {
         let Some(live) = &self.common.spec.live else { return };
         if let Err(e) = lock(&self.common.cache).save(&live.cache) {
-            self.common.log.write(&format!("Could not keep the engine's tools in {}: {e}", live.cache.display()));
+            self.log(&format!("Could not keep the engine's tools in {}: {e}", live.cache.display()));
         }
     }
 
@@ -1031,16 +1205,16 @@ impl Workspace {
             if library.is_none() && engine.state == EngineState::Idle {
                 engine.library = None;
                 drop(engine);
-                self.common.log.write("Library closed: the engine, stopped while idle, starts with none next time");
+                self.log("Library closed: the engine, stopped while idle, starts with none next time");
                 return Ok(());
             }
         }
         let previous = std::mem::replace(&mut lock(&self.engine).library, library.clone());
-        self.common.log.write(&format!("Opening library: {}", library.as_deref().unwrap_or("(none, temporary session)")));
+        self.log(&format!("Opening library: {}", library.as_deref().unwrap_or("(none, temporary session)")));
         match self.restart_engine() {
             Ok(()) => Ok(()),
             Err(why) => {
-                self.common.log.write(&format!("Library not opened: {why}"));
+                self.log(&format!("Library not opened: {why}"));
                 lock(&self.engine).library = previous;
                 let _ = self.restart_engine();
                 Err(why)
@@ -1105,7 +1279,8 @@ impl Workspace {
         libraries
     }
 
-    fn call_library_tool(&self, tool: &str, arguments: &Value) -> Value {
+    /// `held_elsewhere`: the workspace that has a library open, when it is another one.
+    fn call_library_tool(&self, tool: &str, arguments: &Value, held_elsewhere: &dyn Fn(&str) -> Option<String>) -> Value {
         let open = lock(&self.engine).library.clone();
         match tool {
             "library_list" => {
@@ -1151,6 +1326,10 @@ impl Workspace {
                 if ready && open.as_deref().is_some_and(|open| same_path(open, &path)) {
                     return tool_result(false, &format!("Already open: {path}"));
                 }
+                // Two engines writing one catalog would spoil it.
+                if let Some(holder) = held_elsewhere(&path) {
+                    return tool_result(true, &library_held(&path, &holder));
+                }
                 match self.switch_library(Some(path.clone())) {
                     Ok(()) => tool_result(false, &format!("Library open: {path}")),
                     Err(why) => tool_result(true, &format!("Could not open {path}: {why}")),
@@ -1161,11 +1340,21 @@ impl Workspace {
 }
 
 impl Common {
-    /// The tools the hub adds to the engine's: the library tools, or a live server's `app_open`.
+    /// How long a private workspace may have no session before it ends: as long as an engine may
+    /// sit idle, or [`PRIVATE_IDLE`] when engines are never stopped.
+    fn private_idle(&self) -> Duration {
+        self.spec.idle_stop.unwrap_or(PRIVATE_IDLE)
+    }
+
+    /// The tools the hub adds to the engine's: the library tools and the workspace tools, or a
+    /// live server's `app_open`.
     fn own_tools(&self) -> Vec<Value> {
         let mut tools = Vec::new();
         if self.spec.library_tools {
             tools.extend(library_tool_defs());
+        }
+        if self.spec.live.is_none() {
+            tools.extend(workspace_tool_defs(self.private_idle()));
         }
         if let Some(live) = &self.spec.live {
             tools.push(json!({
@@ -1225,6 +1414,7 @@ impl Server {
             initialized: AtomicBool::new(false),
             capabilities: Mutex::new(Map::new()),
             connected: AtomicBool::new(true),
+            workspace: Mutex::new(SHARED.to_string()),
         });
         lock(&self.common.clients).push(client.clone());
 
@@ -1246,74 +1436,62 @@ impl Server {
         }
 
         lock(&self.common.clients).retain(|c| c.id != client.id);
-        lock(&self.shared.pending).retain(|_, pending| pending.client.id != client.id);
-        // The engine's requests to this session won't be answered now: the engine hears so.
-        let mut unanswered = Vec::new();
-        {
-            let mut asked = lock(&self.shared.asked);
-            client.connected.store(false, Ordering::Relaxed);
-            asked.retain(|_, a| {
-                let mine = a.client.id == client.id;
-                if mine {
-                    unanswered.push(a.engine_id.clone());
-                }
-                !mine
-            });
-        }
-        for engine_id in unanswered {
-            self.shared.send_to_engine(&rpc::error(&engine_id, -32000, "The AI client session this request was put to has disconnected").to_string());
+        // Its requests may be with any engine: it may have moved while they were under way.
+        for workspace in self.workspaces() {
+            workspace.forget_session(&client);
         }
         let _ = stream.shutdown(Shutdown::Both);
         if client.initialized.load(Ordering::Relaxed) {
             // The quiet time of an engine left with no session starts now. (Not for a connection
             // that only asked the hub's status, as the panel does every few seconds.)
-            self.shared.touch();
+            self.workspace_of(&client).touch();
             self.common.log.write(&format!("Session {} disconnected ({})", client.id, lock(&client.name)));
         }
     }
 
-    fn handle_client_message(self: &Arc<Self>, client: &Arc<Client>, mut message: Map<String, Value>) {
+    fn handle_client_message(self: &Arc<Self>, client: &Arc<Client>, message: Map<String, Value>) {
         let id = message.get("id").filter(|id| !id.is_null()).cloned();
         // No method: an answer to a request the engine put to this session.
+        let workspace = self.workspace_of(client);
         let Some(method) = message.get("method").and_then(Value::as_str).map(str::to_owned) else {
-            self.shared.touch();
-            self.shared.answer_engine(client, message);
+            workspace.touch();
+            // The request may be from an engine the session has since left.
+            let _ = self.workspaces().iter().any(|workspace| workspace.answer_engine(client, &message));
             return;
         };
         if let Some(own) = method.strip_prefix("hub/") {
             self.handle_own(client, id, own);
             return;
         }
-        self.shared.touch();
+        workspace.touch();
         match method.as_str() {
             "initialize" => return self.initialize_client(client, id, &message),
             // The engine's roots are the hub's, not any one session's.
             "notifications/initialized" | "notifications/roots/list_changed" => return,
             "notifications/cancelled" => {
-                let wanted = message.get("params").and_then(|p| p.get("requestId")).cloned();
-                let ours = lock(&self.shared.pending).iter().find(|(_, p)| p.client.id == client.id && Some(&p.orig_id) == wanted.as_ref()).map(|(n, _)| *n);
-                if let (Some(n), Some(params)) = (ours, message.get_mut("params").and_then(Value::as_object_mut)) {
-                    params.insert("requestId".to_string(), json!(n));
-                    self.shared.send_to_engine(&Value::Object(message).to_string());
-                }
+                let _ = self.workspaces().iter().any(|workspace| workspace.cancel(client, &message));
                 return;
             }
             _ => {}
         }
         let Some(id) = id else {
-            self.shared.send_to_engine(&Value::Object(message).to_string());
+            workspace.send_to_engine(&Value::Object(message).to_string());
             return;
         };
         if method == "ping" {
             client.send_value(&rpc::result(&id, json!({})));
             return;
         }
-        if self.common.spec.library_tools && method == "tools/call" {
+        if method == "tools/call" {
             let params = message.get("params");
             let tool = params.and_then(|p| p.get("name")).and_then(Value::as_str).unwrap_or("");
-            if matches!(tool, "library_list" | "library_open" | "library_close") {
-                let arguments = params.and_then(|p| p.get("arguments")).cloned().unwrap_or_else(|| json!({}));
-                client.send_value(&rpc::result(&id, self.shared.call_library_tool(tool, &arguments)));
+            let arguments = params.and_then(|p| p.get("arguments")).cloned().unwrap_or_else(|| json!({}));
+            if matches!(tool, "workspace_list" | "workspace_open" | "workspace_leave") {
+                client.send_value(&rpc::result(&id, self.call_workspace_tool(client, tool, &arguments)));
+                return;
+            }
+            if self.common.spec.library_tools && matches!(tool, "library_list" | "library_open" | "library_close") {
+                client.send_value(&rpc::result(&id, self.call_library_tool(&workspace, tool, &arguments)));
                 return;
             }
         }
@@ -1339,30 +1517,11 @@ impl Server {
             }
         }
 
-        // A request that arrives while the engine starts (or is woken from idle) waits for it.
-        if let Err(why) = self.shared.wait_ready(START_TIMEOUT) {
-            client.send_value(&rpc::error(&id, -32000, &why));
-            return;
-        }
-        let n = self.shared.next_id.fetch_add(1, Ordering::Relaxed) + 1;
-        let mut pending = Pending {
-            client: client.clone(),
-            orig_id: id.clone(),
-            progress_token: None,
-            add_tools: (self.common.spec.library_tools || self.common.spec.live.is_some()) && method == "tools/list" && first_page,
-        };
-        if let Some(meta) = message.get_mut("params").and_then(|p| p.get_mut("_meta")).and_then(Value::as_object_mut) {
-            if let Some(token) = meta.get("progressToken").cloned() {
-                pending.progress_token = Some(token);
-                meta.insert("progressToken".to_string(), route::progress_token(n));
-            }
-        }
-        lock(&self.shared.pending).insert(n, pending);
-        message.insert("id".to_string(), json!(n));
-        self.requests.fetch_add(1, Ordering::Relaxed);
-        if !self.shared.send_to_engine(&Value::Object(message).to_string()) {
-            lock(&self.shared.pending).remove(&n);
-            client.send_value(&rpc::error(&id, -32000, &format!("The {} engine is not answering", self.common.spec.app)));
+        // Every server adds tools of its own: the workspace or library tools, or a live server's
+        // app_open.
+        let add_tools = method == "tools/list" && first_page;
+        if workspace.forward(client, id, message, add_tools) {
+            self.requests.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -1423,21 +1582,226 @@ impl Server {
         self.common.log.write(&format!("Session {} connected ({})", client.id, lock(&client.name)));
     }
 
+    /// The shared workspace, then the private ones.
+    fn workspaces(&self) -> Vec<Arc<Workspace>> {
+        let mut all = vec![self.shared.clone()];
+        all.extend(lock(&self.private).values().cloned());
+        all
+    }
+
+    /// The workspace whose engine the session uses.
+    fn workspace_of(&self, client: &Client) -> Arc<Workspace> {
+        let private = lock(&self.private);
+        let name = lock(&client.workspace);
+        // A private workspace ends only once no session uses it, so the session's is there.
+        private.get(name.as_str()).cloned().unwrap_or_else(|| self.shared.clone())
+    }
+
+    fn call_library_tool(&self, workspace: &Arc<Workspace>, tool: &str, arguments: &Value) -> Value {
+        // One opening at a time, so two workspaces can't both find a library free and open it.
+        let _one_at_a_time = (tool == "library_open").then(|| lock(&self.library_gate));
+        let held_elsewhere = |path: &str| {
+            self.workspaces()
+                .into_iter()
+                .filter(|other| other.name != workspace.name)
+                .find(|other| lock(&other.engine).library.as_deref().is_some_and(|open| same_path(open, path)))
+                .map(|other| other.name.clone())
+        };
+        workspace.call_library_tool(tool, arguments, &held_elsewhere)
+    }
+
+    fn call_workspace_tool(&self, client: &Arc<Client>, tool: &str, arguments: &Value) -> Value {
+        if let Some(live) = &self.common.spec.live {
+            return tool_result(
+                true,
+                &format!(
+                    "{} (live) drives the one window on screen, so it has no private engines: use the windowless `{}` server for separate work.",
+                    live.name, live.base
+                ),
+            );
+        }
+        match tool {
+            "workspace_list" => {
+                let current = lock(&client.workspace).clone();
+                let workspaces: Vec<Value> = self.workspaces().iter().map(|workspace| workspace.summary()).collect();
+                tool_result(false, &json!({ "current": current, "workspaces": workspaces }).to_string())
+            }
+            "workspace_leave" => self.move_to(client, &self.shared.clone()),
+            _ => match arguments.get("name").and_then(Value::as_str).filter(|name| !name.is_empty()) {
+                Some(SHARED) => self.move_to(client, &self.shared.clone()),
+                Some(name) => self.join_workspace(client, name),
+                None => self.open_workspace(client),
+            },
+        }
+    }
+
+    /// Starts a private workspace and moves the session to it once its engine is ready.
+    fn open_workspace(&self, client: &Arc<Client>) -> Value {
+        let name = format!("w{}", self.next_workspace.fetch_add(1, Ordering::Relaxed) + 1);
+        let workspace = Arc::new(Workspace::new(self.common.clone(), &name, EngineState::Starting));
+        lock(&self.private).insert(name.clone(), workspace.clone());
+        workspace.log(&format!("Private workspace opened for session {} ({})", client.id, lock(&client.name)));
+        let engine = workspace.clone();
+        thread::spawn(move || engine.engine_loop());
+        if workspace.wait_ready(START_TIMEOUT).is_err() {
+            let why = lock(&workspace.engine).last_error.clone();
+            let why = if why.is_empty() { format!("it was not ready within {}", timefmt::span(START_TIMEOUT)) } else { why };
+            lock(&self.private).remove(&name);
+            let current = lock(&client.workspace).clone();
+            let retired = workspace.clone();
+            thread::spawn(move || retired.retire("The private engine did not start: ending its workspace"));
+            return tool_result(true, &format!("The private engine did not start: {why}. This session is still on `{current}`."));
+        }
+        self.move_to(client, &workspace)
+    }
+
+    /// Moves the session to an open private workspace, which shares its engine with the sessions
+    /// already there.
+    fn join_workspace(&self, client: &Arc<Client>, name: &str) -> Value {
+        let found = lock(&self.private).get(name).cloned();
+        if let Some(workspace) = found {
+            // One still starting is joined once its engine is ready, never before: if it fails,
+            // its workspace goes, and the session must not be in it.
+            if let Err(why) = workspace.wait_ready(START_TIMEOUT) {
+                let current = lock(&client.workspace).clone();
+                return tool_result(true, &format!("Workspace `{name}` has no engine running: {why}. This session is still on `{current}`."));
+            }
+            return self.move_to(client, &workspace);
+        }
+        let ended = lock(&self.ended).iter().rev().find(|(ended, _)| ended == name).map(|(_, at)| *at);
+        if let Some(at) = ended {
+            return tool_result(
+                true,
+                &format!(
+                    "Workspace `{name}` ended {} ago, {} after its last session left; its unsaved documents are gone. workspace_open without a name starts a new one.",
+                    timefmt::ago(at),
+                    timefmt::span(self.common.private_idle())
+                ),
+            );
+        }
+        let open: Vec<String> = self
+            .workspaces()
+            .iter()
+            .map(|workspace| {
+                let sessions = workspace.sessions();
+                format!("{} ({sessions} session{})", workspace.name, if sessions == 1 { "" } else { "s" })
+            })
+            .collect();
+        tool_result(true, &format!("There is no workspace `{name}`. Open now: {}. workspace_open without a name starts a new one.", open.join(", ")))
+    }
+
+    /// Moves the session to a workspace whose engine is running, and says what that means.
+    fn move_to(&self, client: &Arc<Client>, to: &Arc<Workspace>) -> Value {
+        let from = {
+            // Held while it moves, so a workspace isn't ended as a session joins it.
+            let private = lock(&self.private);
+            if to.is_private() && !private.contains_key(&to.name) {
+                drop(private);
+                return self.join_workspace(client, &to.name);
+            }
+            let mut current = lock(&client.workspace);
+            if *current == to.name {
+                let text = if to.is_private() {
+                    format!("This session is already in workspace `{}`.", to.name)
+                } else {
+                    "This session is already on the shared engine.".to_string()
+                };
+                return tool_result(false, &text);
+            }
+            let from = private.get(current.as_str()).cloned().unwrap_or_else(|| self.shared.clone());
+            *current = to.name.clone();
+            from
+        };
+        // The quiet times start again: the one the session left may now have nobody.
+        from.touch();
+        to.touch();
+        self.common.log.write(&format!("Session {} ({}) moved from workspace {} to {}", client.id, lock(&client.name), from.name, to.name));
+        let idle = timefmt::span(self.common.private_idle());
+        let left = if from.is_private() {
+            match from.sessions() {
+                0 => format!(" Workspace `{}` has no session now: it ends in {idle}, with its unsaved documents, unless one joins it.", from.name),
+                _ => format!(" Workspace `{}` goes on with its other sessions.", from.name),
+            }
+        } else {
+            String::new()
+        };
+        let text = if !to.is_private() {
+            format!("This session is on the shared engine now.{left}")
+        } else {
+            match to.sessions() {
+                1 => format!(
+                    "This session is in workspace `{name}` now: a private engine, apart from the other sessions. Other sessions can join it with workspace_open {{\"name\": \"{name}\"}}; workspace_leave goes back to the shared engine.{left}",
+                    name = to.name
+                ),
+                n => format!(
+                    "This session is in workspace `{}` now, with {} other session{}.{left}",
+                    to.name,
+                    n - 1,
+                    if n == 2 { "" } else { "s" }
+                ),
+            }
+        };
+        tool_result(false, &text)
+    }
+
+    /// Ends the private workspaces nobody has used for a while.
+    fn retire_loop(self: Arc<Self>) {
+        let limit = self.common.private_idle();
+        let tick = idle_tick(limit);
+        while !self.common.stopping.load(Ordering::Relaxed) {
+            let private: Vec<Arc<Workspace>> = lock(&self.private).values().cloned().collect();
+            for workspace in private {
+                if workspace.retire_now(limit) == Idle::Stop {
+                    self.retire_workspace(&workspace, limit);
+                }
+            }
+            thread::sleep(tick);
+        }
+    }
+
+    fn retire_workspace(&self, workspace: &Arc<Workspace>, limit: Duration) {
+        {
+            // Decided again with the workspaces held: a session may have joined meanwhile.
+            let mut private = lock(&self.private);
+            if workspace.retire_now(limit) != Idle::Stop {
+                return;
+            }
+            private.remove(&workspace.name);
+        }
+        let mut ended = lock(&self.ended);
+        ended.push_back((workspace.name.clone(), timefmt::now_secs()));
+        while ended.len() > ENDED_KEPT {
+            ended.pop_front();
+        }
+        drop(ended);
+        let retired = workspace.clone();
+        let why = format!("No session for {}: the private workspace ends, with its unsaved documents", timefmt::span(limit));
+        thread::spawn(move || retired.retire(&why));
+    }
+
     fn handle_own(self: &Arc<Self>, client: &Arc<Client>, id: Option<Value>, method: &str) {
         let id = id.unwrap_or(Value::Null);
         match method {
             "status" => client.send_value(&rpc::result(&id, self.status())),
+            // The desktop app wants the library: whichever engine has it lets it go.
             "closeLibrary" => {
-                let open = lock(&self.shared.engine).library.is_some();
-                let outcome = if open { self.shared.switch_library(None) } else { Ok(()) };
+                let mut outcome = Ok(());
+                for workspace in self.workspaces() {
+                    let open = lock(&workspace.engine).library.is_some();
+                    if open {
+                        outcome = outcome.and(workspace.switch_library(None));
+                    }
+                }
                 client.send_value(&rpc::result(&id, json!({ "ok": outcome.is_ok(), "error": outcome.err() })));
             }
             "shutdown" => {
                 client.send_value(&rpc::result(&id, json!({ "stopping": true })));
                 self.common.log.write("Shutdown requested");
                 self.common.stopping.store(true, Ordering::Relaxed);
-                lock(&self.shared.engine).state = EngineState::Stopped;
-                self.shared.kill_engine();
+                for workspace in self.workspaces() {
+                    lock(&workspace.engine).state = EngineState::Stopped;
+                    workspace.kill_engine();
+                }
                 thread::spawn(|| {
                     thread::sleep(Duration::from_millis(300));
                     std::process::exit(0);
@@ -1450,7 +1814,10 @@ impl Server {
     fn status(&self) -> Value {
         let sessions: Vec<String> =
             lock(&self.common.clients).iter().filter(|c| c.initialized.load(Ordering::Relaxed)).map(|c| lock(&c.name).clone()).collect();
-        let pending = lock(&self.shared.pending).len();
+        let workspaces = self.workspaces();
+        let pending: usize = workspaces.iter().map(|workspace| lock(&workspace.pending).len()).sum();
+        // The private ones; the shared engine is the server's own, above.
+        let private: Vec<Value> = workspaces.iter().filter(|workspace| workspace.is_private()).map(|workspace| workspace.summary()).collect();
         let engine = lock(&self.shared.engine);
         json!({
             "app": self.common.spec.app,
@@ -1476,6 +1843,7 @@ impl Server {
             "pending": pending,
             "lastError": engine.last_error,
             "stderrTail": engine.stderr_tail,
+            "workspaces": private,
             "live": self.common.spec.live.as_ref().map(|live| json!({
                 "control": live.control,
                 "appOpen": control::port_in_use(live.control),
@@ -1690,6 +2058,22 @@ fn idle_decision(limit: Duration, state: EngineState, sessions: usize, in_flight
     }
 }
 
+/// Whether to end a private workspace: after `limit` with no session in it and no request in
+/// flight, once its engine is not starting (the session that opened it waits for that). One that
+/// keeps failing to start ends too, between two tries.
+fn retire_decision(limit: Duration, starting: bool, sessions: usize, in_flight: usize, quiet: Duration) -> Idle {
+    if sessions > 0 || in_flight > 0 {
+        return Idle::InUse;
+    }
+    if starting {
+        return Idle::NotYet(limit);
+    }
+    match limit.checked_sub(quiet) {
+        Some(left) if !left.is_zero() => Idle::NotYet(left),
+        _ => Idle::Stop,
+    }
+}
+
 /// How often the idle watcher looks while it has nothing better to go by: a tenth of the limit,
 /// between 20 ms and 15 s.
 fn idle_tick(limit: Duration) -> Duration {
@@ -1711,7 +2095,7 @@ fn library_tool_defs() -> Vec<Value> {
         }),
         json!({
             "name": "library_open",
-            "description": "Open a photo library in the shared engine (the engine restarts with it, for every AI client session). Fails, saying why, when another program (usually the desktop app) has that library open. A folder that is not a library yet is refused unless create is true.",
+            "description": "Open a photo library in this session's engine (the engine restarts with it, for every session that uses it). Fails, saying why, when another program (usually the desktop app) has that library open. A folder that is not a library yet is refused unless create is true.",
             "inputSchema": {
                 "type": "object",
                 "required": ["path"],
@@ -1726,6 +2110,49 @@ fn library_tool_defs() -> Vec<Value> {
             "name": "library_close",
             "description": "Close the open library and go back to an empty, temporary session, so the desktop app can open it.",
             "inputSchema": no_arguments,
+            "annotations": { "readOnlyHint": false, "destructiveHint": false }
+        }),
+    ]
+}
+
+/// Why a library can't be opened in this workspace: another one has it.
+fn library_held(path: &str, holder: &str) -> String {
+    let there = if holder == SHARED { "workspace_leave".to_string() } else { format!("workspace_open {{\"name\": \"{holder}\"}}") };
+    let place = if holder == SHARED { "the shared engine".to_string() } else { format!("workspace `{holder}`") };
+    format!("`{path}` is open in {place}: a library can be open in one engine at a time. Work on it there ({there}), or close it there first (library_close).")
+}
+
+/// The tools that move a session between the shared engine and private ones. `idle`: how long a
+/// private workspace lasts with no session.
+fn workspace_tool_defs(idle: Duration) -> Vec<Value> {
+    let idle = timefmt::span(idle);
+    vec![
+        json!({
+            "name": "workspace_list",
+            "description": "List this app's workspaces: `shared`, the engine every session uses, and the private engines sessions opened, with how many sessions each has and which one this session is in.",
+            "inputSchema": { "type": "object", "properties": {} },
+            "annotations": { "readOnlyHint": true }
+        }),
+        json!({
+            "name": "workspace_open",
+            "description": format!(
+                "Only when the user asks for separate work on this app (for example two AI sessions working apart): moves this session onto a private engine, \
+                 so its documents, selection and undo history are apart from the other sessions'. Without name, starts a new workspace and returns its name; \
+                 with name, joins that open workspace, so sessions can share it. Documents don't move with the session: save them to a file and open the file there. \
+                 The same file open in two workspaces is two copies, and the last save wins. A private workspace with no session for {idle} ends, with its unsaved documents."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": { "name": { "type": "string", "description": "An open workspace to join, as workspace_list gives it; leave out to start a new one" } }
+            },
+            "annotations": { "readOnlyHint": false, "destructiveHint": false }
+        }),
+        json!({
+            "name": "workspace_leave",
+            "description": format!(
+                "Moves this session back to the shared engine. The private workspace it leaves keeps its documents until it ends, {idle} after its last session left."
+            ),
+            "inputSchema": { "type": "object", "properties": {} },
             "annotations": { "readOnlyHint": false, "destructiveHint": false }
         }),
     ]
@@ -1828,6 +2255,17 @@ mod tests {
         }
         // Nor one a library change or an update is restarting.
         assert_eq!(idle_decision(TEN_MINUTES, EngineState::Ready, 0, 0, true, quiet_for(4000)), Idle::NotYet(TEN_MINUTES));
+    }
+
+    #[test]
+    fn a_private_workspace_ends_after_the_limit_with_nobody_in_it_whatever_its_engine_does() {
+        assert_eq!(retire_decision(TEN_MINUTES, false, 0, 0, quiet_for(600)), Idle::Stop);
+        assert_eq!(retire_decision(TEN_MINUTES, false, 0, 0, quiet_for(599)), Idle::NotYet(quiet_for(1)));
+        // A session in it, or a request under way, keeps it.
+        assert_eq!(retire_decision(TEN_MINUTES, false, 1, 0, quiet_for(4000)), Idle::InUse);
+        assert_eq!(retire_decision(TEN_MINUTES, false, 0, 1, quiet_for(4000)), Idle::InUse);
+        // Nor while its engine starts: the session that opened it is waiting to move in.
+        assert_eq!(retire_decision(TEN_MINUTES, true, 0, 0, quiet_for(4000)), Idle::NotYet(TEN_MINUTES));
     }
 
     #[test]
