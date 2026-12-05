@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.1
 
 - **WordCraft starts again.** WordCraft 0.20.1 won't start its engine without a folder to read and one to write, so with any file it now gets the drive of your home folder; keep it to a folder to reach another drive. It also refuses to attach to its open app for now, so WordCraft Live won't work until WordCraft allows it again.
 - **Every ArtCraft app is verified.** FilmCraft, EffectCraft, AniCraft, DesignCraft, SoundCraft, CADCraft, TextureCraft, MaterialCraft and MailCraft were started from what their help says; each was now tested with its folders. EffectCraft, DesignCraft and SoundCraft take several, CADCraft one. AniCraft is like PhotoCraft: every drive to read for any file, one folder to save into. TextureCraft, MaterialCraft and MailCraft have no file access without a folder and take one, so they get the drive of your home folder, as WordCraft does. The panel and `crafthub root` say which drive. An app added before its profile was verified now follows the verified profile, its live server included.
