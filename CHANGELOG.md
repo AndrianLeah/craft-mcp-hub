@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **WordCraft starts again.** WordCraft 0.20.1 won't start its engine without a folder to read and one to write, so with any file it now gets the drive of your home folder; keep it to a folder to reach another drive. It also refuses to attach to its open app for now, so WordCraft Live won't work until WordCraft allows it again.
+- **Every ArtCraft app is verified.** FilmCraft, EffectCraft, AniCraft, DesignCraft, SoundCraft, CADCraft, TextureCraft, MaterialCraft and MailCraft were started from what their help says; each was now tested with its folders. EffectCraft, DesignCraft and SoundCraft take several, CADCraft one. AniCraft is like PhotoCraft: every drive to read for any file, one folder to save into. TextureCraft, MaterialCraft and MailCraft have no file access without a folder and take one, so they get the drive of your home folder, as WordCraft does. The panel and `crafthub root` say which drive. An app added before its profile was verified now follows the verified profile, its live server included.
+- The apps the ArtCraft launcher installs under `Program Files\ArtCraft` (FilmCraft, EffectCraft, AniCraft, DesignCraft, SoundCraft, CADCraft) are found; they had to be added with `--cli`.
+
 ## 0.9.0
 
 - **Any file by default, folders if you want them.** An engine now may open and save any file you can until you keep it to some folders, as when its tool runs on its own; it used to be kept to your home folder. **Change…** puts *Any file I can open* first. FigCraft and PhotoCraft have no file access without folders, so for any file they get every drive of the computer (not network drives). PhotoCraft can be kept to several folders now, and saves into one folder only: with any file, the drive of your home folder until you choose another; with folders, the one marked *saves here*. `crafthub root photocraft --save <folder>` sets it from the command line. SolidCraft can be kept to folders too, and is told to use any file otherwise; before, it kept to its own folders and those of the designs it opened.

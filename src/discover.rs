@@ -38,6 +38,9 @@ fn install_dirs(app: &CatalogApp) -> Vec<PathBuf> {
     let mut bases: Vec<PathBuf> = ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"].iter().filter_map(std::env::var_os).map(PathBuf::from).collect();
     bases.push(paths::local_data_dir().join("Programs"));
     bases.dedup();
+    // The ArtCraft launcher installs some apps in a folder of its own (Program Files\ArtCraft\FilmCraft).
+    let launcher: Vec<PathBuf> = bases.iter().map(|base| base.join("ArtCraft")).collect();
+    bases.extend(launcher);
     let names = folder_names(app);
     bases.iter().flat_map(|base| names.iter().map(move |name| base.join(name))).collect()
 }

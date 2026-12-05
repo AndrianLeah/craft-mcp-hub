@@ -185,7 +185,7 @@ mod tests {
         assert!(builtin("lightcraft").unwrap().library);
         assert_eq!(builtin("pdfcraft").unwrap().args, ["mcp"]);
         assert!(!builtin("pdfcraft").unwrap().probe);
-        assert!(builtin("filmcraft").unwrap().probe);
+        assert!(!builtin("filmcraft").unwrap().probe);
         let mut ports = reserved_ports();
         ports.sort_unstable();
         ports.dedup();
@@ -261,24 +261,34 @@ Commands:
     fn knows_which_engines_take_folders() {
         for (app, several, required) in [
             ("photocraft", true, true),
+            ("anicraft", true, true),
             ("figcraft", true, true),
             ("vectorcraft", true, false),
             ("deckcraft", true, false),
-            ("wordcraft", false, false),
+            ("designcraft", true, false),
+            ("effectcraft", true, false),
+            ("soundcraft", true, false),
+            ("wordcraft", false, true),
+            ("texturecraft", false, true),
+            ("materialcraft", false, true),
             ("pdfcraft", false, false),
+            ("cadcraft", false, false),
         ] {
             let profile = builtin(app).unwrap();
             assert_eq!(profile.root_flags, ["--automation-read-root", "--automation-write-root"], "{app}");
             assert_eq!((profile.multi_root, profile.root_required), (several, required), "{app}");
-            // PhotoCraft reads from several folders but saves into one.
-            assert_eq!(profile.single_write_root, app == "photocraft", "{app}");
+            // PhotoCraft and AniCraft read from several folders but save into one.
+            assert_eq!(profile.single_write_root, matches!(app, "photocraft" | "anicraft"), "{app}");
         }
+        // MailCraft's one folder is for both directions, and without it the tool takes no file path.
+        let mailcraft = builtin("mailcraft").unwrap();
+        assert_eq!((mailcraft.root_flags.as_slice(), mailcraft.multi_root, mailcraft.root_required), (&["--files".to_string()][..], false, true));
         let solidcraft = builtin("solidcraft").unwrap();
         assert_eq!((solidcraft.root_flags.as_slice(), solidcraft.multi_root, solidcraft.probe), (&["--allow-path".to_string()][..], true, false));
         assert_eq!(solidcraft.any_args, ["--allow-any-path"]);
         let shapecraft = builtin("shapecraft").unwrap();
         assert_eq!((shapecraft.port, shapecraft.args.as_slice(), shapecraft.probe), (Some(7821), &["mcp".to_string()][..], false));
-        for app in ["gridcraft", "lightcraft", "craft-anything", "shapecraft"] {
+        for app in ["gridcraft", "lightcraft", "craft-anything", "shapecraft", "filmcraft"] {
             assert!(builtin(app).unwrap().root_flags.is_empty(), "{app}");
         }
     }
@@ -291,13 +301,27 @@ Commands:
         let photocraft = builtin("photocraft").unwrap().live.clone().unwrap();
         assert_eq!(photocraft.args_for(7701), ["mcp", "--bridge", "127.0.0.1:7701"]);
         assert_eq!(photocraft.token_file.as_deref(), Some("--control-token-file"));
-        for (app, roots) in [("vectorcraft", true), ("deckcraft", false), ("wordcraft", false), ("solidcraft", false), ("soundcraft", false)] {
+        let apps = [
+            "deckcraft",
+            "wordcraft",
+            "solidcraft",
+            "soundcraft",
+            "filmcraft",
+            "effectcraft",
+            "designcraft",
+            "cadcraft",
+            "texturecraft",
+            "materialcraft",
+            "mailcraft",
+        ];
+        for (app, roots) in std::iter::once(("vectorcraft", true)).chain(apps.map(|app| (app, false))) {
             let live = builtin(app).unwrap().live.clone().unwrap_or_else(|| panic!("{app} has a live profile"));
             assert_eq!(live.roots, roots, "{app}");
             assert!(live.args.iter().any(|arg| arg.contains("{port}")), "{app}");
         }
-        // Their tools' `mcp` can't attach to the app.
-        for app in ["lightcraft", "pdfcraft", "gridcraft", "craft-anything"] {
+        assert_eq!(builtin("cadcraft").unwrap().live.clone().unwrap().args_for(7716), ["mcp", "--connect", "127.0.0.1:7716", "--lazy"]);
+        // Their tools' `mcp` can't attach to the app; AniCraft's wants folders the hub doesn't give a live tool.
+        for app in ["lightcraft", "pdfcraft", "gridcraft", "craft-anything", "anicraft"] {
             assert_eq!(builtin(app).unwrap().live, None, "{app}");
         }
     }

@@ -13,7 +13,7 @@
 #   single_write_root  the write flag takes one folder only, even when the read flag takes several:
 #                  the hub passes the folder chosen to save into
 #   root_required  the engine has no file access at all without a folder: for any file, the hub
-#                  gives it every drive
+#                  gives it every drive, or the home folder's drive when it takes one folder only
 #   any_args       what lifts the limit the engine keeps to without folders, for any file
 #   live           how the tool drives the desktop app instead, for the app's `<app>-live` server:
 #                    args        what follows `<app>-cli`; `{port}` is the app's control port
@@ -25,9 +25,9 @@
 #
 # An app that isn't listed here is probed when it is added (see `probe` in src/profiles.rs).
 
-# Verified with the installed apps (Windows, November 2026). The folder flags were tested for each
-# engine: with them it refuses to open or save outside the folders, without them it uses any file,
-# except PhotoCraft and FigCraft (December 2026), which take whole drives as folders instead.
+# Verified with the installed apps (Windows, November and December 2026). The folder flags were
+# tested for each engine: with them it refuses to open or save outside the folders, without them it
+# uses any file, except where root_required says it has no file access then.
 
 [photocraft]
 port = 7801
@@ -67,10 +67,14 @@ root_required = true
 # The tool exits when the app isn't open.
 live = { args = ["mcp", "--attach", "{port}"], roots = true }
 
+# Since 0.20.1 (December 2026) it won't start without both folders, and takes one of each.
 [wordcraft]
 port = 7806
 root_flags = ["--automation-read-root", "--automation-write-root"]
-# The tool starts without the app and reaches it on each call. The app has no folder option.
+root_required = true
+# 0.20.1 refuses --connect for now, saying why, until the app keeps its control channel to the
+# folders. Before that, the tool started without the app and reached it on each call. The app has
+# no folder option.
 live = { args = ["mcp", "--connect", "127.0.0.1:{port}"] }
 
 [deckcraft]
@@ -99,45 +103,76 @@ any_args = ["--allow-any-path"]
 # The tool starts without the app and reaches it on each call.
 live = { args = ["mcp", "--connect", "127.0.0.1:{port}"] }
 
-# Not verified yet: only a default port, the arguments are probed from the tool's --help.
+# Verified in December 2026 with FilmCraft 0.21, EffectCraft 0.26, AniCraft 0.3, DesignCraft 0.22,
+# SoundCraft 0.21, CADCraft 0.21, TextureCraft 0.6, MaterialCraft 0.4 and MailCraft 0.16.
 
+# No folder option in its command-line tool.
 [filmcraft]
 port = 7811
-probe = true
+# The tool starts without the app and reaches it on each call.
+live = { args = ["mcp", "--bridge", "127.0.0.1:{port}"] }
 
 [effectcraft]
 port = 7812
-probe = true
+root_flags = ["--automation-read-root", "--automation-write-root"]
+multi_root = true
+# The tool starts without the app and reaches it on each call.
+live = { args = ["mcp", "--bridge", "{port}"] }
 
+# Like PhotoCraft: it won't start without folders, reads several and saves into one.
 [anicraft]
 port = 7813
-probe = true
+root_flags = ["--automation-read-root", "--automation-write-root"]
+multi_root = true
+single_write_root = true
+root_required = true
+# No live server: its tool wants the folders with --bridge too, and the hub gives a live tool none.
 
 [designcraft]
 port = 7814
-probe = true
+root_flags = ["--automation-read-root", "--automation-write-root"]
+multi_root = true
+# The tool exits when the app isn't open. The app has no folder option.
+live = { args = ["mcp", "--connect", "127.0.0.1:{port}"] }
 
 [soundcraft]
 port = 7815
-probe = true
+root_flags = ["--automation-read-root", "--automation-write-root"]
+multi_root = true
 # The tool starts without the app and reaches it on each call.
 live = { args = ["mcp", "--connect", "127.0.0.1:{port}"] }
 
 [cadcraft]
 port = 7816
-probe = true
+root_flags = ["--automation-read-root", "--automation-write-root"]
+# --lazy: the tool starts without the app and reaches it at the first call.
+live = { args = ["mcp", "--connect", "127.0.0.1:{port}", "--lazy"] }
 
+# TextureCraft and MaterialCraft have no file access without folders, and keep only the last one
+# given of each flag. Their tools take paths relative to the folder.
 [texturecraft]
 port = 7817
-probe = true
+root_flags = ["--automation-read-root", "--automation-write-root"]
+root_required = true
+# The tool exits when the app isn't open; it reads the control token the app writes when it is
+# opened with --control.
+live = { args = ["mcp", "--bridge", "{port}"] }
 
 [materialcraft]
 port = 7818
-probe = true
+root_flags = ["--automation-read-root", "--automation-write-root"]
+root_required = true
+# As TextureCraft.
+live = { args = ["mcp", "--bridge", "{port}"] }
 
+# --files is the one folder it may import attachments and messages from and save them to (the first
+# given); without it, it takes no file path. The mailbox file stays the person's to open and save.
 [mailcraft]
 port = 7820
-probe = true
+root_flags = ["--files"]
+root_required = true
+# The tool exits when the app isn't open.
+live = { args = ["mcp", "--connect", "127.0.0.1:{port}"] }
 
 # Apps from assets/extra-apps.toml.
 
