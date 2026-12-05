@@ -12,6 +12,9 @@
 //!
 //! Every answer says which id the engine saw, its process id and the library it has open.
 //!
+//! While a file named like its record with the extension `refuse` exists, it won't start: it says
+//! so and exits with code 3.
+//!
 //! Started with `mcp --attach PORT`, it is attached to a desktop app instead, as FigCraft's tool
 //! is: it ends at once when nothing listens on the port, and when the app goes away later. Started
 //! with `--control PORT`, it is that desktop app: it listens on the port until it is ended, and
@@ -77,6 +80,10 @@ pub fn run(record: PathBuf) -> ExitCode {
                 return ExitCode::FAILURE;
             }
         }
+    }
+    if record.with_extension("refuse").exists() {
+        eprintln!("fake-engine: told not to start");
+        return ExitCode::from(3);
     }
     let start = json!({ "pid": std::process::id(), "args": args });
     let written = OpenOptions::new().create(true).append(true).open(&record).and_then(|mut file| file.write_all(format!("{start}\n").as_bytes()));

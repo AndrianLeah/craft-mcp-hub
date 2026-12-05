@@ -212,6 +212,11 @@ impl TestHub {
         command
     }
 
+    /// Has the engine refuse to start from now on: it exits at once, saying why.
+    pub fn refuse_engine_starts(&self) {
+        fs::write(self.record.with_extension("refuse"), "").expect("the stand-in engine can be told not to start");
+    }
+
     /// Has the engines started from now on keep running when their desktop app goes away, as
     /// FigCraft's tool does, and reach it again on each call.
     pub fn engines_outlive_their_app(&self) {
