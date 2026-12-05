@@ -261,9 +261,21 @@ struct Asked {
     engine_id: Value,
 }
 
-struct Shared {
+/// What the server and its workspace both use.
+struct Common {
     spec: ServerSpec,
     log: Logger,
+    clients: Mutex<Vec<Arc<Client>>>,
+    /// The ids the sessions are asked the engine's requests under.
+    next_asked: AtomicU64,
+    stopping: AtomicBool,
+    /// A live server's: what its engine answered last time.
+    cache: Mutex<Cache>,
+}
+
+/// An engine, and what is under way with it: the requests sent to it and those it put to sessions.
+struct Workspace {
+    common: Arc<Common>,
     engine: Mutex<Engine>,
     engine_changed: Condvar,
     child: Mutex<Option<Child>>,
@@ -275,20 +287,22 @@ struct Shared {
     next_id: AtomicU64,
     /// The engine's requests waiting on a session's answer, by the id the session was given.
     asked: Mutex<HashMap<u64, Asked>>,
-    next_asked: AtomicU64,
-    requests: AtomicU64,
-    clients: Mutex<Vec<Arc<Client>>>,
-    next_client: AtomicU64,
     switching: AtomicBool,
     /// The engine is being stopped for being idle, so its exit is not a failure.
     idling: AtomicBool,
     switch_gate: Mutex<()>,
     wake: Mutex<bool>,
     wake_changed: Condvar,
-    stopping: AtomicBool,
+}
+
+/// The sessions' side: their connections, the hub's own methods and a live server's desktop app.
+struct Server {
+    common: Arc<Common>,
+    /// The engine every session uses.
+    shared: Arc<Workspace>,
+    requests: AtomicU64,
+    next_client: AtomicU64,
     started_at: u64,
-    /// A live server's: what its engine answered last time.
-    cache: Mutex<Cache>,
     /// Held while a live server opens the desktop app, so that it is opened once.
     app_gate: Mutex<()>,
 }
@@ -333,70 +347,80 @@ pub fn run(spec: ServerSpec) -> i32 {
     let cache = spec.live.as_ref().map(|live| Cache::load(&live.cache)).unwrap_or_default();
     // A live server's engine waits for a request that needs it (see `engine_loop`).
     let first_state = if spec.live.is_some() { EngineState::Idle } else { EngineState::Starting };
-    let shared = Arc::new(Shared {
+    let common = Arc::new(Common {
         spec,
         log,
-        engine: Mutex::new(Engine {
-            state: first_state,
-            pid: 0,
-            started_at: 0,
-            generation: 0,
-            wakeups: 0,
-            last_activity: Instant::now(),
-            init: None,
-            last_error: String::new(),
-            stderr_tail: VecDeque::new(),
-            library: None,
-        }),
-        engine_changed: Condvar::new(),
-        child: Mutex::new(None),
-        engine_in: Mutex::new(None),
-        exit_note: Mutex::new(None),
-        pending: Mutex::new(HashMap::new()),
-        next_id: AtomicU64::new(0),
-        asked: Mutex::new(HashMap::new()),
-        next_asked: AtomicU64::new(first_asked_id()),
-        requests: AtomicU64::new(0),
         clients: Mutex::new(Vec::new()),
-        next_client: AtomicU64::new(0),
-        switching: AtomicBool::new(false),
-        idling: AtomicBool::new(false),
-        switch_gate: Mutex::new(()),
-        wake: Mutex::new(false),
-        wake_changed: Condvar::new(),
+        next_asked: AtomicU64::new(first_asked_id()),
         stopping: AtomicBool::new(false),
-        started_at: timefmt::now_secs(),
         cache: Mutex::new(cache),
+    });
+    let server = Arc::new(Server {
+        common: common.clone(),
+        shared: Arc::new(Workspace::new(common.clone(), first_state)),
+        requests: AtomicU64::new(0),
+        next_client: AtomicU64::new(0),
+        started_at: timefmt::now_secs(),
         app_gate: Mutex::new(()),
     });
 
-    let engine = shared.clone();
+    let engine = server.shared.clone();
     thread::spawn(move || engine.engine_loop());
-    if shared.spec.update.is_some() {
-        let updater = shared.clone();
+    if common.spec.update.is_some() {
+        let updater = server.clone();
         thread::spawn(move || updater.update_loop());
     }
-    if let Some(limit) = shared.spec.idle_stop {
-        let watcher = shared.clone();
+    if let Some(limit) = common.spec.idle_stop {
+        let watcher = server.shared.clone();
         thread::spawn(move || watcher.idle_loop(limit));
     }
     for stream in listener.incoming() {
-        if shared.stopping.load(Ordering::Relaxed) {
+        if common.stopping.load(Ordering::Relaxed) {
             break;
         }
         if let Ok(stream) = stream {
-            let shared = shared.clone();
-            thread::spawn(move || shared.serve_client(stream));
+            let server = server.clone();
+            thread::spawn(move || server.serve_client(stream));
         }
     }
     0
 }
 
-impl Shared {
+impl Workspace {
     // ------------------------------------------------------------ engine
 
+    fn new(common: Arc<Common>, first_state: EngineState) -> Workspace {
+        Workspace {
+            common,
+            engine: Mutex::new(Engine {
+                state: first_state,
+                pid: 0,
+                started_at: 0,
+                generation: 0,
+                wakeups: 0,
+                last_activity: Instant::now(),
+                init: None,
+                last_error: String::new(),
+                stderr_tail: VecDeque::new(),
+                library: None,
+            }),
+            engine_changed: Condvar::new(),
+            child: Mutex::new(None),
+            engine_in: Mutex::new(None),
+            exit_note: Mutex::new(None),
+            pending: Mutex::new(HashMap::new()),
+            next_id: AtomicU64::new(0),
+            asked: Mutex::new(HashMap::new()),
+            switching: AtomicBool::new(false),
+            idling: AtomicBool::new(false),
+            switch_gate: Mutex::new(()),
+            wake: Mutex::new(false),
+            wake_changed: Condvar::new(),
+        }
+    }
+
     fn engine_command(&self) -> Vec<String> {
-        let mut command = self.spec.engine.clone();
+        let mut command = self.common.spec.engine.clone();
         if let Some(library) = &lock(&self.engine).library {
             command.push("--library".to_string());
             command.push(library.clone());
@@ -410,15 +434,15 @@ impl Shared {
         let mut failures: u32 = 0;
         // A live server's engine needs the desktop app, which may well be closed: it waits for a
         // request instead of starting with the server.
-        if let Some(live) = &self.spec.live {
+        if let Some(live) = &self.common.spec.live {
             self.rest_until_woken("", &format!("The engine starts when a request needs it, opening {} if it isn't open.", live.name));
         }
-        while !self.stopping.load(Ordering::Relaxed) {
+        while !self.common.stopping.load(Ordering::Relaxed) {
             // Any start satisfies a library change asked for before it.
             self.switching.store(false, Ordering::Relaxed);
             let began = Instant::now();
             let ended = self.run_engine();
-            if self.stopping.load(Ordering::Relaxed) {
+            if self.common.stopping.load(Ordering::Relaxed) {
                 break;
             }
             if self.switching.load(Ordering::Relaxed) {
@@ -436,10 +460,10 @@ impl Shared {
             }
             // A live server's engine ends when the desktop app is closed. That is the person's
             // call, not a failure: the app isn't opened again until a request needs it.
-            if let Some(live) = self.spec.live.as_ref().filter(|live| app_closed(live.control)) {
+            if let Some(live) = self.common.spec.live.as_ref().filter(|live| app_closed(live.control)) {
                 failures = 0;
                 lock(&self.engine).last_error = ended.clone();
-                self.log.write(&ended);
+                self.common.log.write(&ended);
                 self.rest_until_woken(
                     &format!("{} was closed as this request reached it: send it again to open it", live.name),
                     &format!("{} is not open: the engine waits for a request that needs it.", live.name),
@@ -456,52 +480,12 @@ impl Shared {
         }
     }
 
-    /// Keeps the engine's program up to date: fetches a newer one in the background while the engine
-    /// keeps running, then restarts the engine on it once no session is connected. The engine keeps
-    /// the library it had open.
-    fn update_loop(self: Arc<Self>) {
-        let Some(update) = self.spec.update.clone() else { return };
-        let timing = self.spec.update_timing;
-        thread::sleep(timing.grace);
-        let mut waiting = false;
-        while !self.stopping.load(Ordering::Relaxed) {
-            if !waiting {
-                match update() {
-                    Ok(true) => {
-                        self.log.write("A newer version of the engine's program was installed; the engine restarts on it once no session is connected");
-                        waiting = true;
-                    }
-                    Ok(false) => {}
-                    Err(why) => self.log.write(&format!("Could not update the engine's program (the current one keeps working): {why}")),
-                }
-            }
-            if waiting {
-                let busy = self.in_flight() > 0 || self.switching.load(Ordering::Relaxed);
-                if self.sessions() == 0 && !busy {
-                    let _one_at_a_time = lock(&self.switch_gate);
-                    if lock(&self.engine).state == EngineState::Idle {
-                        // Nothing to restart: whatever starts it next starts the updated program.
-                        self.log.write("The engine is stopped while idle: the next request starts it on the updated program");
-                    } else {
-                        self.log.write("Restarting the engine on the updated program");
-                        match self.restart_engine() {
-                            Ok(()) => self.log.write("The engine runs the updated program"),
-                            Err(why) => self.log.write(&format!("The engine did not restart on the updated program: {why}")),
-                        }
-                    }
-                    waiting = false;
-                }
-            }
-            thread::sleep(if waiting { timing.idle_check } else { timing.every });
-        }
-    }
-
     // ------------------------------------------------------------ idle engines
 
     /// The sessions that have been initialized: connections that only ask the hub's own status
     /// (the panel, `crafthub list`) are not sessions.
     fn sessions(&self) -> usize {
-        lock(&self.clients).iter().filter(|c| c.initialized.load(Ordering::Relaxed)).count()
+        lock(&self.common.clients).iter().filter(|c| c.initialized.load(Ordering::Relaxed)).count()
     }
 
     /// The requests under way: the sessions' to the engine, and the engine's waiting on a
@@ -519,7 +503,7 @@ impl Shared {
     /// Stops the engine once nobody has used it for `limit`.
     fn idle_loop(self: Arc<Self>, limit: Duration) {
         let tick = idle_tick(limit);
-        while !self.stopping.load(Ordering::Relaxed) {
+        while !self.common.stopping.load(Ordering::Relaxed) {
             let pause = match self.idle_now(limit) {
                 Idle::InUse => {
                     self.touch();
@@ -564,7 +548,7 @@ impl Shared {
             engine.generation
         };
         self.engine_changed.notify_all();
-        self.log.write(&format!("No session for {}: stopping the engine to free its memory. The next request starts it again.", timefmt::span(limit)));
+        self.common.log.write(&format!("No session for {}: stopping the engine to free its memory. The next request starts it again.", timefmt::span(limit)));
         *lock(&self.engine_in) = None;
         let deadline = Instant::now() + EXIT_GRACE;
         loop {
@@ -582,7 +566,7 @@ impl Shared {
         // Held while ending it, so no newer engine can start in between and be ended instead.
         let engine = lock(&self.engine);
         if engine.generation == generation {
-            self.log.write(&format!("The engine did not exit within {}: ending it", timefmt::span(EXIT_GRACE)));
+            self.common.log.write(&format!("The engine did not exit within {}: ending it", timefmt::span(EXIT_GRACE)));
             self.kill_engine();
         }
     }
@@ -601,10 +585,11 @@ impl Shared {
         self.engine_changed.notify_all();
         // Requests that reached it while it was exiting; there should be none.
         self.drop_pending(dropped);
-        self.log.write(note);
+        self.common.log.write(note);
 
         let woken = lock(&self.wake);
-        let mut woken = self.wake_changed.wait_while(woken, |woken| !*woken && !self.stopping.load(Ordering::Relaxed)).unwrap_or_else(|p| p.into_inner());
+        let mut woken =
+            self.wake_changed.wait_while(woken, |woken| !*woken && !self.common.stopping.load(Ordering::Relaxed)).unwrap_or_else(|p| p.into_inner());
         *woken = false;
         drop(woken);
         let first = {
@@ -612,7 +597,7 @@ impl Shared {
             engine.wakeups += 1;
             engine.generation == 0
         };
-        self.log.write(if first { "Starting the engine" } else { "Starting the engine again" });
+        self.common.log.write(if first { "Starting the engine" } else { "Starting the engine again" });
     }
 
     /// Waits until the engine is ready, waking it when it was stopped for being idle. Gives up after
@@ -632,10 +617,10 @@ impl Shared {
                 EngineState::Failed | EngineState::Stopped => return Err(self.not_ready(&engine.last_error)),
                 // A live server's engine that came back to rest has ended with the desktop app:
                 // starting it again would only end it again.
-                EngineState::Idle if self.spec.live.is_some() && woken_at.is_some_and(|asked| engine.generation > asked) => {
+                EngineState::Idle if self.common.spec.live.is_some() && woken_at.is_some_and(|asked| engine.generation > asked) => {
                     return Err(self.not_ready(&engine.last_error));
                 }
-                EngineState::Idle if self.spec.live.is_some() && woken_at.is_some() => {}
+                EngineState::Idle if self.common.spec.live.is_some() && woken_at.is_some() => {}
                 EngineState::Idle => {
                     *lock(&self.wake) = true;
                     self.wake_changed.notify_all();
@@ -684,7 +669,7 @@ impl Shared {
             return "Could not open the engine's pipes".to_string();
         };
         lock(&self.engine).pid = child.id();
-        self.log.write(&format!("Engine started (pid {}): {}", child.id(), proc::display_command(&command_line)));
+        self.common.log.write(&format!("Engine started (pid {}): {}", child.id(), proc::display_command(&command_line)));
         *lock(&self.child) = Some(child);
 
         let (to_engine, lines) = mpsc::channel::<Vec<u8>>();
@@ -704,7 +689,7 @@ impl Shared {
                 if line.trim().is_empty() {
                     continue;
                 }
-                shared.log.write(&format!("[engine] {}", clip(&line, 2000)));
+                shared.common.log.write(&format!("[engine] {}", clip(&line, 2000)));
                 let mut engine = lock(&shared.engine);
                 engine.stderr_tail.push_back(clip(&line, 500));
                 while engine.stderr_tail.len() > 20 {
@@ -732,7 +717,7 @@ impl Shared {
             }
             match serde_json::from_str::<Value>(&line) {
                 Ok(Value::Object(message)) => self.handle_engine_message(message, &line),
-                _ => self.log.write(&format!("Not JSON from the engine: {}", clip(&line, 300))),
+                _ => self.common.log.write(&format!("Not JSON from the engine: {}", clip(&line, 300))),
             }
         }
 
@@ -775,7 +760,7 @@ impl Shared {
         }
         *lock(&self.engine_in) = None;
         self.engine_changed.notify_all();
-        self.log.write(why);
+        self.common.log.write(why);
         self.drop_pending(why);
     }
 
@@ -811,7 +796,7 @@ impl Shared {
                     let init = message.get("result").and_then(Value::as_object).cloned().unwrap_or_default();
                     let label = rpc::server_label(&init);
                     self.send_to_engine(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }).to_string());
-                    if self.spec.live.is_some() {
+                    if self.common.spec.live.is_some() {
                         self.remember_engine(&init);
                     }
                     {
@@ -821,7 +806,7 @@ impl Shared {
                         engine.last_error.clear();
                     }
                     self.engine_changed.notify_all();
-                    self.log.write(&format!("Engine ready: {label}"));
+                    self.common.log.write(&format!("Engine ready: {label}"));
                     return;
                 }
                 if let Some(method) = id.as_str().and_then(|id| id.strip_prefix("hub-list:")) {
@@ -835,7 +820,7 @@ impl Shared {
                 message.insert("id".to_string(), pending.orig_id.clone());
                 if pending.add_tools {
                     if let Some(tools) = message.get_mut("result").and_then(|r| r.get_mut("tools")).and_then(Value::as_array_mut) {
-                        tools.extend(self.own_tools());
+                        tools.extend(self.common.own_tools());
                     }
                 }
                 pending.client.send_value(&Value::Object(message));
@@ -847,7 +832,7 @@ impl Shared {
                     self.send_to_engine(&rpc::result(&id, json!({})).to_string());
                 }
                 "roots/list" => {
-                    self.send_to_engine(&rpc::result(&id, route::roots_list(&self.spec.roots)).to_string());
+                    self.send_to_engine(&rpc::result(&id, route::roots_list(&self.common.spec.roots)).to_string());
                 }
                 _ => self.ask_session(id, &method, message),
             },
@@ -878,7 +863,7 @@ impl Shared {
                     client.send_value(&Value::Object(message));
                 }
                 _ => {
-                    let sessions: Vec<Arc<Client>> = lock(&self.clients).iter().filter(|c| c.initialized.load(Ordering::Relaxed)).cloned().collect();
+                    let sessions: Vec<Arc<Client>> = lock(&self.common.clients).iter().filter(|c| c.initialized.load(Ordering::Relaxed)).cloned().collect();
                     for session in sessions {
                         session.send(raw);
                     }
@@ -892,7 +877,7 @@ impl Shared {
     /// tells the engine why it can't.
     fn ask_session(&self, engine_id: Value, method: &str, mut message: Map<String, Value>) {
         let refuse = |code: i64, why: &str| {
-            self.log.write(&format!("{method} from the engine refused: {why}"));
+            self.common.log.write(&format!("{method} from the engine refused: {why}"));
             self.send_to_engine(&rpc::error(&engine_id, code, why).to_string());
         };
         let named = route::named_request(message.get("params"));
@@ -913,7 +898,7 @@ impl Shared {
                 return refuse(-32601, &format!("The AI client {session} this request is for did not declare {capability} when it connected"));
             }
         }
-        let n = self.next_asked.fetch_add(1, Ordering::Relaxed) + 1;
+        let n = self.common.next_asked.fetch_add(1, Ordering::Relaxed) + 1;
         {
             let mut asked = lock(&self.asked);
             if !client.connected.load(Ordering::Relaxed) {
@@ -922,7 +907,7 @@ impl Shared {
             }
             asked.insert(n, Asked { client: client.clone(), engine_id });
         }
-        self.log.write(&format!("{method} from the engine put to {session}"));
+        self.common.log.write(&format!("{method} from the engine put to {session}"));
         // The session knows the request this belongs to by its own id, not the server's.
         let meta = message.get_mut("params").and_then(|p| p.get_mut("_meta")).and_then(Value::as_object_mut);
         if let (Some(meta), Some(related)) = (meta, related) {
@@ -950,340 +935,12 @@ impl Shared {
         self.send_to_engine(&Value::Object(message).to_string());
     }
 
-    // ------------------------------------------------------------ sessions
-
-    fn serve_client(self: Arc<Self>, stream: TcpStream) {
-        let _ = stream.set_nodelay(true);
-        let Ok(read_half) = stream.try_clone() else { return };
-        let mut reader = BufReader::new(read_half);
-
-        // The first line must be the hub token: it keeps other programs (and web pages) out.
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-        // Read with a size limit: whoever hasn't shown the token yet can't make us buffer more than this.
-        let hello = read_line(&mut (&mut reader).take(HELLO_LIMIT)).and_then(|line| serde_json::from_str::<Value>(&line).ok());
-        let allowed = hello.is_some_and(|h| h.get("hub") == Some(&json!("hello")) && h.get("token").and_then(Value::as_str).is_some_and(token::matches));
-        if !allowed {
-            let _ = (&stream).write_all(b"{\"hub\":\"denied\"}\n");
-            // A client may send its next line before it reads the refusal. Arriving after the
-            // connection is closed, that line is answered with a reset, and Windows then drops the
-            // refusal the client hadn't read yet: the client would blame "another program". So the
-            // refusal goes with the end of the stream, and what the client still sends is read and
-            // dropped until it closes its side.
-            let _ = stream.shutdown(Shutdown::Write);
-            let _ = std::io::copy(&mut (&mut reader).take(HELLO_LIMIT), &mut std::io::sink());
-            return;
-        }
-        let _ = stream.set_read_timeout(None);
-
-        let (out, lines) = mpsc::channel::<Vec<u8>>();
-        let Ok(mut write_half) = stream.try_clone() else { return };
-        thread::spawn(move || {
-            for line in lines {
-                if write_half.write_all(&line).is_err() {
-                    break;
-                }
-            }
-        });
-        let client = Arc::new(Client {
-            id: self.next_client.fetch_add(1, Ordering::Relaxed) + 1,
-            out,
-            name: Mutex::new(String::new()),
-            initialized: AtomicBool::new(false),
-            capabilities: Mutex::new(Map::new()),
-            connected: AtomicBool::new(true),
-        });
-        lock(&self.clients).push(client.clone());
-
-        while let Some(line) = read_line(&mut reader) {
-            if line.trim().is_empty() {
-                continue;
-            }
-            match serde_json::from_str::<Value>(&line) {
-                Ok(Value::Object(message)) => self.handle_client_message(&client, message),
-                Ok(Value::Array(batch)) => {
-                    for item in batch {
-                        if let Value::Object(message) = item {
-                            self.handle_client_message(&client, message);
-                        }
-                    }
-                }
-                _ => client.send_value(&rpc::error(&Value::Null, -32700, "Invalid JSON")),
-            }
-        }
-
-        lock(&self.clients).retain(|c| c.id != client.id);
-        lock(&self.pending).retain(|_, pending| pending.client.id != client.id);
-        // The engine's requests to this session won't be answered now: the engine hears so.
-        let mut unanswered = Vec::new();
-        {
-            let mut asked = lock(&self.asked);
-            client.connected.store(false, Ordering::Relaxed);
-            asked.retain(|_, a| {
-                let mine = a.client.id == client.id;
-                if mine {
-                    unanswered.push(a.engine_id.clone());
-                }
-                !mine
-            });
-        }
-        for engine_id in unanswered {
-            self.send_to_engine(&rpc::error(&engine_id, -32000, "The AI client session this request was put to has disconnected").to_string());
-        }
-        let _ = stream.shutdown(Shutdown::Both);
-        if client.initialized.load(Ordering::Relaxed) {
-            // The quiet time of an engine left with no session starts now. (Not for a connection
-            // that only asked the hub's status, as the panel does every few seconds.)
-            self.touch();
-            self.log.write(&format!("Session {} disconnected ({})", client.id, lock(&client.name)));
-        }
-    }
-
-    fn handle_client_message(self: &Arc<Self>, client: &Arc<Client>, mut message: Map<String, Value>) {
-        let id = message.get("id").filter(|id| !id.is_null()).cloned();
-        // No method: an answer to a request the engine put to this session.
-        let Some(method) = message.get("method").and_then(Value::as_str).map(str::to_owned) else {
-            self.touch();
-            self.answer_engine(client, message);
-            return;
-        };
-        if let Some(own) = method.strip_prefix("hub/") {
-            self.handle_own(client, id, own);
-            return;
-        }
-        self.touch();
-        match method.as_str() {
-            "initialize" => return self.initialize_client(client, id, &message),
-            // The engine's roots are the hub's, not any one session's.
-            "notifications/initialized" | "notifications/roots/list_changed" => return,
-            "notifications/cancelled" => {
-                let wanted = message.get("params").and_then(|p| p.get("requestId")).cloned();
-                let ours = lock(&self.pending).iter().find(|(_, p)| p.client.id == client.id && Some(&p.orig_id) == wanted.as_ref()).map(|(n, _)| *n);
-                if let (Some(n), Some(params)) = (ours, message.get_mut("params").and_then(Value::as_object_mut)) {
-                    params.insert("requestId".to_string(), json!(n));
-                    self.send_to_engine(&Value::Object(message).to_string());
-                }
-                return;
-            }
-            _ => {}
-        }
-        let Some(id) = id else {
-            self.send_to_engine(&Value::Object(message).to_string());
-            return;
-        };
-        if method == "ping" {
-            client.send_value(&rpc::result(&id, json!({})));
-            return;
-        }
-        if self.spec.library_tools && method == "tools/call" {
-            let params = message.get("params");
-            let tool = params.and_then(|p| p.get("name")).and_then(Value::as_str).unwrap_or("");
-            if matches!(tool, "library_list" | "library_open" | "library_close") {
-                let arguments = params.and_then(|p| p.get("arguments")).cloned().unwrap_or_else(|| json!({}));
-                client.send_value(&rpc::result(&id, self.call_library_tool(tool, &arguments)));
-                return;
-            }
-        }
-        let first_page = message.get("params").and_then(|p| p.get("cursor")).is_none_or(Value::is_null);
-        if self.spec.live.is_some() {
-            let tool = message.get("params").and_then(|p| p.get("name")).and_then(Value::as_str);
-            if method == "tools/call" && tool == Some("app_open") {
-                client.send_value(&rpc::result(&id, self.call_app_open()));
-                return;
-            }
-            // Lists never open the app: while it is closed, or the engine isn't running, they are
-            // answered with what the engine said last time.
-            if let Some(answer) = self.answer_without_app(&method, first_page) {
-                client.send_value(&rpc::result(&id, answer));
-                return;
-            }
-            // Anything else acts on the app: it is opened first if it isn't open.
-            if !lists_only(&method) {
-                if let Err(why) = self.ensure_app() {
-                    client.send_value(&rpc::error(&id, -32000, &why));
-                    return;
-                }
-            }
-        }
-
-        // A request that arrives while the engine starts (or is woken from idle) waits for it.
-        if let Err(why) = self.wait_ready(START_TIMEOUT) {
-            client.send_value(&rpc::error(&id, -32000, &why));
-            return;
-        }
-        let n = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
-        let mut pending = Pending {
-            client: client.clone(),
-            orig_id: id.clone(),
-            progress_token: None,
-            add_tools: (self.spec.library_tools || self.spec.live.is_some()) && method == "tools/list" && first_page,
-        };
-        if let Some(meta) = message.get_mut("params").and_then(|p| p.get_mut("_meta")).and_then(Value::as_object_mut) {
-            if let Some(token) = meta.get("progressToken").cloned() {
-                pending.progress_token = Some(token);
-                meta.insert("progressToken".to_string(), route::progress_token(n));
-            }
-        }
-        lock(&self.pending).insert(n, pending);
-        message.insert("id".to_string(), json!(n));
-        self.requests.fetch_add(1, Ordering::Relaxed);
-        if !self.send_to_engine(&Value::Object(message).to_string()) {
-            lock(&self.pending).remove(&n);
-            client.send_value(&rpc::error(&id, -32000, &format!("The {} engine is not answering", self.spec.app)));
-        }
-    }
-
     fn not_ready(&self, last_error: &str) -> String {
         let why = if last_error.is_empty() { "it is still starting" } else { last_error };
-        format!("The {} engine is not ready: {why}", self.spec.app)
-    }
-
-    fn initialize_client(&self, client: &Arc<Client>, id: Option<Value>, message: &Map<String, Value>) {
-        let Some(id) = id else { return };
-        let params = message.get("params");
-        if let Some(info) = params.and_then(|p| p.get("clientInfo")) {
-            let field = |key: &str| info.get(key).and_then(Value::as_str).unwrap_or("");
-            *lock(&client.name) = format!("{} {}", field("name"), field("version")).trim().to_string();
-        }
-        // Kept to know which of the engine's requests the session can be asked.
-        *lock(&client.capabilities) = params.and_then(|p| p.get("capabilities")).and_then(Value::as_object).cloned().unwrap_or_default();
-        // Wait for the engine only while it is starting (or woken from idle): when it has failed the
-        // session hears at once. A live server doesn't open the desktop app for a session that
-        // connects: it answers as its engine did.
-        let mut reply = if self.spec.live.is_some() {
-            self.live_init()
-        } else {
-            match self.wait_ready(START_TIMEOUT) {
-                Ok(engine) => engine.init.clone().unwrap_or_default(),
-                Err(why) => {
-                    self.log.write(&format!("Session {} refused. {why}", client.id));
-                    client.send_value(&rpc::error(&id, -32000, &why));
-                    return;
-                }
-            }
-        };
-        if let Some(capabilities) = reply.get_mut("capabilities").and_then(Value::as_object_mut) {
-            route::keep_routable(capabilities);
-            // The lists a live server answers from the last time may change once the app is open:
-            // the server says so, and the session must listen.
-            if self.spec.live.is_some() {
-                for (_, capability, _) in LISTS {
-                    if let Some(declared) = capabilities.get_mut(capability) {
-                        if !declared.is_object() {
-                            *declared = json!({});
-                        }
-                        declared["listChanged"] = json!(true);
-                    }
-                }
-            }
-        }
-        let mut notes: Vec<String> = Vec::new();
-        if self.spec.library_tools {
-            notes.push(LIBRARY_INSTRUCTIONS.to_string());
-        }
-        if let Some(live) = &self.spec.live {
-            notes.push(live_instructions(live));
-        }
-        notes.extend(self.spec.note.as_ref().and_then(|note| note()));
-        if !notes.is_empty() {
-            let own = reply.get("instructions").and_then(Value::as_str).unwrap_or("");
-            let instructions = format!("{own}\n\n{}", notes.join("\n\n")).trim().to_string();
-            reply.insert("instructions".to_string(), json!(instructions));
-        }
-        client.send_value(&rpc::result(&id, Value::Object(reply)));
-        client.initialized.store(true, Ordering::Relaxed);
-        self.log.write(&format!("Session {} connected ({})", client.id, lock(&client.name)));
-    }
-
-    fn handle_own(self: &Arc<Self>, client: &Arc<Client>, id: Option<Value>, method: &str) {
-        let id = id.unwrap_or(Value::Null);
-        match method {
-            "status" => client.send_value(&rpc::result(&id, self.status())),
-            "closeLibrary" => {
-                let open = lock(&self.engine).library.is_some();
-                let outcome = if open { self.switch_library(None) } else { Ok(()) };
-                client.send_value(&rpc::result(&id, json!({ "ok": outcome.is_ok(), "error": outcome.err() })));
-            }
-            "shutdown" => {
-                client.send_value(&rpc::result(&id, json!({ "stopping": true })));
-                self.log.write("Shutdown requested");
-                self.stopping.store(true, Ordering::Relaxed);
-                lock(&self.engine).state = EngineState::Stopped;
-                self.kill_engine();
-                thread::spawn(|| {
-                    thread::sleep(Duration::from_millis(300));
-                    std::process::exit(0);
-                });
-            }
-            _ => client.send_value(&rpc::error(&id, -32601, &format!("Unknown hub method: {method}"))),
-        }
-    }
-
-    fn status(&self) -> Value {
-        let sessions: Vec<String> = lock(&self.clients).iter().filter(|c| c.initialized.load(Ordering::Relaxed)).map(|c| lock(&c.name).clone()).collect();
-        let pending = lock(&self.pending).len();
-        let engine = lock(&self.engine);
-        json!({
-            "app": self.spec.app,
-            "port": self.spec.port,
-            "pid": std::process::id(),
-            "version": VERSION,
-            "startedAt": self.started_at,
-            "engine": {
-                "state": engine.state.as_str(),
-                "pid": engine.pid,
-                "startedAt": engine.started_at,
-                // Starting again after an idle stop is not a restart, and neither is a live server's
-                // first start, which a request wakes too.
-                "restarts": engine.generation.saturating_sub(engine.wakeups + u64::from(self.spec.live.is_none())),
-                "server": engine.init.as_ref().map(rpc::server_label).unwrap_or_default(),
-                "command": proc::display_command(&self.spec.engine),
-                "idleStop": self.spec.idle_stop.map_or(0, |limit| limit.as_secs()),
-            },
-            "library": engine.library,
-            "sessions": sessions.len(),
-            "sessionNames": sessions,
-            "requests": self.requests.load(Ordering::Relaxed),
-            "pending": pending,
-            "lastError": engine.last_error,
-            "stderrTail": engine.stderr_tail,
-            "live": self.spec.live.as_ref().map(|live| json!({
-                "control": live.control,
-                "appOpen": control::port_in_use(live.control),
-                "open": proc::display_command(&live.open),
-            })),
-        })
+        format!("The {} engine is not ready: {why}", self.common.spec.app)
     }
 
     // ------------------------------------------------------------ live servers
-
-    /// What a session is told as it connects to a live server: the engine's answer while it runs,
-    /// else its answer from the last time. The very first time, the engine is started without
-    /// opening the app (some tools start without it); when it can't, the session hears that the
-    /// tools are listed once the app is open.
-    fn live_init(&self) -> Map<String, Value> {
-        if let Some(init) = lock(&self.engine).init.clone() {
-            return init;
-        }
-        if let Some(init) = lock(&self.cache).init.clone() {
-            return init;
-        }
-        if let Some(init) = self.start_without_app() {
-            return init;
-        }
-        let live = self.spec.live.as_ref().expect("a live server");
-        let instructions = format!(
-            "{} is not open yet, and this is the first time this server is used, so its tools are not known yet: \
-             call app_open to open it. Its tools are then listed.",
-            live.name
-        );
-        let init = json!({
-            "protocolVersion": "2025-06-18",
-            "capabilities": { "tools": { "listChanged": true } },
-            "serverInfo": { "name": self.spec.app, "version": VERSION },
-            "instructions": instructions,
-        });
-        init.as_object().cloned().unwrap_or_default()
-    }
 
     /// Starts the engine without the desktop app and waits until it is ready, or has ended for want
     /// of the app. Returns its answer to `initialize` when it got ready.
@@ -1314,126 +971,12 @@ impl Shared {
         }
     }
 
-    /// The answer to a list request while the app is closed or the engine isn't running, from what
-    /// the engine said last time, or an empty list. `None` for any other request, and while the
-    /// engine runs attached to the open app. (Some tools keep running when their app is closed.)
-    fn answer_without_app(&self, method: &str, first_page: bool) -> Option<Value> {
-        let live = self.spec.live.as_ref()?;
-        if lock(&self.engine).state == EngineState::Ready && control::port_in_use(live.control) {
-            return None;
-        }
-        let answer = match method {
-            "logging/setLevel" => json!({}),
-            "completion/complete" => json!({ "completion": { "values": [] } }),
-            _ => {
-                let (_, _, field) = LISTS.iter().find(|(list, _, _)| *list == method).filter(|_| first_page)?;
-                let empty = || Value::Object(Map::from_iter([(field.to_string(), json!([]))]));
-                let mut answer = lock(&self.cache).lists.get(method).cloned().unwrap_or_else(empty);
-                if let Some(list) = answer.as_object_mut() {
-                    // A later page can't be had without the engine.
-                    list.remove("nextCursor");
-                }
-                if method == "tools/list" {
-                    if let Some(tools) = answer.get_mut("tools").and_then(Value::as_array_mut) {
-                        tools.extend(self.own_tools());
-                    }
-                }
-                answer
-            }
-        };
-        Some(answer)
-    }
-
-    /// Opens the desktop app unless it is open (something listens on its control port), and waits
-    /// for its control port. Returns whether it was opened now.
-    fn ensure_app(&self) -> Result<bool, String> {
-        let live = self.spec.live.as_ref().expect("a live server");
-        let _one_at_a_time = lock(&self.app_gate);
-        if control::port_in_use(live.control) {
-            return Ok(false);
-        }
-        let Some((program, args)) = live.open.split_first() else {
-            return Err(format!(
-                "{name} is not open, and the hub can't open it: its desktop app was not found. Open it with `--control {port}`, \
-                 or tell the hub where it is: crafthub add {base} --app <path>.",
-                name = live.name,
-                port = live.control,
-                base = live.base
-            ));
-        };
-        self.log.write(&format!("Opening {}: {}", live.name, proc::display_command(&live.open)));
-        proc::open_app(Path::new(program), args).map_err(|e| format!("Could not open {}: {e}", live.name))?;
-        let deadline = Instant::now() + live.open_timeout;
-        while Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(250));
-            if control::port_in_use(live.control) {
-                self.log.write(&format!("{} is open, with its control server on port {}", live.name, live.control));
-                return Ok(true);
-            }
-        }
-        let file_name = Path::new(program).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        let hint = if proc::is_running(&file_name) {
-            format!(
-                " It is running, so it was probably open already, without its control server: close it, and the next request opens it again with `--control {}`.",
-                live.control
-            )
-        } else {
-            String::new()
-        };
-        let why = format!("{} did not open its control port {} within {} s.{hint}", live.name, live.control, live.open_timeout.as_secs());
-        self.log.write(&why);
-        Err(why)
-    }
-
-    /// `app_open`: opens the desktop app and attaches the engine to it.
-    fn call_app_open(&self) -> Value {
-        let live = self.spec.live.as_ref().expect("a live server");
-        let opened = match self.ensure_app() {
-            Ok(opened) => opened,
-            Err(why) => return tool_result(true, &why),
-        };
-        match self.wait_ready(START_TIMEOUT) {
-            Ok(_) => {
-                let how = if opened { "is open now" } else { "was open already" };
-                tool_result(
-                    false,
-                    &format!(
-                        "{} {how}, and this server is attached to it (control port {}): its tools act on the window the user sees.",
-                        live.name, live.control
-                    ),
-                )
-            }
-            Err(why) => tool_result(true, &why),
-        }
-    }
-
-    /// The tools the hub adds to the engine's: the library tools, or a live server's `app_open`.
-    fn own_tools(&self) -> Vec<Value> {
-        let mut tools = Vec::new();
-        if self.spec.library_tools {
-            tools.extend(library_tool_defs());
-        }
-        if let Some(live) = &self.spec.live {
-            tools.push(json!({
-                "name": "app_open",
-                "description": format!(
-                    "Opens {} on the user's screen, if it isn't open, and attaches this server to it. Any other tool opens it as well; \
-                     call this one to show the app before working, or when its tools aren't listed yet.",
-                    live.name
-                ),
-                "inputSchema": { "type": "object", "properties": {} },
-                "annotations": { "title": format!("Open {}", live.name), "readOnlyHint": true, "openWorldHint": false },
-            }));
-        }
-        tools
-    }
-
     /// Keeps the engine's answer to `initialize`, and asks it for its lists, to answer from while
     /// the app is closed.
     fn remember_engine(&self, init: &Map<String, Value>) {
         let declared = init.get("capabilities").and_then(Value::as_object).cloned().unwrap_or_default();
         {
-            let mut cache = lock(&self.cache);
+            let mut cache = lock(&self.common.cache);
             cache.init = Some(init.clone());
             // A list the engine no longer has is no longer told.
             cache.lists.retain(|method, _| LISTS.iter().any(|(list, capability, _)| list == method && declared.contains_key(*capability)));
@@ -1450,7 +993,7 @@ impl Shared {
     /// they hear that the list changed.
     fn remember_list(&self, method: &str, answer: Value) {
         let changed = {
-            let mut cache = lock(&self.cache);
+            let mut cache = lock(&self.common.cache);
             let changed = cache.lists.get(method) != Some(&answer);
             cache.lists.insert(method.to_string(), answer);
             changed
@@ -1462,16 +1005,16 @@ impl Shared {
         let Some((_, capability, _)) = LISTS.iter().find(|(list, _, _)| *list == method) else { return };
         // resources/list and resources/templates/list are both announced as the resources changing.
         let notification = json!({ "jsonrpc": "2.0", "method": format!("notifications/{capability}/list_changed") }).to_string();
-        let sessions: Vec<Arc<Client>> = lock(&self.clients).iter().filter(|c| c.initialized.load(Ordering::Relaxed)).cloned().collect();
+        let sessions: Vec<Arc<Client>> = lock(&self.common.clients).iter().filter(|c| c.initialized.load(Ordering::Relaxed)).cloned().collect();
         for session in sessions {
             session.send(&notification);
         }
     }
 
     fn save_cache(&self) {
-        let Some(live) = &self.spec.live else { return };
-        if let Err(e) = lock(&self.cache).save(&live.cache) {
-            self.log.write(&format!("Could not keep the engine's tools in {}: {e}", live.cache.display()));
+        let Some(live) = &self.common.spec.live else { return };
+        if let Err(e) = lock(&self.common.cache).save(&live.cache) {
+            self.common.log.write(&format!("Could not keep the engine's tools in {}: {e}", live.cache.display()));
         }
     }
 
@@ -1488,16 +1031,16 @@ impl Shared {
             if library.is_none() && engine.state == EngineState::Idle {
                 engine.library = None;
                 drop(engine);
-                self.log.write("Library closed: the engine, stopped while idle, starts with none next time");
+                self.common.log.write("Library closed: the engine, stopped while idle, starts with none next time");
                 return Ok(());
             }
         }
         let previous = std::mem::replace(&mut lock(&self.engine).library, library.clone());
-        self.log.write(&format!("Opening library: {}", library.as_deref().unwrap_or("(none, temporary session)")));
+        self.common.log.write(&format!("Opening library: {}", library.as_deref().unwrap_or("(none, temporary session)")));
         match self.restart_engine() {
             Ok(()) => Ok(()),
             Err(why) => {
-                self.log.write(&format!("Library not opened: {why}"));
+                self.common.log.write(&format!("Library not opened: {why}"));
                 lock(&self.engine).library = previous;
                 let _ = self.restart_engine();
                 Err(why)
@@ -1521,7 +1064,7 @@ impl Shared {
                     EngineState::Failed => return Err(engine.last_error.clone()),
                     // A live server's engine, at rest because the desktop app is closed: the next
                     // start is the new one.
-                    EngineState::Idle if self.spec.live.is_some() => return Ok(()),
+                    EngineState::Idle if self.common.spec.live.is_some() => return Ok(()),
                     _ => {}
                 }
             }
@@ -1549,7 +1092,7 @@ impl Shared {
         if let Some(open) = &lock(&self.engine).library {
             add(open);
         }
-        for file in &self.spec.recent {
+        for file in &self.common.spec.recent {
             let settings = std::fs::read_to_string(file).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok());
             let mut paths = Vec::new();
             if let Some(settings) = settings {
@@ -1613,6 +1156,497 @@ impl Shared {
                     Err(why) => tool_result(true, &format!("Could not open {path}: {why}")),
                 }
             }
+        }
+    }
+}
+
+impl Common {
+    /// The tools the hub adds to the engine's: the library tools, or a live server's `app_open`.
+    fn own_tools(&self) -> Vec<Value> {
+        let mut tools = Vec::new();
+        if self.spec.library_tools {
+            tools.extend(library_tool_defs());
+        }
+        if let Some(live) = &self.spec.live {
+            tools.push(json!({
+                "name": "app_open",
+                "description": format!(
+                    "Opens {} on the user's screen, if it isn't open, and attaches this server to it. Any other tool opens it as well; \
+                     call this one to show the app before working, or when its tools aren't listed yet.",
+                    live.name
+                ),
+                "inputSchema": { "type": "object", "properties": {} },
+                "annotations": { "title": format!("Open {}", live.name), "readOnlyHint": true, "openWorldHint": false },
+            }));
+        }
+        tools
+    }
+}
+
+impl Server {
+    // ------------------------------------------------------------ sessions
+
+    fn serve_client(self: Arc<Self>, stream: TcpStream) {
+        let _ = stream.set_nodelay(true);
+        let Ok(read_half) = stream.try_clone() else { return };
+        let mut reader = BufReader::new(read_half);
+
+        // The first line must be the hub token: it keeps other programs (and web pages) out.
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+        // Read with a size limit: whoever hasn't shown the token yet can't make us buffer more than this.
+        let hello = read_line(&mut (&mut reader).take(HELLO_LIMIT)).and_then(|line| serde_json::from_str::<Value>(&line).ok());
+        let allowed = hello.is_some_and(|h| h.get("hub") == Some(&json!("hello")) && h.get("token").and_then(Value::as_str).is_some_and(token::matches));
+        if !allowed {
+            let _ = (&stream).write_all(b"{\"hub\":\"denied\"}\n");
+            // A client may send its next line before it reads the refusal. Arriving after the
+            // connection is closed, that line is answered with a reset, and Windows then drops the
+            // refusal the client hadn't read yet: the client would blame "another program". So the
+            // refusal goes with the end of the stream, and what the client still sends is read and
+            // dropped until it closes its side.
+            let _ = stream.shutdown(Shutdown::Write);
+            let _ = std::io::copy(&mut (&mut reader).take(HELLO_LIMIT), &mut std::io::sink());
+            return;
+        }
+        let _ = stream.set_read_timeout(None);
+
+        let (out, lines) = mpsc::channel::<Vec<u8>>();
+        let Ok(mut write_half) = stream.try_clone() else { return };
+        thread::spawn(move || {
+            for line in lines {
+                if write_half.write_all(&line).is_err() {
+                    break;
+                }
+            }
+        });
+        let client = Arc::new(Client {
+            id: self.next_client.fetch_add(1, Ordering::Relaxed) + 1,
+            out,
+            name: Mutex::new(String::new()),
+            initialized: AtomicBool::new(false),
+            capabilities: Mutex::new(Map::new()),
+            connected: AtomicBool::new(true),
+        });
+        lock(&self.common.clients).push(client.clone());
+
+        while let Some(line) = read_line(&mut reader) {
+            if line.trim().is_empty() {
+                continue;
+            }
+            match serde_json::from_str::<Value>(&line) {
+                Ok(Value::Object(message)) => self.handle_client_message(&client, message),
+                Ok(Value::Array(batch)) => {
+                    for item in batch {
+                        if let Value::Object(message) = item {
+                            self.handle_client_message(&client, message);
+                        }
+                    }
+                }
+                _ => client.send_value(&rpc::error(&Value::Null, -32700, "Invalid JSON")),
+            }
+        }
+
+        lock(&self.common.clients).retain(|c| c.id != client.id);
+        lock(&self.shared.pending).retain(|_, pending| pending.client.id != client.id);
+        // The engine's requests to this session won't be answered now: the engine hears so.
+        let mut unanswered = Vec::new();
+        {
+            let mut asked = lock(&self.shared.asked);
+            client.connected.store(false, Ordering::Relaxed);
+            asked.retain(|_, a| {
+                let mine = a.client.id == client.id;
+                if mine {
+                    unanswered.push(a.engine_id.clone());
+                }
+                !mine
+            });
+        }
+        for engine_id in unanswered {
+            self.shared.send_to_engine(&rpc::error(&engine_id, -32000, "The AI client session this request was put to has disconnected").to_string());
+        }
+        let _ = stream.shutdown(Shutdown::Both);
+        if client.initialized.load(Ordering::Relaxed) {
+            // The quiet time of an engine left with no session starts now. (Not for a connection
+            // that only asked the hub's status, as the panel does every few seconds.)
+            self.shared.touch();
+            self.common.log.write(&format!("Session {} disconnected ({})", client.id, lock(&client.name)));
+        }
+    }
+
+    fn handle_client_message(self: &Arc<Self>, client: &Arc<Client>, mut message: Map<String, Value>) {
+        let id = message.get("id").filter(|id| !id.is_null()).cloned();
+        // No method: an answer to a request the engine put to this session.
+        let Some(method) = message.get("method").and_then(Value::as_str).map(str::to_owned) else {
+            self.shared.touch();
+            self.shared.answer_engine(client, message);
+            return;
+        };
+        if let Some(own) = method.strip_prefix("hub/") {
+            self.handle_own(client, id, own);
+            return;
+        }
+        self.shared.touch();
+        match method.as_str() {
+            "initialize" => return self.initialize_client(client, id, &message),
+            // The engine's roots are the hub's, not any one session's.
+            "notifications/initialized" | "notifications/roots/list_changed" => return,
+            "notifications/cancelled" => {
+                let wanted = message.get("params").and_then(|p| p.get("requestId")).cloned();
+                let ours = lock(&self.shared.pending).iter().find(|(_, p)| p.client.id == client.id && Some(&p.orig_id) == wanted.as_ref()).map(|(n, _)| *n);
+                if let (Some(n), Some(params)) = (ours, message.get_mut("params").and_then(Value::as_object_mut)) {
+                    params.insert("requestId".to_string(), json!(n));
+                    self.shared.send_to_engine(&Value::Object(message).to_string());
+                }
+                return;
+            }
+            _ => {}
+        }
+        let Some(id) = id else {
+            self.shared.send_to_engine(&Value::Object(message).to_string());
+            return;
+        };
+        if method == "ping" {
+            client.send_value(&rpc::result(&id, json!({})));
+            return;
+        }
+        if self.common.spec.library_tools && method == "tools/call" {
+            let params = message.get("params");
+            let tool = params.and_then(|p| p.get("name")).and_then(Value::as_str).unwrap_or("");
+            if matches!(tool, "library_list" | "library_open" | "library_close") {
+                let arguments = params.and_then(|p| p.get("arguments")).cloned().unwrap_or_else(|| json!({}));
+                client.send_value(&rpc::result(&id, self.shared.call_library_tool(tool, &arguments)));
+                return;
+            }
+        }
+        let first_page = message.get("params").and_then(|p| p.get("cursor")).is_none_or(Value::is_null);
+        if self.common.spec.live.is_some() {
+            let tool = message.get("params").and_then(|p| p.get("name")).and_then(Value::as_str);
+            if method == "tools/call" && tool == Some("app_open") {
+                client.send_value(&rpc::result(&id, self.call_app_open()));
+                return;
+            }
+            // Lists never open the app: while it is closed, or the engine isn't running, they are
+            // answered with what the engine said last time.
+            if let Some(answer) = self.answer_without_app(&method, first_page) {
+                client.send_value(&rpc::result(&id, answer));
+                return;
+            }
+            // Anything else acts on the app: it is opened first if it isn't open.
+            if !lists_only(&method) {
+                if let Err(why) = self.ensure_app() {
+                    client.send_value(&rpc::error(&id, -32000, &why));
+                    return;
+                }
+            }
+        }
+
+        // A request that arrives while the engine starts (or is woken from idle) waits for it.
+        if let Err(why) = self.shared.wait_ready(START_TIMEOUT) {
+            client.send_value(&rpc::error(&id, -32000, &why));
+            return;
+        }
+        let n = self.shared.next_id.fetch_add(1, Ordering::Relaxed) + 1;
+        let mut pending = Pending {
+            client: client.clone(),
+            orig_id: id.clone(),
+            progress_token: None,
+            add_tools: (self.common.spec.library_tools || self.common.spec.live.is_some()) && method == "tools/list" && first_page,
+        };
+        if let Some(meta) = message.get_mut("params").and_then(|p| p.get_mut("_meta")).and_then(Value::as_object_mut) {
+            if let Some(token) = meta.get("progressToken").cloned() {
+                pending.progress_token = Some(token);
+                meta.insert("progressToken".to_string(), route::progress_token(n));
+            }
+        }
+        lock(&self.shared.pending).insert(n, pending);
+        message.insert("id".to_string(), json!(n));
+        self.requests.fetch_add(1, Ordering::Relaxed);
+        if !self.shared.send_to_engine(&Value::Object(message).to_string()) {
+            lock(&self.shared.pending).remove(&n);
+            client.send_value(&rpc::error(&id, -32000, &format!("The {} engine is not answering", self.common.spec.app)));
+        }
+    }
+
+    fn initialize_client(&self, client: &Arc<Client>, id: Option<Value>, message: &Map<String, Value>) {
+        let Some(id) = id else { return };
+        let params = message.get("params");
+        if let Some(info) = params.and_then(|p| p.get("clientInfo")) {
+            let field = |key: &str| info.get(key).and_then(Value::as_str).unwrap_or("");
+            *lock(&client.name) = format!("{} {}", field("name"), field("version")).trim().to_string();
+        }
+        // Kept to know which of the engine's requests the session can be asked.
+        *lock(&client.capabilities) = params.and_then(|p| p.get("capabilities")).and_then(Value::as_object).cloned().unwrap_or_default();
+        // Wait for the engine only while it is starting (or woken from idle): when it has failed the
+        // session hears at once. A live server doesn't open the desktop app for a session that
+        // connects: it answers as its engine did.
+        let mut reply = if self.common.spec.live.is_some() {
+            self.live_init()
+        } else {
+            match self.shared.wait_ready(START_TIMEOUT) {
+                Ok(engine) => engine.init.clone().unwrap_or_default(),
+                Err(why) => {
+                    self.common.log.write(&format!("Session {} refused. {why}", client.id));
+                    client.send_value(&rpc::error(&id, -32000, &why));
+                    return;
+                }
+            }
+        };
+        if let Some(capabilities) = reply.get_mut("capabilities").and_then(Value::as_object_mut) {
+            route::keep_routable(capabilities);
+            // The lists a live server answers from the last time may change once the app is open:
+            // the server says so, and the session must listen.
+            if self.common.spec.live.is_some() {
+                for (_, capability, _) in LISTS {
+                    if let Some(declared) = capabilities.get_mut(capability) {
+                        if !declared.is_object() {
+                            *declared = json!({});
+                        }
+                        declared["listChanged"] = json!(true);
+                    }
+                }
+            }
+        }
+        let mut notes: Vec<String> = Vec::new();
+        if self.common.spec.library_tools {
+            notes.push(LIBRARY_INSTRUCTIONS.to_string());
+        }
+        if let Some(live) = &self.common.spec.live {
+            notes.push(live_instructions(live));
+        }
+        notes.extend(self.common.spec.note.as_ref().and_then(|note| note()));
+        if !notes.is_empty() {
+            let own = reply.get("instructions").and_then(Value::as_str).unwrap_or("");
+            let instructions = format!("{own}\n\n{}", notes.join("\n\n")).trim().to_string();
+            reply.insert("instructions".to_string(), json!(instructions));
+        }
+        client.send_value(&rpc::result(&id, Value::Object(reply)));
+        client.initialized.store(true, Ordering::Relaxed);
+        self.common.log.write(&format!("Session {} connected ({})", client.id, lock(&client.name)));
+    }
+
+    fn handle_own(self: &Arc<Self>, client: &Arc<Client>, id: Option<Value>, method: &str) {
+        let id = id.unwrap_or(Value::Null);
+        match method {
+            "status" => client.send_value(&rpc::result(&id, self.status())),
+            "closeLibrary" => {
+                let open = lock(&self.shared.engine).library.is_some();
+                let outcome = if open { self.shared.switch_library(None) } else { Ok(()) };
+                client.send_value(&rpc::result(&id, json!({ "ok": outcome.is_ok(), "error": outcome.err() })));
+            }
+            "shutdown" => {
+                client.send_value(&rpc::result(&id, json!({ "stopping": true })));
+                self.common.log.write("Shutdown requested");
+                self.common.stopping.store(true, Ordering::Relaxed);
+                lock(&self.shared.engine).state = EngineState::Stopped;
+                self.shared.kill_engine();
+                thread::spawn(|| {
+                    thread::sleep(Duration::from_millis(300));
+                    std::process::exit(0);
+                });
+            }
+            _ => client.send_value(&rpc::error(&id, -32601, &format!("Unknown hub method: {method}"))),
+        }
+    }
+
+    fn status(&self) -> Value {
+        let sessions: Vec<String> =
+            lock(&self.common.clients).iter().filter(|c| c.initialized.load(Ordering::Relaxed)).map(|c| lock(&c.name).clone()).collect();
+        let pending = lock(&self.shared.pending).len();
+        let engine = lock(&self.shared.engine);
+        json!({
+            "app": self.common.spec.app,
+            "port": self.common.spec.port,
+            "pid": std::process::id(),
+            "version": VERSION,
+            "startedAt": self.started_at,
+            "engine": {
+                "state": engine.state.as_str(),
+                "pid": engine.pid,
+                "startedAt": engine.started_at,
+                // Starting again after an idle stop is not a restart, and neither is a live server's
+                // first start, which a request wakes too.
+                "restarts": engine.generation.saturating_sub(engine.wakeups + u64::from(self.common.spec.live.is_none())),
+                "server": engine.init.as_ref().map(rpc::server_label).unwrap_or_default(),
+                "command": proc::display_command(&self.common.spec.engine),
+                "idleStop": self.common.spec.idle_stop.map_or(0, |limit| limit.as_secs()),
+            },
+            "library": engine.library,
+            "sessions": sessions.len(),
+            "sessionNames": sessions,
+            "requests": self.requests.load(Ordering::Relaxed),
+            "pending": pending,
+            "lastError": engine.last_error,
+            "stderrTail": engine.stderr_tail,
+            "live": self.common.spec.live.as_ref().map(|live| json!({
+                "control": live.control,
+                "appOpen": control::port_in_use(live.control),
+                "open": proc::display_command(&live.open),
+            })),
+        })
+    }
+
+    // ------------------------------------------------------------ live servers
+
+    /// What a session is told as it connects to a live server: the engine's answer while it runs,
+    /// else its answer from the last time. The very first time, the engine is started without
+    /// opening the app (some tools start without it); when it can't, the session hears that the
+    /// tools are listed once the app is open.
+    fn live_init(&self) -> Map<String, Value> {
+        if let Some(init) = lock(&self.shared.engine).init.clone() {
+            return init;
+        }
+        if let Some(init) = lock(&self.common.cache).init.clone() {
+            return init;
+        }
+        if let Some(init) = self.shared.start_without_app() {
+            return init;
+        }
+        let live = self.common.spec.live.as_ref().expect("a live server");
+        let instructions = format!(
+            "{} is not open yet, and this is the first time this server is used, so its tools are not known yet: \
+             call app_open to open it. Its tools are then listed.",
+            live.name
+        );
+        let init = json!({
+            "protocolVersion": "2025-06-18",
+            "capabilities": { "tools": { "listChanged": true } },
+            "serverInfo": { "name": self.common.spec.app, "version": VERSION },
+            "instructions": instructions,
+        });
+        init.as_object().cloned().unwrap_or_default()
+    }
+
+    /// The answer to a list request while the app is closed or the engine isn't running, from what
+    /// the engine said last time, or an empty list. `None` for any other request, and while the
+    /// engine runs attached to the open app. (Some tools keep running when their app is closed.)
+    fn answer_without_app(&self, method: &str, first_page: bool) -> Option<Value> {
+        let live = self.common.spec.live.as_ref()?;
+        if lock(&self.shared.engine).state == EngineState::Ready && control::port_in_use(live.control) {
+            return None;
+        }
+        let answer = match method {
+            "logging/setLevel" => json!({}),
+            "completion/complete" => json!({ "completion": { "values": [] } }),
+            _ => {
+                let (_, _, field) = LISTS.iter().find(|(list, _, _)| *list == method).filter(|_| first_page)?;
+                let empty = || Value::Object(Map::from_iter([(field.to_string(), json!([]))]));
+                let mut answer = lock(&self.common.cache).lists.get(method).cloned().unwrap_or_else(empty);
+                if let Some(list) = answer.as_object_mut() {
+                    // A later page can't be had without the engine.
+                    list.remove("nextCursor");
+                }
+                if method == "tools/list" {
+                    if let Some(tools) = answer.get_mut("tools").and_then(Value::as_array_mut) {
+                        tools.extend(self.common.own_tools());
+                    }
+                }
+                answer
+            }
+        };
+        Some(answer)
+    }
+
+    /// Opens the desktop app unless it is open (something listens on its control port), and waits
+    /// for its control port. Returns whether it was opened now.
+    fn ensure_app(&self) -> Result<bool, String> {
+        let live = self.common.spec.live.as_ref().expect("a live server");
+        let _one_at_a_time = lock(&self.app_gate);
+        if control::port_in_use(live.control) {
+            return Ok(false);
+        }
+        let Some((program, args)) = live.open.split_first() else {
+            return Err(format!(
+                "{name} is not open, and the hub can't open it: its desktop app was not found. Open it with `--control {port}`, \
+                 or tell the hub where it is: crafthub add {base} --app <path>.",
+                name = live.name,
+                port = live.control,
+                base = live.base
+            ));
+        };
+        self.common.log.write(&format!("Opening {}: {}", live.name, proc::display_command(&live.open)));
+        proc::open_app(Path::new(program), args).map_err(|e| format!("Could not open {}: {e}", live.name))?;
+        let deadline = Instant::now() + live.open_timeout;
+        while Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(250));
+            if control::port_in_use(live.control) {
+                self.common.log.write(&format!("{} is open, with its control server on port {}", live.name, live.control));
+                return Ok(true);
+            }
+        }
+        let file_name = Path::new(program).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        let hint = if proc::is_running(&file_name) {
+            format!(
+                " It is running, so it was probably open already, without its control server: close it, and the next request opens it again with `--control {}`.",
+                live.control
+            )
+        } else {
+            String::new()
+        };
+        let why = format!("{} did not open its control port {} within {} s.{hint}", live.name, live.control, live.open_timeout.as_secs());
+        self.common.log.write(&why);
+        Err(why)
+    }
+
+    /// `app_open`: opens the desktop app and attaches the engine to it.
+    fn call_app_open(&self) -> Value {
+        let live = self.common.spec.live.as_ref().expect("a live server");
+        let opened = match self.ensure_app() {
+            Ok(opened) => opened,
+            Err(why) => return tool_result(true, &why),
+        };
+        match self.shared.wait_ready(START_TIMEOUT) {
+            Ok(_) => {
+                let how = if opened { "is open now" } else { "was open already" };
+                tool_result(
+                    false,
+                    &format!(
+                        "{} {how}, and this server is attached to it (control port {}): its tools act on the window the user sees.",
+                        live.name, live.control
+                    ),
+                )
+            }
+            Err(why) => tool_result(true, &why),
+        }
+    }
+
+    // ------------------------------------------------------------ updates
+
+    /// Keeps the engine's program up to date: fetches a newer one in the background while the engine
+    /// keeps running, then restarts the engine on it once no session is connected. The engine keeps
+    /// the library it had open.
+    fn update_loop(self: Arc<Self>) {
+        let Some(update) = self.common.spec.update.clone() else { return };
+        let timing = self.common.spec.update_timing;
+        thread::sleep(timing.grace);
+        let mut waiting = false;
+        while !self.common.stopping.load(Ordering::Relaxed) {
+            if !waiting {
+                match update() {
+                    Ok(true) => {
+                        self.common.log.write("A newer version of the engine's program was installed; the engine restarts on it once no session is connected");
+                        waiting = true;
+                    }
+                    Ok(false) => {}
+                    Err(why) => self.common.log.write(&format!("Could not update the engine's program (the current one keeps working): {why}")),
+                }
+            }
+            if waiting {
+                let busy = self.shared.in_flight() > 0 || self.shared.switching.load(Ordering::Relaxed);
+                if self.shared.sessions() == 0 && !busy {
+                    let _one_at_a_time = lock(&self.shared.switch_gate);
+                    if lock(&self.shared.engine).state == EngineState::Idle {
+                        // Nothing to restart: whatever starts it next starts the updated program.
+                        self.common.log.write("The engine is stopped while idle: the next request starts it on the updated program");
+                    } else {
+                        self.common.log.write("Restarting the engine on the updated program");
+                        match self.shared.restart_engine() {
+                            Ok(()) => self.common.log.write("The engine runs the updated program"),
+                            Err(why) => self.common.log.write(&format!("The engine did not restart on the updated program: {why}")),
+                        }
+                    }
+                    waiting = false;
+                }
+            }
+            thread::sleep(if waiting { timing.idle_check } else { timing.every });
         }
     }
 }
