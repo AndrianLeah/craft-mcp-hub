@@ -1524,9 +1524,16 @@ impl Panel {
             let saving = files.save.as_ref().filter(|_| files.folders.len() != 1).map(|save| tr!("It saves only into {folder}.", folder = save));
             match files.folders.as_slice() {
                 [] => {
-                    let tip = tr!("Not restricted: an AI client can have this engine open or save any file you can.");
+                    let (label, tip) = match &files.drive {
+                        // It takes one folder only: for any file, one drive.
+                        Some(drive) => (
+                            tr!("Any file on {drive}", drive = drive),
+                            tr!("This engine takes one folder only, so it is given the drive of your home folder: an AI client can have it open or save any file there."),
+                        ),
+                        None => (tr!("Any file you can open"), tr!("Not restricted: an AI client can have this engine open or save any file you can.")),
+                    };
                     let tip = saving.map_or(tip.clone(), |saving| format!("{tip} {saving}"));
-                    label_up_to(ui, room, RichText::new(tr!("Any file you can open")).color(AMBER)).on_hover_text(tip);
+                    label_up_to(ui, room, RichText::new(label).color(AMBER)).on_hover_text(tip);
                 }
                 [only] => drop(label_up_to(ui, room, RichText::new(only).color(TEXT)).on_hover_text(only)),
                 [first, more @ ..] => {
@@ -1853,6 +1860,12 @@ impl Panel {
                 ui.label(
                     RichText::new(tr!("An AI client could open or overwrite any of your files with {name}.", name = edit.name)).size(SMALL_SIZE).color(AMBER),
                 );
+                // It takes one folder only: the drive of the home folder.
+                if selected && edit.every_drive && !edit.several {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(tr!("{name} takes one folder only, so it is given this drive:", name = edit.name)).size(SMALL_SIZE).color(MUTED));
+                    folder_line(ui, &paths::home_drive(), None, false);
+                }
                 // It reads from every drive, but saves into one folder.
                 if selected && edit.single_save && edit.every_drive {
                     ui.add_space(4.0);

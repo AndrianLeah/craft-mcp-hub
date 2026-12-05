@@ -52,8 +52,10 @@ pub struct Files {
     /// The folders it is kept to, and everything in them; none for any file.
     pub folders: Vec<String>,
     /// For any file: the engine has no file access without folders, so it is given every drive
-    /// of the computer instead.
+    /// of the computer instead, or one drive when it takes one folder only.
     pub every_drive: bool,
+    /// That one drive: the home folder's.
+    pub drive: Option<String>,
     /// For an engine that saves into one folder only: that folder.
     pub save: Option<String>,
 }
@@ -66,7 +68,10 @@ impl Files {
     /// In a few words: "any file you can open", "only D:\Photos".
     pub fn describe(&self) -> String {
         let what = match self.folders.as_slice() {
-            [] if self.every_drive => "any file on this computer's drives".to_string(),
+            [] if self.every_drive => match &self.drive {
+                Some(drive) => format!("any file on {drive}"),
+                None => "any file on this computer's drives".to_string(),
+            },
             [] => "any file you can open".to_string(),
             folders => format!("only {}", folders.join(", ")),
         };
@@ -135,12 +140,13 @@ impl App {
             folders.truncate(1);
         }
         let every_drive = folders.is_empty() && profile.root_required;
+        let drive = (every_drive && !profile.multi_root).then(paths::home_drive);
         // An engine left free to use any file has no folder to save into.
         let save = (profile.single_write_root && (!folders.is_empty() || every_drive)).then(|| match &self.save_root {
             Some(save) if folders.is_empty() || folders.contains(save) => save.clone(),
             _ => folders.first().cloned().unwrap_or_else(paths::home_drive),
         });
-        Some(Files { folders, every_drive, save })
+        Some(Files { folders, every_drive, drive, save })
     }
 
     /// The folders the engine is given, to read from and to write to: none for any file, unless
@@ -148,8 +154,7 @@ impl App {
     fn given_folders(&self) -> Option<(Vec<String>, Vec<String>)> {
         let files = self.files()?;
         let mut read = match files.folders {
-            _ if files.every_drive && self.profile.multi_root => paths::drives(),
-            _ if files.every_drive => vec![paths::home_drive()],
+            _ if files.every_drive => files.drive.map_or_else(paths::drives, |drive| vec![drive]),
             folders => folders,
         };
         let write = match &files.save {
@@ -307,21 +312,21 @@ impl Hub {
         }
         let mut profile = profiles::builtin(id).cloned().unwrap_or_default();
         if let Some(saved) = saved {
-            if let Some(args) = &saved.args {
-                profile.args = args.clone();
-                profile.probe = false;
-            }
-            profile.library = saved.library.unwrap_or(profile.library);
             profile.settings = saved.settings.clone().unwrap_or(profile.settings);
-            // The folder options were saved when they were worked out from the tool's help: once
-            // the hub has a verified profile for the app, that one knows them better.
+            // How to start the tool was saved when it was worked out from its help: once the hub
+            // has a verified profile for the app, that one knows it better.
             if saved.custom || profiles::builtin(id).is_none_or(|builtin| builtin.probe) {
+                if let Some(args) = &saved.args {
+                    profile.args = args.clone();
+                    profile.probe = false;
+                }
+                profile.library = saved.library.unwrap_or(profile.library);
                 profile.root_flags = saved.root_flags.clone().unwrap_or(profile.root_flags);
                 profile.multi_root = saved.multi_root.unwrap_or(profile.multi_root);
                 profile.root_required = saved.root_required.unwrap_or(profile.root_required);
                 profile.any_args = saved.any_args.clone().unwrap_or(profile.any_args);
+                profile.live = saved.attach.clone().or(profile.live);
             }
-            profile.live = saved.attach.clone().or(profile.live);
         }
         let given = saved.map(|s| &s.cli).filter(|cli| !cli.is_empty());
         let cli = match given {
@@ -1349,6 +1354,43 @@ mod tests {
         photocraft.save_root = Some("/saved".into());
         assert_eq!(photocraft.engine_command().unwrap().last().map(String::as_str), Some("/saved"));
         assert!(photocraft.files().unwrap().describe().ends_with("it saves only into /saved"));
+
+        // WordCraft takes one folder only: the home folder's drive.
+        let wordcraft = app_with("wordcraft", None);
+        assert_eq!(wordcraft.files().unwrap().describe(), format!("any file on {home}"));
+        assert_eq!(wordcraft.engine_command().unwrap()[2..], ["--automation-read-root", &home, "--automation-write-root", &home]);
+        assert_eq!(wordcraft.given_roots(), [home]);
+    }
+
+    #[test]
+    fn a_verified_profile_wins_over_what_was_worked_out_from_the_help() {
+        // TextureCraft was added before its profile was verified: how to start it came from its help.
+        let config = toml::from_str(
+            "[apps.texturecraft]
+port = 7817
+args = [\"mcp\", \"--old\"]
+root_flags = []
+root_required = false
+             attach = { args = [\"mcp\", \"--old\", \"{port}\"] }
+",
+        )
+        .unwrap();
+        let empty = || Catalog { apps: Vec::new(), source: String::new(), signed: false, skipped: Vec::new() };
+        let hub = Hub { config, catalog: empty() };
+        let texturecraft = hub.resolve_app("texturecraft").unwrap();
+        assert_eq!(&texturecraft.profile, profiles::builtin("texturecraft").unwrap());
+        // A custom app keeps what was saved.
+        let mut config: Config = toml::from_str(
+            "[apps.texturecraft]
+port = 7817
+args = [\"mcp\", \"--old\"]
+custom = true
+",
+        )
+        .unwrap();
+        config.apps.get_mut("texturecraft").unwrap().cli = vec!["texturecraft-cli".into()];
+        let hub = Hub { config, catalog: empty() };
+        assert_eq!(hub.resolve_app("texturecraft").unwrap().profile.args, ["mcp", "--old"]);
     }
 
     #[test]
