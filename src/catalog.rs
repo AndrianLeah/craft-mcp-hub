@@ -369,9 +369,10 @@ binary = "../../bin/sh"
 
     #[test]
     fn the_pinned_key_is_the_launchers() {
-        // MCowBQYDK2VwAyEASIYrY9GbHPPdZ/URfx25unSh+FHvcQoayxfVvyga4WY= in the launcher's PEM file.
+        // MCowBQYDK2VwAyEArvYP9xTYyIXT+nJ3kRzhHtkTqbC1UnDCHPvO8iP/qRs= in the launcher's PEM file,
+        // the key it signs with since 2026-11-23 (storytold/craft-launcher#1572).
         let hex: String = pinned_key().to_bytes().iter().map(|byte| format!("{byte:02x}")).collect();
-        assert_eq!(hex, "48862b63d19b1cf3dd67f5117f1db9ba74a1f851ef710a1acb17d5bf281ae166");
+        assert_eq!(hex, "aef60ff714d8c885d3fa7277911ce11ed913a9b0b55270c21cfbcef223ffa91b");
     }
 
     #[test]
