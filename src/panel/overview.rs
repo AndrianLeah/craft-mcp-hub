@@ -1,0 +1,1220 @@
+//! The main window: the jade band, and under it the Overview (who is using what) or the Details
+//! (what runs for each app, with every action for it).
+
+use super::model::{self, Card, CardState, Overview, Problem};
+use super::*;
+use eframe::egui::epaint::CubicBezierShape;
+
+/// The two tabs under the band.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Overview,
+    Details,
+}
+
+/// How much room there is: the map needs some, below it the apps are a list.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Room {
+    Wide,
+    Normal,
+    Narrow,
+    Small,
+}
+
+impl Room {
+    fn of(width: f32) -> Room {
+        match width {
+            w if w >= 1150.0 => Room::Wide,
+            w if w >= 850.0 => Room::Normal,
+            w if w >= 560.0 => Room::Narrow,
+            _ => Room::Small,
+        }
+    }
+}
+
+const CARD_HEIGHT: f32 = 60.0;
+const CARD_GAP: f32 = 8.0;
+const ASSISTANT_HEIGHT: f32 = 62.0;
+const HUB_SIZE: f32 = 60.0;
+/// How long the note after an action stays, when it isn't about a problem.
+const NOTE_SECS: u64 = 8;
+
+/// Text in the panel's one font, sized.
+fn words(text: impl Into<String>, size: f32, color: Color32) -> RichText {
+    RichText::new(text).size(size).color(color)
+}
+
+fn galley(ui: &Ui, text: &str, size: f32, color: Color32) -> std::sync::Arc<egui::Galley> {
+    ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(size), color)
+}
+
+/// Draws `text` at `at` (its left, vertically centred there), cut short to `width` with an ellipsis.
+fn paint_text(ui: &Ui, at: Pos2, text: &str, size: f32, color: Color32, width: f32) -> Rect {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), FontId::proportional(size), color);
+    job.wrap = egui::text::TextWrapping { max_width: width.max(1.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+    let laid = ui.fonts(|fonts| fonts.layout_job(job));
+    let rect = Rect::from_min_size(pos2(at.x, at.y - laid.size().y / 2.0), laid.size());
+    ui.painter().galley(rect.min, laid, color);
+    rect
+}
+
+/// A small arc that turns: something under way.
+fn paint_turning(ui: &Ui, center: Pos2, radius: f32, color: Color32) {
+    let time = ui.input(|input| input.time);
+    let start = (time * 4.0) as f32;
+    let points: Vec<Pos2> = (0..=24)
+        .map(|i| {
+            let angle = start + i as f32 / 24.0 * std::f32::consts::PI * 1.5;
+            center + vec2(angle.cos(), angle.sin()) * radius
+        })
+        .collect();
+    ui.painter().add(egui::Shape::line(points, Stroke::new(2.0_f32, color)));
+    ui.ctx().request_repaint_after(Duration::from_millis(50));
+}
+
+/// The minutes of the last hour, two to a bar, as small bars in the app's colour.
+fn paint_activity(ui: &Ui, rect: Rect, minutes: &[u32], color: Color32) {
+    let painter = ui.painter();
+    let bars: Vec<u32> = minutes.chunks(2).map(|pair| pair.iter().sum()).collect();
+    let n = bars.len().max(1) as f32;
+    let top = bars.iter().copied().max().unwrap_or(0).max(1) as f32;
+    let step = rect.width() / n;
+    for (i, count) in bars.iter().enumerate() {
+        let x = rect.left() + i as f32 * step;
+        let height = if *count == 0 { 1.0 } else { (*count as f32 / top * rect.height()).max(2.0) };
+        let bar = Rect::from_min_max(pos2(x, rect.bottom() - height), pos2(x + (step - 1.5).max(1.0), rect.bottom()));
+        painter.rect_filled(bar, CornerRadius::same(1), if *count == 0 { th().empty } else { color.gamma_multiply(0.9) });
+    }
+}
+
+/// ⋯, as three dots.
+fn paint_more(painter: &egui::Painter, center: Pos2, color: Color32) {
+    for dx in [-5.0, 0.0, 5.0] {
+        painter.circle_filled(center + vec2(dx, 0.0), 1.6, color);
+    }
+}
+
+/// A heading in small capitals.
+fn paint_caption(ui: &Ui, at: Pos2, text: &str) {
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        text,
+        0.0,
+        egui::TextFormat { font_id: FontId::proportional(CAPTION_SIZE), color: th().caption, extra_letter_spacing: 1.2, ..Default::default() },
+    );
+    let laid = ui.fonts(|fonts| fonts.layout_job(job));
+    ui.painter().galley(at, laid, th().caption);
+}
+
+impl Panel {
+    // ------------------------------------------------------------ the band
+
+    /// The jade band: the hub's name, the tabs and the menu, then what is happening in words and
+    /// in numbers.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn band(
+        &mut self,
+        ui: &mut Ui,
+        overview: &Overview,
+        loaded: bool,
+        present: bool,
+        new_apps: usize,
+        busy: Option<&Busy>,
+        client_rows: &[ClientRow],
+    ) {
+        let small = ui.available_width() < 600.0;
+        let working = busy.is_some();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            if let Some(icon) = &self.icon {
+                ui.add(egui::Image::new((icon.id(), vec2(30.0, 30.0))).corner_radius(7));
+            }
+            ui.label(words("Craft MCP Hub", 14.5, theme::INK));
+            let tabs = loaded && present;
+            if tabs && !small {
+                ui.add_space(6.0);
+                self.tabs(ui);
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.hub_menu(ui, new_apps, loaded, working));
+        });
+        ui.add_space(16.0);
+        let headline = if !loaded {
+            tr!("Looking for the ArtCraft apps on this computer…")
+        } else if !present {
+            tr!("No ArtCraft apps on this computer yet")
+        } else if self.first_run {
+            tr!("Found {apps} on this computer", apps = apps(new_apps))
+        } else {
+            model::headline(overview)
+        };
+        let figures = loaded && present && !self.first_run;
+        let stacked = ui.available_width() < 760.0;
+        let hero = |panel: &mut Panel, ui: &mut Ui| {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
+                ui.add(egui::Label::new(words(headline.clone(), if small { 23.0 } else { 28.0 }, theme::INK)).wrap());
+                if let Some(busy) = busy {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let (rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                        paint_turning(ui, rect.center(), 6.0, theme::INK);
+                        ui.label(words(busy.text.clone(), 13.5, theme::INK));
+                        if let Some((step, of)) = busy.step {
+                            ui.label(words(tr!("{step} of {total}", step = step, total = of), 13.5, theme::BAND_TEXT));
+                        }
+                    });
+                } else if !loaded {
+                } else if !present {
+                    ui.add(
+                        egui::Label::new(words(
+                            tr!("Install one with the ArtCraft launcher: it shows up here by itself, ready to set up."),
+                            13.5,
+                            theme::BAND_TEXT,
+                        ))
+                        .wrap(),
+                    );
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        if ui.add(Flat::new(tr!("Get the ArtCraft launcher"), Look::Ink)).on_hover_text(LAUNCHER_URL).clicked() {
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(LAUNCHER_URL));
+                        }
+                        if ui.add_enabled(!working, Flat::new(tr!("Look again"), Look::OnBand)).clicked() {
+                            panel.send(Job::LookAgain);
+                        }
+                    });
+                } else if panel.first_run {
+                    ui.add(egui::Label::new(words(tr!("Set them all up in one go, or add them one by one below."), 13.5, theme::BAND_TEXT)).wrap());
+                    ui.add_space(4.0);
+                    let set_up = Flat::new(tr!("Set up everything"), Look::Ink);
+                    if ui.add_enabled(!working, set_up).on_hover_text(tr!("Add and turn on every app found")).clicked() {
+                        panel.send(Job::SetUpNew);
+                    }
+                } else {
+                    ui.add(egui::Label::new(words(model::in_words(overview), 13.5, theme::BAND_TEXT)).wrap());
+                }
+            });
+        };
+        if figures && !stacked {
+            let full = ui.available_rect_before_wrap();
+            let numbers = 300.0;
+            let left = Rect::from_min_max(full.min, pos2(full.right() - numbers - 24.0, full.bottom()));
+            let mut words_side = ui.new_child(UiBuilder::new().max_rect(left).layout(Layout::top_down(Align::Min)));
+            hero(self, &mut words_side);
+            let height = words_side.min_rect().height().max(52.0);
+            let right = Rect::from_min_max(pos2(full.right() - numbers, full.top()), pos2(full.right(), full.top() + height));
+            let mut numbers_side = ui.new_child(UiBuilder::new().max_rect(right).layout(Layout::right_to_left(Align::Center)));
+            figures_row(&mut numbers_side, overview, small, true);
+            ui.allocate_rect(Rect::from_min_size(full.min, vec2(full.width(), height)), Sense::hover());
+        } else {
+            hero(self, ui);
+            if figures {
+                ui.add_space(14.0);
+                figures_row(ui, overview, small, false);
+            }
+        }
+        if small && loaded && present {
+            ui.add_space(12.0);
+            self.tabs(ui);
+        }
+        let _ = client_rows;
+    }
+
+    /// Overview | Details: the same size and place either way; the open one is ivory.
+    fn tabs(&mut self, ui: &mut Ui) {
+        egui::Frame::new().fill(theme::BAND_SOFT).corner_radius(10).inner_margin(Margin::same(2)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                for (tab, label) in [(Tab::Overview, tr!("Overview")), (Tab::Details, tr!("Details"))] {
+                    let (rect, response) = ui.allocate_exact_size(vec2(92.0, 30.0), Sense::click());
+                    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, self.tab == tab, &label));
+                    let fill = if self.tab == tab {
+                        theme::IVORY
+                    } else if response.hovered() {
+                        theme::BAND_SOFT_HOVER
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+                    ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
+                    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, &label, FontId::proportional(13.5), theme::INK);
+                    if response.clicked() {
+                        self.tab = tab;
+                    }
+                }
+            });
+        });
+    }
+
+    /// The hub's own ⋯: what acts on every app, a custom app, the language and theme, uninstalling.
+    fn hub_menu(&mut self, ui: &mut Ui, new_apps: usize, loaded: bool, working: bool) {
+        let id = egui::Id::new("hub menu");
+        let open = ui.memory(|memory| memory.is_popup_open(id));
+        let (rect, button) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
+        let fill = if open {
+            theme::IVORY
+        } else if button.hovered() {
+            theme::BAND_SOFT_HOVER
+        } else {
+            theme::BAND_SOFT
+        };
+        ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
+        paint_more(ui.painter(), rect.center(), theme::INK);
+        let button = button.on_hover_text(tr!("More"));
+        if button.clicked() {
+            ui.memory_mut(|memory| memory.toggle_popup(id));
+        }
+        let rows = lock(&self.shared).rows.clone();
+        let (any_added, any_on) = (rows.iter().any(|row| row.app.configured), rows.iter().any(|row| row.state.is_on()));
+        popup(ui, id, &button, button.rect.right_bottom() + vec2(0.0, 6.0), egui::Align2::RIGHT_TOP, 290.0, |ui| {
+            if new_apps > 0 && menu_item(ui, &tr!("Set up new apps ({n})", n = new_apps), th().text, None, !working).clicked() {
+                self.send(Job::SetUpNew);
+            }
+            if menu_item(ui, &tr!("Turn all on"), th().text, None, !working && any_added).clicked() {
+                self.send(Job::AllOn);
+            }
+            if menu_item(ui, &tr!("Turn all off"), th().text, None, !working && any_on).clicked() {
+                self.send(Job::AllOff);
+            }
+            let note = tr!("a full round trip through every app that is on");
+            if menu_item(ui, &tr!("Check all"), th().text, Some(&note), !working && any_on).clicked() {
+                self.send(Job::CheckAll);
+            }
+            ui.separator();
+            let note = tr!("a fork or your own build");
+            if menu_item(ui, &tr!("Add a custom app…"), th().text, Some(&note), !working && loaded).clicked() {
+                self.custom = Some(CustomForm::default());
+            }
+            ui.separator();
+            menu_heading(ui, &tr!("LANGUAGE"));
+            let current = lang::current();
+            for language in self.languages.clone() {
+                let chosen = language.code == current;
+                let color = if chosen { th().jade_text } else { th().text };
+                if menu_item(ui, &language.name, color, None, true).clicked() && !chosen {
+                    lang::choose(&language.code);
+                    self.send(Job::SetLanguage(language.code.clone()));
+                }
+            }
+            let folder = lang::folder();
+            let note = tr!("put its file in {folder}", folder = home_as_tilde(&folder));
+            if menu_item(ui, &tr!("Another language…"), th().text, Some(&note), true).clicked() {
+                let _ = std::fs::create_dir_all(&folder);
+                ui.ctx().open_url(egui::OpenUrl::new_tab(format!("file:///{}", folder.display())));
+            }
+            ui.separator();
+            menu_heading(ui, &tr!("THEME"));
+            let chosen = self.theme.clone();
+            for (value, label) in [(None, tr!("As the system")), (Some("light"), tr!("Light")), (Some("dark"), tr!("Dark"))] {
+                let is = chosen.as_deref() == value;
+                let color = if is { th().jade_text } else { th().text };
+                if menu_item(ui, &label, color, None, true).clicked() && !is {
+                    self.theme = value.map(str::to_string);
+                    ui.ctx().set_theme(theme::preference(value));
+                    self.send(Job::SetTheme(self.theme.clone()));
+                }
+            }
+            ui.separator();
+            let note = tr!("shows what it will do and asks first");
+            if menu_item(ui, &tr!("Uninstall…"), th().red_text, Some(&note), !working).clicked() {
+                self.uninstall = Some((uninstall::summary(), uninstall::plan()));
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.add_space(12.0);
+                ui.label(words(tr!("Unofficial: not made by ArtCraft · version {version}", version = crafthub::VERSION), 11.0, th().caption));
+            });
+            ui.add_space(4.0);
+        });
+    }
+
+    // ------------------------------------------------------------ the overview
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn overview_tab(
+        &mut self,
+        ui: &mut Ui,
+        overview: &Overview,
+        loaded: bool,
+        present: bool,
+        busy: Option<&Busy>,
+        checks: &HashMap<String, CheckResult>,
+        newer: Option<&Newer>,
+        client_rows: &[ClientRow],
+    ) {
+        if !loaded {
+            in_the_middle(ui, 90.0, |ui| {
+                let (rect, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
+                paint_turning(ui, rect.center(), 16.0, th().jade);
+                ui.add_space(12.0);
+                ui.label(words(tr!("This takes a moment."), 13.5, th().muted));
+            });
+            return;
+        }
+        let room = Room::of(ui.available_width());
+        if let Some(newer) = newer {
+            self.update_notice(ui, newer);
+            ui.add_space(12.0);
+        }
+        if !present {
+            ui.label(words(tr!("Using a fork or your own build? Add it with ··· › Add a custom app."), 13.0, th().muted));
+        } else if self.first_run {
+            ui.label(caption(&tr!("YOUR AI ASSISTANTS")));
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 18.0;
+                for client in client_rows.iter().filter(|c| c.enabled || c.found) {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 7.0;
+                        dot(ui, theme::client_color(Some(client.id)), false);
+                        ui.label(words(client.name, 14.0, th().text));
+                    });
+                }
+            });
+        } else if room == Room::Small {
+            ui.label(caption(&tr!("APPS IN USE")));
+            ui.add_space(2.0);
+            self.legend(ui, overview);
+            for card in &overview.in_use {
+                let width = ui.available_width();
+                self.app_card(ui, card, width, room, busy, checks);
+                ui.add_space(CARD_GAP);
+            }
+            if overview.in_use.is_empty() {
+                ui.label(words(tr!("No chat is working in an app right now."), 13.0, th().muted));
+            }
+        } else {
+            self.map(ui, overview, room, busy, checks);
+        }
+        if !overview.not_in_use.is_empty() {
+            ui.add_space(18.0);
+            let heading = if self.first_run { tr!("FOUND ON THIS COMPUTER") } else { tr!("NOT IN USE · EACH STARTS WHEN A CHAT NEEDS IT") };
+            ui.label(caption(&heading));
+            ui.add_space(4.0);
+            let columns = if room == Room::Small { 1 } else { 3 };
+            let width = ((ui.available_width() - (columns - 1) as f32 * 12.0) / columns as f32).floor();
+            for line in overview.not_in_use.chunks(columns) {
+                let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
+                for (i, card) in line.iter().enumerate() {
+                    let place = Rect::from_min_size(pos2(row.left() + i as f32 * (width + 12.0), row.top()), vec2(width, 56.0));
+                    let mut cell = ui.new_child(UiBuilder::new().max_rect(place));
+                    self.waiting_card(&mut cell, card, width, busy);
+                }
+                ui.add_space(10.0);
+            }
+        }
+        if !overview.not_installed.is_empty() {
+            ui.add_space(14.0);
+            self.not_installed(ui, overview, busy.is_some());
+        }
+    }
+
+    /// Who is using what: the assistants, the hub, the apps in use, one line per chat.
+    fn map(&mut self, ui: &mut Ui, overview: &Overview, room: Room, busy: Option<&Busy>, checks: &HashMap<String, CheckResult>) {
+        let width = ui.available_width();
+        let (assistant_width, app_width) = match room {
+            Room::Wide => (236.0, (width * 0.45).min(620.0)),
+            Room::Normal => (196.0, (width * 0.46).min(470.0)),
+            _ => (156.0, (width * 0.47).max(300.0)),
+        };
+        // The headings over the two sides.
+        let (heads, _) = ui.allocate_exact_size(vec2(width, 16.0), Sense::hover());
+        paint_caption(ui, heads.left_top(), &tr!("ASSISTANTS"));
+        paint_caption(ui, pos2(heads.right() - app_width, heads.top()), &tr!("APPS IN USE"));
+        ui.add_space(6.0);
+
+        let cards = &overview.in_use;
+        let shown: Vec<&model::Assistant> = overview.assistants.iter().collect();
+        let assistant_gap = if shown.len() > 4 { 10.0 } else { 18.0 };
+        let assistants_height = shown.len() as f32 * ASSISTANT_HEIGHT + shown.len().saturating_sub(1) as f32 * assistant_gap + 40.0;
+        let apps_height = cards.len() as f32 * CARD_HEIGHT + cards.len().saturating_sub(1) as f32 * CARD_GAP;
+        let height = apps_height.max(assistants_height).max(3.0 * ASSISTANT_HEIGHT + 2.0 * 18.0 + 40.0);
+        let (area, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+        let app_x = area.right() - app_width;
+        let hub_center = pos2(area.left() + assistant_width + (app_x - area.left() - assistant_width) / 2.0, area.top() + height / 2.0);
+        let assistants_top = area.top() + (height - (assistants_height - 40.0)) / 2.0 - 14.0;
+        let apps_top = area.top() + (height - apps_height) / 2.0;
+        let assistant_rect = |i: usize| {
+            Rect::from_min_size(pos2(area.left(), assistants_top + i as f32 * (ASSISTANT_HEIGHT + assistant_gap)), vec2(assistant_width, ASSISTANT_HEIGHT))
+        };
+        let card_rect = |i: usize| Rect::from_min_size(pos2(app_x, apps_top + i as f32 * (CARD_HEIGHT + CARD_GAP)), vec2(app_width, CARD_HEIGHT));
+        let key = |client: Option<&str>, name: &str| client.map_or_else(|| name.to_string(), str::to_string);
+
+        // One line per chat, from its assistant into the hub and out to its app. Thick while it
+        // works, thin when idle, dashed when the app failed; the assistant under the pointer's
+        // stand out.
+        let focus = self.focus.clone();
+        let strands: Vec<(usize, usize, &model::Chat)> = cards
+            .iter()
+            .enumerate()
+            .flat_map(|(c, card)| card.chats.iter().map(move |chat| (c, chat)))
+            .filter_map(|(c, chat)| shown.iter().position(|a| key(a.client, &a.name) == key(chat.client, &chat.name)).map(|a| (a, c, chat)))
+            .collect();
+        let total = strands.len();
+        for (k, (a, c, chat)) in strands.iter().enumerate() {
+            let mine: Vec<_> = strands.iter().filter(|(other, _, _)| other == a).collect();
+            let i = mine.iter().position(|(_, oc, och)| oc == c && std::ptr::eq(*och, *chat)).unwrap_or(0);
+            let from = assistant_rect(*a);
+            let start = pos2(from.right(), from.center().y + (i as f32 - (mine.len() as f32 - 1.0) / 2.0) * 7.0);
+            let card = &cards[*c];
+            let j = card.chats.iter().position(|other| std::ptr::eq(other, *chat)).unwrap_or(0);
+            let to = card_rect(*c);
+            let end = pos2(to.left(), to.center().y + (j as f32 - (card.chats.len() as f32 - 1.0) / 2.0) * 7.0);
+            let hub_y = hub_center.y + (k as f32 - (total as f32 - 1.0) / 2.0) * 3.5;
+            let (h1, h2) = (hub_center.x - HUB_SIZE / 2.0 + 6.0, hub_center.x + HUB_SIZE / 2.0 - 6.0);
+            let (b1, b2) = ((h1 - start.x) * 0.55, (end.x - h2) * 0.55);
+            let color = theme::client_color(chat.client);
+            let failed = card.state == CardState::Failed;
+            let (weight, alpha): (f32, f32) = if failed {
+                (1.6, 0.8)
+            } else if chat.working {
+                (3.0, 0.95)
+            } else {
+                (1.6, 0.5)
+            };
+            let dimmed = focus.as_ref().is_some_and(|focus| *focus != key(chat.client, &chat.name));
+            let stroke = Stroke::new(weight, color.gamma_multiply(if dimmed { 0.12 } else { alpha }));
+            for (p0, p1, p2, p3) in [
+                (start, pos2(start.x + b1, start.y), pos2(h1 - b1, hub_y), pos2(h1, hub_y)),
+                (pos2(h2, hub_y), pos2(h2 + b2, hub_y), pos2(end.x - b2, end.y), end),
+            ] {
+                let curve = CubicBezierShape::from_points_stroke([p0, p1, p2, p3], false, Color32::TRANSPARENT, stroke);
+                if failed {
+                    let points = curve.flatten(Some(0.4));
+                    ui.painter().extend(egui::Shape::dashed_line(&points, stroke, 5.0, 5.0));
+                } else {
+                    ui.painter().add(curve);
+                }
+            }
+            ui.painter().line_segment([pos2(h1, hub_y), pos2(h2, hub_y)], stroke);
+        }
+
+        // The hub in the middle: the octopus.
+        let hub = Rect::from_center_size(hub_center, vec2(HUB_SIZE, HUB_SIZE));
+        ui.painter().rect_filled(hub.expand(5.0), CornerRadius::same(21), th().window);
+        if let Some(icon) = &self.icon {
+            egui::Image::new((icon.id(), hub.size())).corner_radius(16).paint_at(ui, hub);
+        }
+
+        // The assistants: under the pointer, its lines stand out; clicked, its menu.
+        let mut hovered = None;
+        for (i, assistant) in shown.iter().enumerate() {
+            let rect = assistant_rect(i);
+            let id = egui::Id::new(("assistant", key(assistant.client, &assistant.name)));
+            let response = ui.interact(rect, id, Sense::click());
+            let dim = focus.as_ref().is_some_and(|focus| *focus != key(assistant.client, &assistant.name));
+            let fill = if response.hovered() || ui.memory(|m| m.is_popup_open(id.with("menu"))) { th().popup } else { th().surface };
+            ui.painter().rect_filled(rect, CornerRadius::same(12), fill);
+            let alpha = if dim { 0.45 } else { 1.0 };
+            ui.painter().circle_filled(pos2(rect.left() + 21.0, rect.center().y), 7.0, theme::client_color(assistant.client).gamma_multiply(alpha));
+            let text_x = rect.left() + 39.0;
+            let room_for_text = rect.width() - 50.0;
+            paint_text(
+                ui,
+                pos2(text_x, rect.center().y - 8.0),
+                &assistant.name,
+                if room == Room::Narrow { 14.0 } else { 15.0 },
+                th().strong.gamma_multiply(alpha),
+                room_for_text,
+            );
+            paint_text(ui, pos2(text_x, rect.center().y + 10.0), &model::assistant_words(assistant), 12.0, th().muted.gamma_multiply(alpha), room_for_text);
+            if response.hovered() {
+                hovered = Some(key(assistant.client, &assistant.name));
+            }
+            let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+            if response.clicked() {
+                ui.memory_mut(|memory| memory.toggle_popup(id.with("menu")));
+            }
+            let in_apps = and_list(&assistant.apps.iter().map(String::as_str).collect::<Vec<_>>());
+            let client = assistant.client;
+            let name = assistant.name.clone();
+            popup(ui, id.with("menu"), &response, response.rect.right_top() + vec2(8.0, 0.0), egui::Align2::LEFT_TOP, 300.0, |ui| {
+                menu_heading(ui, &name.to_uppercase());
+                let said = if in_apps.is_empty() { tr!("Not working in an app now.") } else { tr!("Working in {apps}.", apps = in_apps) };
+                ui.horizontal(|ui| {
+                    ui.add_space(12.0);
+                    ui.add(egui::Label::new(words(said, 12.5, th().muted)).wrap());
+                });
+                ui.add_space(4.0);
+                if let Some(id) = client {
+                    ui.separator();
+                    let note = tr!("its chats lose them; nothing else changes");
+                    if menu_item(ui, &tr!("Take the apps out of {client}", client = name), th().red_text, Some(&note), busy.is_none()).clicked() {
+                        self.send(Job::SetClient(id, false));
+                    }
+                }
+            });
+        }
+        if ui.rect_contains_pointer(area) || hovered.is_some() {
+            self.focus = hovered;
+        } else {
+            self.focus = None;
+        }
+        // + Add an assistant, under them.
+        let last = assistant_rect(shown.len().saturating_sub(1));
+        let add_rect = Rect::from_min_size(pos2(area.left() + 6.0, if shown.is_empty() { area.top() + 10.0 } else { last.bottom() + 10.0 }), vec2(150.0, 24.0));
+        // In an area of its own: placing it in the map's would move the map's end back up.
+        let mut place = ui.new_child(UiBuilder::new().max_rect(add_rect));
+        let add = place
+            .add(egui::Label::new(words(tr!("+ Add an assistant"), 12.5, th().jade_text)).sense(Sense::click()))
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        self.add_assistant_menu(&mut place, &add, busy.is_some());
+
+        // The apps in use.
+        for (i, card) in cards.iter().enumerate() {
+            let rect = card_rect(i);
+            let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
+            self.app_card(&mut child, card, rect.width(), room, busy, checks);
+        }
+        if cards.is_empty() {
+            let rect = Rect::from_min_size(pos2(app_x, area.top() + 20.0), vec2(app_width, height - 40.0));
+            ui.painter().rect_filled(rect, CornerRadius::same(12), th().surface.gamma_multiply(0.8));
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                tr!("No chat is working in an app right now."),
+                FontId::proportional(13.5),
+                th().muted,
+            );
+        }
+    }
+
+    /// The assistants' colours, for the list in a narrow window.
+    fn legend(&mut self, ui: &mut Ui, overview: &Overview) {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(14.0, 6.0);
+            for assistant in &overview.assistants {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    dot(ui, theme::client_color(assistant.client), false);
+                    ui.label(words(assistant.name.clone(), 13.0, th().text));
+                });
+            }
+            let add = ui
+                .add(egui::Label::new(words(tr!("+ Add an assistant"), 12.5, th().jade_text)).sense(Sense::click()))
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            self.add_assistant_menu(ui, &add, false);
+        });
+        ui.add_space(6.0);
+    }
+
+    /// The other AI clients the hub knows, those on this computer first, and the way to one it
+    /// doesn't.
+    fn add_assistant_menu(&mut self, ui: &mut Ui, button: &egui::Response, busy: bool) {
+        let id = egui::Id::new("add an assistant");
+        if button.clicked() {
+            ui.memory_mut(|memory| memory.toggle_popup(id));
+        }
+        let clients = lock(&self.shared).clients.clone();
+        let (found, missing): (Vec<&ClientRow>, Vec<&ClientRow>) = clients.iter().filter(|c| !c.enabled).partition(|c| c.found);
+        popup(ui, id, button, button.rect.right_top() + vec2(10.0, -4.0), egui::Align2::LEFT_BOTTOM, 320.0, |ui| {
+            for (heading, list) in [(tr!("ON THIS COMPUTER"), &found), (tr!("NOT FOUND ON THIS COMPUTER"), &missing)] {
+                if list.is_empty() {
+                    continue;
+                }
+                menu_heading(ui, &heading);
+                for client in list {
+                    let hover = if client.needs_restart {
+                        tr!("Register the apps that are on with {client} (restart it afterwards)", client = client.name)
+                    } else {
+                        tr!("Register the apps that are on with {client}", client = client.name)
+                    };
+                    if menu_item(ui, client.name, th().text, Some(&client.file), !busy).on_hover_text(hover).clicked() {
+                        self.send(Job::SetClient(client.id, true));
+                    }
+                }
+                ui.separator();
+            }
+            let note = tr!("copies what to ask it, so it sets itself up");
+            if menu_item(ui, &tr!("Another assistant…"), th().text, Some(&note), true).clicked() {
+                ui.ctx().copy_text(tr!("Run `crafthub guide` and set Craft MCP Hub up for yourself."));
+                lock(&self.shared).note = Some(Note::done(
+                    tr!("Copied what to ask your AI."),
+                    tr!("Paste it into a session of the AI client you want: it reads the hub's guide and sets itself up."),
+                ));
+            }
+        });
+    }
+
+    /// An app in use: its state and activity, or what is wrong with its one fix. A click on it
+    /// opens its details.
+    fn app_card(&mut self, ui: &mut Ui, card: &Card, width: f32, room: Room, busy: Option<&Busy>, checks: &HashMap<String, CheckResult>) {
+        let (rect, response) = ui.allocate_exact_size(vec2(width, CARD_HEIGHT), Sense::click());
+        let fill = match card.problem {
+            Some(Problem::Missing(_) | Problem::Older) => th().tile_amber,
+            Some(_) => th().tile_red,
+            None => th().surface,
+        };
+        ui.painter().rect_filled(rect, CornerRadius::same(12), if response.hovered() { th().popup } else { fill });
+        let bar = Rect::from_center_size(pos2(rect.left() + 16.0, rect.center().y), vec2(4.0, 30.0));
+        ui.painter().rect_filled(bar, CornerRadius::same(2), card.color);
+        let text_x = rect.left() + 30.0;
+        let working_on = busy.filter(|b| b.app.as_deref() == Some(card.id.as_str()));
+        // Its fix, or the library's Release, or the activity graph, at the right.
+        let mut right = rect.right() - 14.0;
+        if working_on.is_none() {
+            let fix = match &card.problem {
+                Some(problem) => Some((model::fix_words(problem), Look::Primary)),
+                None => card.library.as_ref().map(|_| (tr!("Release"), Look::Plain)),
+            };
+            if let Some((label, look)) = fix {
+                let button = Flat::new(label, look);
+                let size = vec2(ui.painter().layout_no_wrap(button.text.clone(), FontId::proportional(BODY_SIZE), th().text).size().x + 24.0, 30.0);
+                let at = Rect::from_min_size(pos2(right - size.x, rect.center().y - 15.0), size);
+                if ui.put(at, button).clicked() {
+                    self.fix(card);
+                }
+                right = at.left() - 10.0;
+            } else if !card.activity.is_empty() {
+                let graph_width = if room == Room::Wide { 120.0 } else { 96.0 };
+                let graph = Rect::from_min_size(pos2(right - graph_width, rect.center().y - 13.0), vec2(graph_width, 26.0));
+                paint_activity(ui, graph, &card.activity, card.color);
+                ui.interact(graph, ui.id().with(("activity", &card.id)), Sense::hover())
+                    .on_hover_text(tr!("Requests to {app}, minute by minute, in the last hour", app = card.name));
+                right = graph.left() - 10.0;
+            }
+        }
+        let room_for_text = right - text_x;
+        paint_text(ui, pos2(text_x, rect.center().y - 9.0), &card.name, 15.5, th().strong, room_for_text);
+        let line_y = rect.center().y + 10.0;
+        let mut x = text_x;
+        if let Some(busy) = working_on {
+            paint_turning(ui, pos2(x + 6.0, line_y), 5.0, th().on);
+            paint_text(ui, pos2(x + 17.0, line_y), &busy.doing, 12.5, th().muted, room_for_text - 17.0);
+        } else if let Some(problem) = &card.problem {
+            let color = if matches!(problem, Problem::Missing(_) | Problem::Older) { th().amber_text } else { th().red_text };
+            let said = paint_text(ui, pos2(x, line_y), &model::problem_words(problem), 12.5, color, room_for_text);
+            if let Problem::Failed(why) = problem {
+                if !why.is_empty() {
+                    ui.interact(said, ui.id().with(("why", &card.id)), Sense::hover()).on_hover_text(why);
+                }
+            }
+            x = said.right();
+        } else if let Some(check) = checks.get(&card.id) {
+            let color = if check.ok { th().jade_text } else { th().red_text };
+            let mark = if check.ok { "✓" } else { "×" };
+            let said = paint_text(ui, pos2(x, line_y), &format!("{mark} {}", check.short), 12.5, color, room_for_text);
+            ui.interact(said, ui.id().with(("check", &card.id)), Sense::hover()).on_hover_text(&check.text);
+            x = said.right();
+        } else {
+            let color = match card.state {
+                CardState::Working => th().jade_text,
+                CardState::Failed => th().red_text,
+                _ => th().muted,
+            };
+            let mut said = model::state_word(card.state);
+            if let Some(library) = &card.library {
+                let name = std::path::Path::new(library).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| library.clone());
+                said = tr!("Library: {name}", name = name) + " · " + &said.to_lowercase();
+            }
+            x = paint_text(ui, pos2(x, line_y), &said, 12.5, color, room_for_text).right();
+        }
+        // In a narrow window, who is using it: a dot per chat.
+        if room == Room::Small {
+            let mut dot_x = x + 10.0;
+            for chat in &card.chats {
+                ui.painter().circle_filled(pos2(dot_x, line_y), 4.5, theme::client_color(chat.client));
+                dot_x += 12.0;
+            }
+        }
+        let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+        if response.clicked() {
+            self.open_details(&card.id);
+        }
+    }
+
+    /// An app that isn't in use: its state, and its one button when it needs one.
+    fn waiting_card(&mut self, ui: &mut Ui, card: &Card, width: f32, busy: Option<&Busy>) {
+        let (rect, response) = ui.allocate_exact_size(vec2(width, 56.0), Sense::click());
+        ui.painter().rect_filled(rect, CornerRadius::same(12), if response.hovered() { th().popup } else { th().surface });
+        let bar = Rect::from_center_size(pos2(rect.left() + 16.0, rect.center().y), vec2(4.0, 26.0));
+        ui.painter().rect_filled(bar, CornerRadius::same(2), card.color.gamma_multiply(0.8));
+        let working_on = busy.filter(|b| b.app.as_deref() == Some(card.id.as_str()));
+        let action = match card.state {
+            CardState::New => Some((tr!("Add"), if self.first_run { Look::Outline } else { Look::Primary }, Job::Add(card.id.clone()))),
+            CardState::Off | CardState::Elsewhere => Some((tr!("Turn on"), Look::Outline, Job::TurnOn(card.id.clone()))),
+            _ => None,
+        };
+        let mut right = rect.right() - 12.0;
+        if let (Some((label, look, job)), None) = (action, working_on) {
+            let button = Flat::new(label, look).height(28.0);
+            let size = vec2(ui.painter().layout_no_wrap(button.text.clone(), FontId::proportional(BODY_SIZE), th().text).size().x + 24.0, 28.0);
+            let at = Rect::from_min_size(pos2(right - size.x, rect.center().y - 14.0), size);
+            if ui.add_enabled_ui(busy.is_none(), |ui| ui.put(at, button)).inner.clicked() {
+                self.send(job);
+            }
+            right = at.left() - 8.0;
+        }
+        let text_x = rect.left() + 30.0;
+        paint_text(ui, pos2(text_x, rect.center().y - 9.0), &card.name, 14.5, th().strong, right - text_x);
+        let line_y = rect.center().y + 10.0;
+        if let Some(busy) = working_on {
+            paint_turning(ui, pos2(text_x + 5.0, line_y), 4.5, th().on);
+            paint_text(ui, pos2(text_x + 15.0, line_y), &busy.doing, 12.0, th().muted, right - text_x - 15.0);
+        } else {
+            let (mark, ring, color) = match card.state {
+                CardState::Ready => (th().on, true, th().jade_text),
+                CardState::Starting => (th().on, true, th().muted),
+                CardState::New => (th().amber, false, th().amber_text),
+                CardState::Failed => (th().red, false, th().red_text),
+                _ => (th().caption, true, th().muted),
+            };
+            let center = pos2(text_x + 4.0, line_y);
+            if ring {
+                ui.painter().circle_stroke(center, 3.5, Stroke::new(1.5_f32, mark));
+            } else {
+                ui.painter().circle_filled(center, 4.0, mark);
+            }
+            paint_text(ui, pos2(text_x + 13.0, line_y), &model::state_word(card.state), 12.0, color, right - text_x - 13.0);
+        }
+        if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            self.open_details(&card.id);
+        }
+    }
+
+    /// The apps the computer doesn't have, folded away.
+    fn not_installed(&mut self, ui: &mut Ui, overview: &Overview, working: bool) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            let heading = tr!("Not installed ({n})", n = overview.not_installed.len());
+            let (rect, fold) = ui.allocate_exact_size(vec2(16.0 + galley(ui, &heading, BODY_SIZE, th().text).size().x, 22.0), Sense::click());
+            fold.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::CollapsingHeader, true, self.absent_open, "Not installed"));
+            let color = if fold.hovered() { th().strong } else { th().text };
+            paint_fold(ui.painter(), pos2(rect.left() + 4.0, rect.center().y), self.absent_open, color);
+            ui.painter().text(pos2(rect.left() + 16.0, rect.center().y), egui::Align2::LEFT_CENTER, &heading, FontId::proportional(BODY_SIZE), color);
+            if fold.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                self.absent_open = !self.absent_open;
+            }
+            if ui.available_width() > 420.0 {
+                ui.label(words(tr!("They show up here as soon as you install them."), SMALL_SIZE, th().muted));
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let refresh = ui.add_enabled(!working, egui::Label::new(words(tr!("Refresh the list"), 12.5, th().jade_text)).sense(Sense::click()));
+                if refresh.on_hover_text(tr!("Fetch the launcher's current list of apps from getartcraft.com")).clicked() {
+                    self.send(Job::UpdateCatalog);
+                }
+            });
+        });
+        if self.absent_open {
+            ui.add_space(4.0);
+            ui.spacing_mut().item_spacing.y = 5.0;
+            let shown = if self.absent_all { overview.not_installed.len() } else { overview.not_installed.len().min(3) };
+            for (name, tagline) in &overview.not_installed[..shown] {
+                ui.label(words(format!("{name} · {tagline}"), 12.5, th().text));
+            }
+            if shown < overview.not_installed.len() {
+                let more =
+                    ui.add(egui::Label::new(words(tr!("and {n} more", n = overview.not_installed.len() - shown), 12.5, th().muted)).sense(Sense::click()));
+                if more.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    self.absent_all = true;
+                }
+            }
+        }
+    }
+
+    /// A newer version is out: what's new, the command that updates, or later.
+    fn update_notice(&mut self, ui: &mut Ui, newer: &Newer) {
+        egui::Frame::new().fill(th().wash).corner_radius(12).inner_margin(Margin { left: 16, right: 12, top: 8, bottom: 8 }).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                dot(ui, th().jade, false);
+                ui.label(words(tr!("Craft MCP Hub {version} is available", version = newer.version), 13.5, th().strong));
+                ui.label(words(tr!("you have {version}", version = crafthub::VERSION), 12.0, th().muted));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .add(egui::Label::new(words(tr!("Later"), 12.5, th().muted)).sense(Sense::click()))
+                        .on_hover_text(tr!("Hide this until the panel is opened again"))
+                        .clicked()
+                    {
+                        self.newer_dismissed = true;
+                    }
+                    let copy = ui.add(egui::Label::new(words(tr!("Copy the update command"), 12.5, th().jade_text)).sense(Sense::click()));
+                    if copy.on_hover_text(update_check::how_to_update()).clicked() {
+                        ui.ctx().copy_text(update_check::how_to_update().to_string());
+                        lock(&self.shared).note = Some(Note::done(tr!("Update command copied."), tr!("Paste it into a terminal, then come back here.")));
+                    }
+                    if ui.add(egui::Label::new(words(tr!("See what's new"), 12.5, th().jade_text)).sense(Sense::click())).on_hover_text(&newer.url).clicked() {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(&newer.url));
+                    }
+                });
+            });
+        });
+    }
+
+    /// What a card's button does.
+    fn fix(&mut self, card: &Card) {
+        let id = card.id.clone();
+        match &card.problem {
+            Some(Problem::Failed(_) | Problem::Older) => self.send(Job::Restart(id)),
+            Some(Problem::PortTaken { free: Some(port), .. }) => self.send(Job::SetPort(id, *port)),
+            Some(Problem::PortTaken { free: None, .. }) => self.diagnose(&id),
+            Some(Problem::Missing(_)) => self.send(Job::TurnOn(id)),
+            None if card.library.is_some() => self.send(Job::CloseLibrary(id)),
+            None => {}
+        }
+    }
+
+    fn open_details(&mut self, id: &str) {
+        self.tab = Tab::Details;
+        self.details_focus = Some(id.to_string());
+    }
+
+    // ------------------------------------------------------------ the note after an action
+
+    /// The note after an action, at the bottom for a few seconds; one about a problem stays until
+    /// the next, or until it is put away.
+    pub(super) fn note(&mut self, ctx: &egui::Context, note: Option<&Note>) {
+        let Some(note) = note else {
+            self.note_seen = None;
+            return;
+        };
+        let key = format!("{}|{}", note.text, note.next);
+        let since = match &self.note_seen {
+            Some((seen, at)) if *seen == key => *at,
+            _ => {
+                self.note_seen = Some((key, Instant::now()));
+                Instant::now()
+            }
+        };
+        let lasts = note.tone != Tone::Problem;
+        if lasts && since.elapsed() > Duration::from_secs(NOTE_SECS) {
+            return;
+        }
+        if lasts {
+            ctx.request_repaint_after(Duration::from_secs(NOTE_SECS) - since.elapsed().min(Duration::from_secs(NOTE_SECS)));
+        }
+        egui::Area::new(egui::Id::new("note")).order(egui::Order::Foreground).anchor(egui::Align2::CENTER_BOTTOM, vec2(0.0, -22.0)).show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(th().toast)
+                .corner_radius(21)
+                .inner_margin(Margin { left: 16, right: 18, top: 11, bottom: 11 })
+                .shadow(egui::Shadow { offset: [0, 6], blur: 18, spread: 0, color: th().shadow })
+                .show(ui, |ui| {
+                    ui.set_max_width(ctx.screen_rect().width() - 80.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        match note.tone {
+                            Tone::Done => {
+                                let (rect, _) = ui.allocate_exact_size(vec2(12.0, 14.0), Sense::hover());
+                                paint_check(ui.painter(), rect.center(), 10.0, th().jade);
+                            }
+                            Tone::Problem => dot(ui, th().amber, false),
+                            Tone::Plain => dot(ui, th().caption, false),
+                        }
+                        ui.label(words(note.text.clone(), 13.5, th().toast_text));
+                        if !note.next.is_empty() {
+                            ui.label(words(note.next.clone(), 13.0, th().toast_text.gamma_multiply(0.7)));
+                        }
+                        if let Some((label, to)) = &note.link {
+                            let link = ui.add(egui::Label::new(words(label.clone(), 13.5, th().jade).underline()).sense(Sense::click()));
+                            if link.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                match to {
+                                    Link::Diagnose(id) => self.diagnose(id),
+                                    Link::Error => {
+                                        let mut shared = lock(&self.shared);
+                                        shared.failure = shared.last_failure.clone();
+                                    }
+                                }
+                            }
+                        }
+                        if !lasts && ui.add(egui::Label::new(words("×", 15.0, th().toast_text.gamma_multiply(0.7))).sense(Sense::click())).clicked() {
+                            lock(&self.shared).note = None;
+                        }
+                    });
+                });
+        });
+    }
+
+    // ------------------------------------------------------------ the details
+
+    /// What runs for each app, who uses it, for how long, as which process; every action for an
+    /// app in its ···.
+    pub(super) fn details_tab(&mut self, ui: &mut Ui, rows: &[Row], busy: Option<&Busy>) {
+        ui.label(words(
+            tr!("For the curious, and for fixing things. Clicking an app in the overview opens it here; every action for an app is in its ···."),
+            12.5,
+            th().muted,
+        ));
+        ui.add_space(6.0);
+        let focus = self.details_focus.take();
+        for row in rows.iter().filter(|row| row.app.available() || row.app.configured) {
+            let frame = egui::Frame::new().fill(th().surface).corner_radius(12).inner_margin(Margin { left: 16, right: 14, top: 10, bottom: 10 });
+            let frame =
+                if focus.as_deref() == Some(row.app.base_id()) && row.app.live.is_none() { frame.stroke(Stroke::new(1.5_f32, th().jade)) } else { frame };
+            let shown = frame.show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                self.detail_block(ui, row, busy);
+            });
+            if focus.as_deref() == Some(row.app.base_id()) && row.app.live.is_none() {
+                shown.response.scroll_to_me(Some(Align::TOP));
+            }
+            ui.add_space(8.0);
+        }
+    }
+
+    fn detail_block(&mut self, ui: &mut Ui, row: &Row, busy: Option<&Busy>) {
+        let (app, state) = (&row.app, &row.state);
+        let wait = busy.is_some_and(|b| b.app.as_deref() == Some(app.id.as_str()));
+        ui.horizontal(|ui| {
+            let (bar, _) = ui.allocate_exact_size(vec2(4.0, 30.0), Sense::hover());
+            ui.painter().rect_filled(bar, CornerRadius::same(2), Color32::from_rgb(app.color[0], app.color[1], app.color[2]));
+            ui.add_space(6.0);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 3.0;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let name = if app.live.is_some() { tr!("{app} · in its window", app = app.name.replace(" Live", "")) } else { app.name.clone() };
+                    ui.label(words(name, 15.5, th().strong));
+                    match app.origin {
+                        Origin::Custom => drop(ui.label(words(tr!("custom"), SMALL_SIZE, th().caption))),
+                        Origin::Community => drop(ui.label(words(tr!("community"), SMALL_SIZE, th().caption))),
+                        Origin::Official => {}
+                    }
+                    if !app.tagline.is_empty() && app.live.is_none() {
+                        ui.label(words(app.tagline.clone(), SMALL_SIZE, th().muted));
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let files_width = (ui.available_width() * 0.45).clamp(220.0, 360.0);
+                    ui.allocate_ui_with_layout(vec2(files_width, 22.0), Layout::left_to_right(Align::Center), |ui| {
+                        ui.set_width(files_width);
+                        self.files_value(ui, app, state, wait);
+                    });
+                    if app.port != 0 && app.installed() {
+                        ui.label(words("·", 12.0, th().caption));
+                        ui.label(words(tr!("port"), 12.0, th().caption));
+                        self.port_field(ui, app, wait);
+                    }
+                    if let Some(status) = &state.status {
+                        ui.label(words("·", 12.0, th().caption));
+                        ui.label(words(tr!("server running {time}", time = since(status.started_at)), 12.0, th().muted));
+                    }
+                });
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                self.app_menu(ui, row, wait || busy.is_some());
+                if wait {
+                    let (rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                    paint_turning(ui, rect.center(), 5.5, th().on);
+                } else {
+                    let (word, color) = state_in_details(row);
+                    ui.label(words(word, 13.0, color)).on_hover_text(lang::any(&state.tip));
+                }
+            });
+        });
+        let Some(status) = &state.status else { return };
+        // What runs: the shared engine (or the window), each private one.
+        let mut engines: Vec<(String, String, Color32, Vec<crafthub::control::ChatStatus>, u32, u64)> = Vec::new();
+        let label = if app.live.is_some() { tr!("In the window") } else { tr!("Shared") };
+        let (word, color) = engine_state(&status.engine.state, status.chats.iter().any(|c| c.working));
+        engines.push((label, word, color, status.chats.clone(), status.engine.pid, status.engine.started_at));
+        for workspace in &status.workspaces {
+            let (word, color) = engine_state(&workspace.state, workspace.chats.iter().any(|c| c.working));
+            engines.push((tr!("Private {name}", name = workspace.name), word, color, workspace.chats.clone(), workspace.pid, 0));
+        }
+        ui.add_space(8.0);
+        // RUNS AS, USED BY, RUNNING FOR, PROCESS: where each column starts, and how wide it is.
+        let total = ui.available_width();
+        let columns = [(10.0, 200.0), (222.0, (total - 222.0 - 250.0).max(200.0)), (total - 240.0, 130.0), (total - 100.0, 90.0)];
+        let (heading, _) = ui.allocate_exact_size(vec2(total, 16.0), Sense::hover());
+        for (text, (x, width)) in [tr!("RUNS AS"), tr!("USED BY"), tr!("RUNNING FOR"), tr!("PROCESS")].iter().zip(columns) {
+            cell(ui, heading, x, width, 14.0, Layout::left_to_right(Align::Center)).label(caption(text));
+        }
+        for (label, word, color, chats, pid, started) in engines {
+            let (line, _) = ui.allocate_exact_size(vec2(total, 30.0), Sense::hover());
+            let mut runs = cell(ui, line, columns[0].0, columns[0].1, 22.0, Layout::left_to_right(Align::Center));
+            runs.spacing_mut().item_spacing.x = 8.0;
+            runs.label(words(label, 13.0, th().text));
+            runs.label(words(word, 12.5, color));
+            let mut used = cell(ui, line, columns[1].0, columns[1].1, 22.0, Layout::left_to_right(Align::Center));
+            used.spacing_mut().item_spacing.x = 12.0;
+            if chats.is_empty() {
+                used.label(words("—", 12.5, th().caption));
+            }
+            for chat in &chats {
+                let client = clients::identify(&chat.client);
+                let name =
+                    client.and_then(clients::get).map_or_else(|| chat.client.split_whitespace().next().unwrap_or("?").to_string(), |c| c.name.to_string());
+                let recent = chat.working || chat.idle_for.is_some_and(|secs| secs < model::RECENT_SECS);
+                used.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    dot(ui, theme::client_color(client).gamma_multiply(if recent { 1.0 } else { 0.45 }), !recent);
+                    let shown = ui.label(words(name, 12.5, if recent { th().text } else { th().muted }));
+                    if !recent {
+                        shown.on_hover_text(tr!("Connected, but not using the app"));
+                    }
+                });
+            }
+            let running = if pid != 0 && started != 0 { since(started) } else { "—".to_string() };
+            cell(ui, line, columns[2].0, columns[2].1, 22.0, Layout::left_to_right(Align::Center)).label(words(running, 12.5, th().muted));
+            let process = if pid != 0 { pid.to_string() } else { "—".to_string() };
+            cell(ui, line, columns[3].0, columns[3].1, 22.0, Layout::left_to_right(Align::Center))
+                .label(RichText::new(process).font(FontId::monospace(11.5)).color(th().muted));
+        }
+    }
+
+    /// Every action for an app, in its ···.
+    fn app_menu(&mut self, ui: &mut Ui, row: &Row, wait: bool) {
+        let (app, state) = (&row.app, &row.state);
+        let id = egui::Id::new(("more", &app.id));
+        let open = ui.memory(|memory| memory.is_popup_open(id));
+        let more = ui.add_enabled(!wait, Flat::new("", if open { Look::Outline } else { Look::Plain }).padding(8.0).min_width(30.0)).on_hover_text(tr!("More"));
+        paint_more(ui.painter(), more.rect.center(), if wait { th().caption } else { th().text });
+        if more.clicked() {
+            ui.memory_mut(|memory| memory.toggle_popup(id));
+        }
+        let on = state.is_on();
+        let custom = app.origin == Origin::Custom;
+        let live = app.live.is_some();
+        let can_go_live = app.can_go_live() && app.configured && app.installed() && !row.live_set_up;
+        more_menu(ui, id, &more, |ui| {
+            match state.kind {
+                StateKind::New => {
+                    if menu_item(ui, &tr!("Add"), th().text, None, app.available()).clicked() {
+                        self.send(Job::Add(app.id.clone()));
+                    }
+                }
+                StateKind::Off | StateKind::Other | StateKind::NotInstalled => {
+                    if menu_item(ui, &tr!("Turn on"), th().text, None, app.available()).clicked() {
+                        self.send(Job::TurnOn(app.id.clone()));
+                    }
+                }
+                _ => {
+                    if menu_item(ui, &tr!("Turn off"), th().text, None, true).clicked() {
+                        self.send(Job::TurnOff(app.id.clone()));
+                    }
+                }
+            }
+            if on && menu_item(ui, &tr!("Restart"), th().text, None, true).clicked() {
+                self.send(Job::Restart(app.id.clone()));
+            }
+            let note = tr!("checks each step and says how to fix it");
+            if menu_item(ui, &tr!("Diagnose"), th().text, Some(&note), true).clicked() {
+                self.diagnose(&app.id);
+            }
+            if on || can_go_live {
+                ui.separator();
+            }
+            if on
+                && menu_item(ui, &tr!("Add to every AI assistant"), th().text, None, true)
+                    .on_hover_text(tr!("Register it with every AI client that is on"))
+                    .clicked()
+            {
+                self.send(Job::TurnOn(app.id.clone()));
+            }
+            if can_go_live {
+                let about = tr!(
+                    "Adds a second server, {name} Live, that opens {name} on your screen and works in it: you watch the work and correct it by hand",
+                    name = app.name
+                );
+                if menu_item(ui, &tr!("Also with the app open"), th().text, None, true).on_hover_text(about).clicked() {
+                    self.send(Job::TurnOn(hub::live_id(&app.id)));
+                }
+            }
+            ui.separator();
+            let removable = custom || live;
+            if menu_item(ui, &tr!("Remove from the hub"), th().red_text, (!removable).then(|| tr!("custom apps only")).as_deref(), removable).clicked() {
+                self.send(Job::Remove(app.id.clone()));
+            }
+        });
+    }
+}
+
+/// The numbers on the band: apps working, chats, and what needs the person. Measured, then
+/// placed against the right edge of where they go, or the left when they sit under the headline.
+fn figures_row(ui: &mut Ui, overview: &Overview, small: bool, right_aligned: bool) {
+    let number_size = if small { 26.0 } else { 30.0 };
+    let gap = if small { 16.0 } else { 20.0 };
+    let mut parts: Vec<(String, String, Option<Color32>)> =
+        vec![(overview.apps_in_use().to_string(), tr!("apps working"), None), (overview.chats().to_string(), tr!("chats"), None)];
+    if overview.problems() > 0 {
+        parts.push((overview.problems().to_string(), tr!("need you"), Some(theme::LIGHT.red)));
+    }
+    let laid: Vec<_> = parts
+        .iter()
+        .map(|(number, label, mark)| {
+            let number = galley(ui, number, number_size, theme::INK);
+            let label = galley(ui, label, 12.0, theme::BAND_TEXT);
+            let label_width = label.size().x + if mark.is_some() { 13.0 } else { 0.0 };
+            let width = number.size().x.max(label_width);
+            (number, label, *mark, width)
+        })
+        .collect();
+    let total: f32 = laid.iter().map(|part| part.3).sum::<f32>() + laid.len().saturating_sub(1) as f32 * (2.0 * gap + 1.0);
+    let height = number_size + 20.0;
+    let available = ui.available_rect_before_wrap();
+    let left = if right_aligned { available.right() - total } else { available.left() };
+    let top = if right_aligned { available.center().y - height / 2.0 } else { available.top() };
+    let rect = Rect::from_min_size(pos2(left, top), vec2(total, height));
+    let painter = ui.painter();
+    let mut x = rect.left();
+    for (i, (number, label, mark, width)) in laid.into_iter().enumerate() {
+        if i > 0 {
+            x += gap;
+            painter.rect_filled(Rect::from_min_size(pos2(x, rect.top() + 4.0), vec2(1.0, height - 8.0)), CornerRadius::ZERO, theme::INK.gamma_multiply(0.18));
+            x += 1.0 + gap;
+        }
+        painter.galley(pos2(x, rect.top()), number, theme::INK);
+        let mut label_x = x;
+        if let Some(mark) = mark {
+            painter.circle_filled(pos2(x + 4.0, rect.bottom() - 8.0), 4.0, mark);
+            label_x += 13.0;
+        }
+        painter.galley(pos2(label_x, rect.bottom() - 15.0), label, theme::BAND_TEXT);
+        x += width;
+    }
+    if !right_aligned {
+        ui.allocate_rect(rect, Sense::hover());
+    }
+}
+
+/// A heading in a menu, in small capitals.
+fn menu_heading(ui: &mut Ui, text: &str) {
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.add_space(12.0);
+        ui.label(caption(text));
+    });
+    ui.add_space(4.0);
+}
+
+/// "52 min", "2 h 10 min", since a time in seconds since the epoch.
+fn since(started: u64) -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let minutes = now.saturating_sub(started) / 60;
+    match minutes {
+        0 => tr!("under a minute"),
+        m if m < 60 => tr!("{m} min", m = m),
+        m => tr!("{h} h {m} min", h = m / 60, m = m % 60),
+    }
+}
+
+/// An engine's state in a word, and its colour.
+fn engine_state(state: &str, working: bool) -> (String, Color32) {
+    match state {
+        _ if working => (tr!("working"), th().jade_text),
+        "ready" => (tr!("idle"), th().muted),
+        "starting" => (tr!("starting"), th().muted),
+        "idle" => (tr!("stopped while unused"), th().muted),
+        "failed" => (tr!("failed"), th().red_text),
+        _ => (tr!("stopped"), th().muted),
+    }
+}
+
+/// An app's state in the Details, in a word.
+fn state_in_details(row: &Row) -> (String, Color32) {
+    let state = &row.state;
+    match state.kind {
+        StateKind::On if state.status.as_ref().is_some_and(|s| s.chats.iter().any(|c| c.working)) => (tr!("Working"), th().jade_text),
+        StateKind::On => (tr!("On"), th().jade_text),
+        StateKind::Ready => (tr!("Ready"), th().jade_text),
+        StateKind::Starting => (tr!("Starting…"), th().muted),
+        StateKind::New => (tr!("Not added"), th().amber_text),
+        StateKind::Off => (tr!("Off"), th().muted),
+        StateKind::Other => (tr!("Set up by another tool"), th().muted),
+        StateKind::Error => (tr!("Failed"), th().red_text),
+        StateKind::PortBusy => (tr!("Port taken"), th().red_text),
+        StateKind::NotInstalled => (tr!("Not installed"), th().muted),
+    }
+}

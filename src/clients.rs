@@ -261,6 +261,35 @@ pub fn all() -> Vec<&'static Client> {
     all_in(&Config::load())
 }
 
+/// The client a session comes from, by the name it gave as it connected (MCP's `clientInfo`, as
+/// in "claude-code 2.1.4" or "claude-ai 0.1.0"): the id of a client the hub knows, or `None`.
+/// The names are the clients' own; words that could be another's are tried after it.
+pub fn identify(client_info: &str) -> Option<&'static str> {
+    const NAMES: &[(&str, &str)] = &[
+        ("claude-code", CLAUDE_CODE),
+        ("claude code", CLAUDE_CODE),
+        // Cursor calls itself "cursor-vscode": before VS Code.
+        ("cursor", "cursor"),
+        // Claude Desktop is "claude-ai".
+        ("claude", "claude-desktop"),
+        ("codex", "codex"),
+        ("visual studio code", "vscode"),
+        ("vscode", "vscode"),
+        ("copilot", "copilot-cli"),
+        ("gemini", "gemini-cli"),
+        ("windsurf", "devin"),
+        ("devin", "devin"),
+        ("antigravity", "antigravity"),
+        ("kiro", "kiro"),
+        ("lm studio", "lm-studio"),
+        ("lm-studio", "lm-studio"),
+        ("lmstudio", "lm-studio"),
+        ("zed", "zed"),
+    ];
+    let name = client_info.to_lowercase();
+    NAMES.iter().find(|(word, _)| name.contains(word)).map(|(_, id)| *id)
+}
+
 pub fn get(id: &str) -> Option<&'static Client> {
     all().into_iter().find(|client| client.id == id)
 }
@@ -878,6 +907,23 @@ pub fn registered_anywhere(app: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_session_s_client_is_known_by_the_name_it_gives() {
+        assert_eq!(identify("claude-code 2.1.4"), Some(CLAUDE_CODE));
+        assert_eq!(identify("claude-ai 0.1.0"), Some("claude-desktop"));
+        assert_eq!(identify("codex-mcp-client 0.46.0"), Some("codex"));
+        assert_eq!(identify("Visual Studio Code 1.105.0"), Some("vscode"));
+        assert_eq!(identify("cursor-vscode 1.0.0"), Some("cursor"));
+        assert_eq!(identify("gemini-cli-mcp-client 0.9"), Some("gemini-cli"));
+        assert_eq!(identify("Zed 0.200"), Some("zed"));
+        assert_eq!(identify("crafthub-check 1.0"), None);
+        // Every id it gives is a client the hub knows.
+        for name in ["claude-code", "claude-ai", "codex", "vscode", "cursor", "copilot", "gemini", "windsurf", "antigravity", "kiro", "lm studio", "zed"] {
+            let id = identify(name).expect("known");
+            assert!(get(id).is_some(), "{id}");
+        }
+    }
 
     const HUB: &str = "/opt/crafthub/crafthub";
 

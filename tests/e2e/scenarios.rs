@@ -282,6 +282,20 @@ fn two_sessions_share_one_engine() {
     let mut names: Vec<&str> = status["sessionNames"].as_array().expect("session names").iter().filter_map(Value::as_str).collect();
     names.sort_unstable();
     assert_eq!(names, ["client-a 1.0", "client-b 1.0"]);
+    // Who uses the engine, for the panel's map: each chat's client, neither working now.
+    let mut chats: Vec<(String, bool, bool)> = status["chats"]
+        .as_array()
+        .expect("the chats")
+        .iter()
+        .map(|chat| (chat["client"].as_str().unwrap_or_default().to_string(), chat["working"] == true, chat["idleFor"].is_u64()))
+        .collect();
+    chats.sort();
+    assert_eq!(chats, [("client-a 1.0".to_string(), false, true), ("client-b 1.0".to_string(), false, true)]);
+    // And the work asked of it in the last hour: the four calls that reached the engine (the two
+    // answered with the notice didn't).
+    let activity = status["activity"].as_array().expect("the activity");
+    assert_eq!(activity.len(), 60);
+    assert_eq!(activity.iter().filter_map(Value::as_u64).sum::<u64>(), 4, "{status}");
 }
 
 fn a_second_server_for_the_same_app_ends_at_once() {
@@ -675,7 +689,21 @@ fn a_session_can_work_apart_on_a_private_engine() {
     }
     let status = hub.status(port).expect("the server answers");
     assert_eq!(status["sessions"], 2, "{status}");
-    assert_eq!(status["workspaces"], json!([{ "name": "w1", "state": "ready", "pid": private, "sessions": 2, "library": null }]), "{status}");
+    let workspace = &status["workspaces"][0];
+    assert_eq!(
+        (&workspace["name"], &workspace["state"], &workspace["pid"], &workspace["sessions"]),
+        (&json!("w1"), &json!("ready"), &json!(private), &json!(2)),
+        "{status}"
+    );
+    // Both have worked in it, a moment ago, and neither is working now.
+    let chats: Vec<(&str, bool, bool)> = workspace["chats"]
+        .as_array()
+        .expect("the chats")
+        .iter()
+        .map(|chat| (chat["client"].as_str().unwrap_or_default(), chat["working"] == true, chat["idleFor"].as_u64().is_some_and(|secs| secs < 60)))
+        .collect();
+    assert_eq!(chats, [("client-a 1.0", false, true), ("client-b 1.0", false, true)], "{status}");
+    assert_eq!(status["chats"], json!([]), "{status}");
     let listed = text_json(&a.tool("workspace_list", json!({})));
     assert_eq!(listed["current"], "w1", "{listed}");
     let counts: Vec<(&str, u64)> =
@@ -831,6 +859,7 @@ fn a_session_goes_back_to_its_workspace_when_the_server_restarts() {
     let after = hub.wait_for_server(port, "both sessions back, one of them in w1", |status| {
         status["sessions"] == 2 && status["workspaces"][0]["name"] == "w1" && status["workspaces"][0]["sessions"] == 1
     });
+    assert_eq!(after["workspaces"][0]["chats"].as_array().map(Vec::len), Some(1), "{after}");
 
     // Its next tool call is told, once, that the workspace came back empty.
     let told =

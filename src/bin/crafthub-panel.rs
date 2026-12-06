@@ -37,120 +37,57 @@ macro_rules! tr {
     };
 }
 
-// ---------------------------------------------------------------- Ink & Jade
+#[path = "../panel/theme.rs"]
+mod theme;
+use theme::th;
 
-/// Fields and the footer (`extreme_bg_color`).
-const INK: Color32 = Color32::from_rgb(0x0B, 0x0B, 0x0C);
-/// The window and its panels (`panel_fill`, `window_fill`).
-const WINDOW: Color32 = Color32::from_rgb(0x10, 0x13, 0x12);
-/// A row of the list, and the summary (`faint_bg_color`).
-const ROW: Color32 = Color32::from_rgb(0x16, 0x1A, 0x18);
-/// Buttons (`widgets.inactive.weak_bg_fill`), and under the pointer.
-const BUTTON: Color32 = Color32::from_rgb(0x1F, 0x24, 0x22);
-const BUTTON_HOVER: Color32 = Color32::from_rgb(0x26, 0x2C, 0x29);
-/// Separators and borders, and a border under the pointer.
-const LINE: Color32 = Color32::from_rgb(0x23, 0x29, 0x26);
-const LINE_HOVER: Color32 = Color32::from_rgb(0x34, 0x3C, 0x38);
-/// Turning something on: Add, Set up, the On dot, with ink text on it (`selection.bg_fill`).
-const JADE: Color32 = Color32::from_rgb(0x1B, 0xA5, 0x72);
-const JADE_HOVER: Color32 = Color32::from_rgb(0x22, 0xB5, 0x7E);
-/// Jade that reads on the dark: On, checks, Turn on.
-const JADE_TEXT: Color32 = Color32::from_rgb(0x3C, 0xC4, 0x8F);
-/// Behind what is on: the clients that are on, the update notice, and its border and buttons.
-const JADE_WASH: Color32 = Color32::from_rgb(0x10, 0x29, 0x1F);
-const JADE_WASH_HOVER: Color32 = Color32::from_rgb(0x14, 0x33, 0x27);
-const JADE_LINE: Color32 = Color32::from_rgb(0x1A, 0x5C, 0x43);
-const WASH_BUTTON: Color32 = Color32::from_rgb(0x18, 0x3A, 0x2C);
-const WASH_BUTTON_HOVER: Color32 = Color32::from_rgb(0x1E, 0x46, 0x36);
-/// Strong text: titles, app names. Also what confirms in a window.
-const IVORY: Color32 = Color32::from_rgb(0xEF, 0xE9, 0xDC);
-const IVORY_HOVER: Color32 = Color32::from_rgb(0xFA, 0xF6, 0xEE);
-/// Body text and labels (`widgets.*.fg_stroke`).
-const TEXT: Color32 = Color32::from_rgb(0xCF, 0xC9, 0xBC);
-/// Taglines, details, Off.
-const MUTED: Color32 = Color32::from_rgb(0x8C, 0x88, 0x7F);
-/// The headings over the columns and the clients.
-const CAPTION: Color32 = Color32::from_rgb(0x61, 0x5E, 0x58);
-/// New, warnings.
-const AMBER: Color32 = Color32::from_rgb(0xE3, 0xB3, 0x41);
-/// Uninstall, errors, a failed check; dimmed for the outline that leads to uninstalling.
-const RED: Color32 = Color32::from_rgb(0xD9, 0x66, 0x5F);
-const RED_HOVER: Color32 = Color32::from_rgb(0xE2, 0x78, 0x71);
-const RED_LINE: Color32 = Color32::from_rgb(0x5D, 0x2F, 0x2D);
-const RED_WASH: Color32 = Color32::from_rgb(0x2A, 0x17, 0x16);
+#[path = "../panel/model.rs"]
+mod model;
+#[path = "../panel/overview.rs"]
+mod overview;
+use overview::Tab;
 
-/// Where the ArtCraft launcher is.
+// ---------------------------------------------------------------- look
+
 const LAUNCHER_URL: &str = "https://getartcraft.com";
 
 /// The type scale. egui's default fonts have one weight: Ubuntu Light, and Hack for numbers.
 const TITLE_SIZE: f32 = 24.0;
-const NAME_SIZE: f32 = 15.5;
 const BODY_SIZE: f32 = 13.0;
 const SMALL_SIZE: f32 = 11.5;
 const CAPTION_SIZE: f32 = 10.5;
 
 /// Puts Ink & Jade in place of egui's own dark look.
-fn ink_and_jade(ctx: &egui::Context) {
-    ctx.set_theme(egui::Theme::Dark);
-    ctx.style_mut_of(egui::Theme::Dark, |style| {
-        use egui::TextStyle;
-        style.text_styles = [
-            (TextStyle::Heading, FontId::proportional(TITLE_SIZE)),
-            (TextStyle::Body, FontId::proportional(BODY_SIZE)),
-            (TextStyle::Button, FontId::proportional(BODY_SIZE)),
-            (TextStyle::Small, FontId::proportional(SMALL_SIZE)),
-            (TextStyle::Monospace, FontId::monospace(BODY_SIZE)),
-        ]
-        .into();
-        style.spacing.item_spacing = vec2(8.0, 6.0);
-        style.spacing.button_padding = vec2(12.0, 6.0);
-        style.spacing.interact_size.y = 26.0;
-        style.spacing.menu_margin = Margin::same(6);
-        // Scroll bars that take their own space, so they never cover a row's buttons.
-        style.spacing.scroll = egui::style::ScrollStyle::solid();
-        style.visuals = visuals();
-    });
-}
-
-fn visuals() -> egui::Visuals {
-    let widget = |fill: Color32, border: Color32, text: Color32| egui::style::WidgetVisuals {
-        bg_fill: fill,
-        weak_bg_fill: fill,
-        bg_stroke: Stroke::new(1.0_f32, border),
-        corner_radius: CornerRadius::same(6),
-        fg_stroke: Stroke::new(1.0_f32, text),
-        // Flat: nothing grows under the pointer.
-        expansion: 0.0,
-    };
-    let mut visuals = egui::Visuals::dark();
-    visuals.widgets.noninteractive = widget(WINDOW, LINE, TEXT);
-    visuals.widgets.inactive = widget(BUTTON, LINE, TEXT);
-    visuals.widgets.hovered = widget(BUTTON_HOVER, LINE_HOVER, IVORY);
-    // Strong text is the pressed widgets' colour: ivory.
-    visuals.widgets.active = widget(BUTTON_HOVER, JADE_TEXT, IVORY);
-    visuals.widgets.open = widget(BUTTON_HOVER, LINE, TEXT);
-    visuals.selection = egui::style::Selection { bg_fill: JADE, stroke: Stroke::new(1.0_f32, JADE_TEXT) };
-    visuals.hyperlink_color = JADE_TEXT;
-    visuals.faint_bg_color = ROW;
-    visuals.extreme_bg_color = INK;
-    visuals.code_bg_color = BUTTON;
-    visuals.warn_fg_color = AMBER;
-    visuals.error_fg_color = RED;
-    visuals.panel_fill = WINDOW;
-    visuals.window_fill = WINDOW;
-    visuals.window_stroke = Stroke::new(1.0_f32, LINE);
-    visuals.window_corner_radius = CornerRadius::same(12);
-    visuals.menu_corner_radius = CornerRadius::same(8);
-    visuals.window_shadow = egui::Shadow::NONE;
-    visuals.popup_shadow = egui::Shadow::NONE;
-    visuals.window_highlight_topmost = false;
-    visuals.indent_has_left_vline = false;
-    visuals
+/// The panel's text sizes and spacing, and egui's widgets in each theme's colours. The theme is
+/// the system's, or the one chosen in the panel.
+fn style_panel(ctx: &egui::Context, chosen: Option<&str>) {
+    for (which, palette, dark) in [(egui::Theme::Light, &theme::LIGHT, false), (egui::Theme::Dark, &theme::DARK, true)] {
+        ctx.style_mut_of(which, |style| {
+            use egui::TextStyle;
+            style.text_styles = [
+                (TextStyle::Heading, FontId::proportional(TITLE_SIZE)),
+                (TextStyle::Body, FontId::proportional(BODY_SIZE)),
+                (TextStyle::Button, FontId::proportional(BODY_SIZE)),
+                (TextStyle::Small, FontId::proportional(SMALL_SIZE)),
+                (TextStyle::Monospace, FontId::monospace(BODY_SIZE)),
+            ]
+            .into();
+            style.spacing.item_spacing = vec2(8.0, 6.0);
+            style.spacing.button_padding = vec2(12.0, 6.0);
+            style.spacing.interact_size.y = 26.0;
+            style.spacing.menu_margin = Margin::same(6);
+            // Scroll bars that take their own space, so they never cover a card's buttons.
+            style.spacing.scroll = egui::style::ScrollStyle::solid();
+            style.visuals = theme::visuals(palette, dark);
+        });
+    }
+    ctx.set_theme(theme::preference(chosen));
+    theme::follow(ctx);
 }
 
 /// A heading in small capitals, over the columns and before the clients.
 fn caption(text: &str) -> RichText {
-    RichText::new(text).size(CAPTION_SIZE).color(CAPTION).extra_letter_spacing(1.2)
+    RichText::new(text).size(CAPTION_SIZE).color(th().caption).extra_letter_spacing(1.2)
 }
 
 fn line_height(ui: &Ui, size: f32) -> f32 {
@@ -170,35 +107,32 @@ enum Look {
     Confirm,
     /// Uninstalling, once asked: solid red.
     Danger,
-    /// The way to uninstalling: a red outline.
-    DangerOutline,
-    /// On the jade of the update notice.
-    OnWash,
-    /// Text only, for putting something away.
-    Quiet,
+    /// On the jade band: a shade deeper than it.
+    OnBand,
+    /// The band's main button: ink, as the icon's lines.
+    Ink,
 }
 
 impl Look {
     /// The fill, the border and the text, as it is and under the pointer.
     fn colors(self, hovered: bool) -> (Color32, Color32, Color32) {
         let none = Color32::TRANSPARENT;
+        let p = th();
         match (self, hovered) {
-            (Look::Plain, false) => (BUTTON, none, TEXT),
-            (Look::Plain, true) => (BUTTON_HOVER, none, IVORY),
-            (Look::Primary, false) => (JADE, none, INK),
-            (Look::Primary, true) => (JADE_HOVER, none, INK),
-            (Look::Outline, false) => (none, JADE, JADE_TEXT),
-            (Look::Outline, true) => (JADE_WASH, JADE_TEXT, JADE_TEXT),
-            (Look::Confirm, false) => (IVORY, none, INK),
-            (Look::Confirm, true) => (IVORY_HOVER, none, INK),
-            (Look::Danger, false) => (RED, none, INK),
-            (Look::Danger, true) => (RED_HOVER, none, INK),
-            (Look::DangerOutline, false) => (none, RED_LINE, RED),
-            (Look::DangerOutline, true) => (RED_WASH, RED, RED),
-            (Look::OnWash, false) => (WASH_BUTTON, none, TEXT),
-            (Look::OnWash, true) => (WASH_BUTTON_HOVER, none, IVORY),
-            (Look::Quiet, false) => (none, none, MUTED),
-            (Look::Quiet, true) => (BUTTON, none, TEXT),
+            (Look::Plain, false) => (p.button, none, p.text),
+            (Look::Plain, true) => (p.button_hover, none, p.strong),
+            (Look::Primary, false) => (p.jade, none, theme::INK),
+            (Look::Primary, true) => (p.jade_hover, none, theme::INK),
+            (Look::Outline, false) => (p.wash, none, p.jade_text),
+            (Look::Outline, true) => (p.wash_hover, none, p.jade_text),
+            (Look::Confirm, false) => (p.strong, none, p.window),
+            (Look::Confirm, true) => (p.strong_hover, none, p.window),
+            (Look::Danger, false) => (p.red, none, p.window),
+            (Look::Danger, true) => (p.red_hover, none, p.window),
+            (Look::OnBand, false) => (theme::BAND_SOFT, none, theme::INK),
+            (Look::OnBand, true) => (theme::BAND_SOFT_HOVER, none, theme::INK),
+            (Look::Ink, false) => (theme::INK, none, theme::IVORY),
+            (Look::Ink, true) => (Color32::from_rgb(0x22, 0x22, 0x24), none, theme::IVORY),
         }
     }
 }
@@ -239,18 +173,14 @@ impl Flat {
 
 impl egui::Widget for Flat {
     fn ui(self, ui: &mut Ui) -> egui::Response {
-        let galley = ui.painter().layout_no_wrap(self.text.clone(), FontId::proportional(self.size), TEXT);
+        let galley = ui.painter().layout_no_wrap(self.text.clone(), FontId::proportional(self.size), th().text);
         let size = vec2((galley.size().x + 2.0 * self.padding).max(self.min_width), self.height);
         let (rect, response) = ui.allocate_exact_size(size, Sense::click());
         let enabled = ui.is_enabled();
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, &self.text));
         if ui.is_rect_visible(rect) {
-            let (mut fill, mut border, mut text) = self.look.colors(enabled && (response.hovered() || response.has_focus()));
-            if !enabled {
-                // Ink text would vanish into its dimmed fill: it takes the fill's own colour instead.
-                let faded = if text == INK { fill.gamma_multiply(0.8) } else { text.gamma_multiply(0.45) };
-                (fill, border, text) = (fill.gamma_multiply(0.45), border.gamma_multiply(0.45), faded);
-            }
+            // Disabled, egui fades it as it does everything disabled.
+            let (fill, border, text) = self.look.colors(enabled && (response.hovered() || response.has_focus()));
             let painter = ui.painter();
             painter.rect(rect, CornerRadius::same(6), fill, Stroke::new(1.0_f32, border), StrokeKind::Inside);
             painter.galley_with_override_text_color(rect.center() - galley.size() / 2.0, galley, text);
@@ -266,18 +196,12 @@ fn paint_check(painter: &egui::Painter, center: Pos2, width: f32, color: Color32
     painter.add(egui::Shape::line(points, Stroke::new(1.4_f32, color)));
 }
 
-/// A faint ring with a jade arc going round it: something is being done.
-fn spinner(ui: &mut Ui, size: f32) {
-    let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
-    paint_spinner(ui, rect.center(), size / 2.0 - 1.5, (size / 10.0).max(1.5));
-}
-
 fn paint_spinner(ui: &Ui, center: Pos2, radius: f32, width: f32) {
     ui.ctx().request_repaint();
-    ui.painter().circle_stroke(center, radius, Stroke::new(width, LINE_HOVER));
+    ui.painter().circle_stroke(center, radius, Stroke::new(width, th().line_hover));
     let start = ui.input(|input| input.time) as f32 * std::f32::consts::TAU * 0.8;
     let arc = (0..=16).map(|step| start + step as f32 / 16.0 * 1.7).map(|angle| center + radius * vec2(angle.cos(), angle.sin())).collect();
-    ui.painter().add(egui::Shape::line(arc, Stroke::new(width, JADE_TEXT)));
+    ui.painter().add(egui::Shape::line(arc, Stroke::new(width, th().jade_text)));
 }
 
 /// A status dot: filled, or a ring for what is off.
@@ -288,78 +212,6 @@ fn dot(ui: &mut Ui, color: Color32, ring: bool) {
     } else {
         ui.painter().circle_filled(rect.center(), 4.5, color);
     }
-}
-
-/// One AI client at the top: jade with a tick when the apps are registered with it, and saying so
-/// when it is no longer on this computer.
-fn client_chip(ui: &mut Ui, client: &ClientRow) -> egui::Response {
-    let painter = ui.painter().clone();
-    let name = painter.layout_no_wrap(client.name.to_string(), FontId::proportional(BODY_SIZE), TEXT);
-    let note = (!client.found).then(|| painter.layout_no_wrap(tr!("not installed"), FontId::proportional(SMALL_SIZE), CAPTION));
-    let tick = if client.enabled { 16.0 } else { 0.0 };
-    let (rect, response) = ui.allocate_exact_size(vec2(client_chip_width(ui, client), 27.0), Sense::click());
-    let enabled = ui.is_enabled();
-    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, client.enabled, client.name));
-    let hovered = enabled && response.hovered();
-    let fade = |color: Color32| if enabled { color } else { color.gamma_multiply(0.6) };
-    let radius = CornerRadius::same(14);
-    if client.enabled {
-        painter.rect(rect, radius, fade(if hovered { JADE_WASH_HOVER } else { JADE_WASH }), Stroke::new(1.0_f32, fade(JADE)), StrokeKind::Inside);
-    } else {
-        painter.rect_filled(rect, radius, fade(if hovered { BUTTON_HOVER } else { BUTTON }));
-    }
-    let mut x = rect.left() + 12.0;
-    if client.enabled {
-        paint_check(&painter, pos2(x + 5.0, rect.center().y), 9.0, fade(JADE_TEXT));
-        x += tick;
-    }
-    let name_width = name.size().x;
-    painter.galley_with_override_text_color(pos2(x, rect.center().y - name.size().y / 2.0), name, fade(TEXT));
-    if let Some(note) = note {
-        let at = pos2(x + name_width + 8.0, rect.center().y - note.size().y / 2.0);
-        painter.galley_with_override_text_color(at, note, fade(MUTED));
-    }
-    response
-}
-
-/// How wide a client's chip is.
-fn client_chip_width(ui: &Ui, client: &ClientRow) -> f32 {
-    let measure = |text: String, size: f32| ui.painter().layout_no_wrap(text, FontId::proportional(size), TEXT).size().x;
-    let tick = if client.enabled { 16.0 } else { 0.0 };
-    let note = if client.found { 0.0 } else { 8.0 + measure(tr!("not installed"), SMALL_SIZE) };
-    12.0 + tick + measure(client.name.to_string(), BODY_SIZE) + note + 12.0
-}
-
-/// A chip after the clients: an outline, with a plus for the one that adds clients, lit while its
-/// list is open.
-fn outline_chip(ui: &mut Ui, label: &str, plus: bool, open: bool) -> egui::Response {
-    let painter = ui.painter().clone();
-    let plus = plus.then(|| painter.layout_no_wrap("+".to_string(), FontId::proportional(15.0), MUTED));
-    let text = painter.layout_no_wrap(label.to_string(), FontId::proportional(BODY_SIZE), TEXT);
-    let (rect, response) = ui.allocate_exact_size(vec2(outline_chip_width(ui, label, plus.is_some()), 27.0), Sense::click());
-    let enabled = ui.is_enabled();
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
-    let lit = enabled && (open || response.hovered());
-    let fade = |color: Color32| if enabled { color } else { color.gamma_multiply(0.6) };
-    let fill = if lit { BUTTON_HOVER } else { Color32::TRANSPARENT };
-    painter.rect(rect, CornerRadius::same(14), fill, Stroke::new(1.0_f32, fade(LINE_HOVER)), StrokeKind::Inside);
-    let mut x = rect.left() + 10.0;
-    if let Some(plus) = plus {
-        let plus_width = plus.size().x;
-        painter.galley_with_override_text_color(pos2(x, rect.center().y - plus.size().y / 2.0), plus, fade(if lit { TEXT } else { MUTED }));
-        x += plus_width + 5.0;
-    } else {
-        x += 2.0;
-    }
-    painter.galley_with_override_text_color(pos2(x, rect.center().y - text.size().y / 2.0), text, fade(if lit { IVORY } else { TEXT }));
-    response
-}
-
-/// How wide an outline chip is.
-fn outline_chip_width(ui: &Ui, label: &str, plus: bool) -> f32 {
-    let measure = |text: String, size: f32| ui.painter().layout_no_wrap(text, FontId::proportional(size), TEXT).size().x;
-    let plus = if plus { measure("+".to_string(), 15.0) + 5.0 } else { 2.0 };
-    10.0 + plus + measure(label.to_string(), BODY_SIZE) + 12.0
 }
 
 /// A path with the home folder written `~`, and cut at the front, where it matters least, when it
@@ -386,60 +238,6 @@ fn label_up_to(ui: &mut Ui, max_width: f32, text: RichText) -> egui::Response {
         ui.label(text)
     })
     .inner
-}
-
-// ---------------------------------------------------------------- the list's measures
-
-/// A row: its height, the space between rows, the margin inside it, and the app's colour bar.
-const ROW_HEIGHT: f32 = 58.0;
-/// A row in a narrow window, on two lines.
-const COMPACT_ROW_HEIGHT: f32 = 92.0;
-const ROW_GAP: f32 = 4.0;
-const ROW_PAD: f32 = 12.0;
-const BAR_WIDTH: f32 = 3.0;
-/// The columns, and the space between them.
-const APP_WIDTH: f32 = 208.0;
-const FILES_WIDTH: f32 = 222.0;
-const PORT_WIDTH: f32 = 76.0;
-const STATE_WIDTH: f32 = 156.0;
-const GAP: f32 = 12.0;
-/// The row's buttons: ⋯, Diagnose and the main one.
-const ACTIONS_WIDTH: f32 = 29.0 + 6.0 + 78.0 + 6.0 + 84.0;
-/// In a narrow window the app and file columns give way down to this, then a row takes two lines.
-const NARROW_WIDTH: f32 = 140.0;
-/// On two lines, the port has its heading before it.
-const PORT_HEADING_WIDTH: f32 = 44.0;
-
-/// Where the columns are across a row: the same for the headings and every row.
-#[derive(Clone, Copy)]
-struct Columns {
-    width: f32,
-    /// Two lines a row: the name, the state and the buttons, then the files and the port under them.
-    compact: bool,
-    app: (f32, f32),
-    files: (f32, f32),
-    port: f32,
-    state: f32,
-}
-
-impl Columns {
-    fn new(available: f32) -> Columns {
-        let lead = ROW_PAD + BAR_WIDTH + GAP;
-        let fixed = lead + PORT_WIDTH + STATE_WIDTH + ACTIONS_WIDTH + 4.0 * GAP + ROW_PAD;
-        if available < fixed + 2.0 * NARROW_WIDTH {
-            // Below this the list scrolls sideways.
-            let width = available.max(lead + NARROW_WIDTH + STATE_WIDTH + ACTIONS_WIDTH + 2.0 * GAP + ROW_PAD);
-            let state = width - ROW_PAD - ACTIONS_WIDTH - GAP - STATE_WIDTH;
-            let port = width - ROW_PAD - PORT_WIDTH;
-            let files = port - PORT_HEADING_WIDTH - GAP - lead;
-            return Columns { width, compact: true, app: (lead, state - GAP - lead), files: (lead, files), port, state };
-        }
-        let scale = ((available - fixed) / (APP_WIDTH + FILES_WIDTH)).min(1.0);
-        let (app, files) = ((APP_WIDTH * scale).max(NARROW_WIDTH), (FILES_WIDTH * scale).max(NARROW_WIDTH));
-        let files_x = lead + app + GAP;
-        let port = files_x + files + GAP;
-        Columns { width: available.max(fixed + app + files), compact: false, app: (lead, app), files: (files_x, files), port, state: port + PORT_WIDTH + GAP }
-    }
 }
 
 /// A part of a row: from `x` across it, `width` wide, with content `height` high centred in it.
@@ -639,6 +437,8 @@ enum Job {
     MoveAndTurnOn(String, u16),
     /// Keeps the panel's language, by its code, in the hub's settings.
     SetLanguage(String),
+    /// Keeps the panel's theme (`light`, `dark`, or none for the system's) in the hub's settings.
+    SetTheme(Option<String>),
     SetUpNew,
     AllOn,
     AllOff,
@@ -961,6 +761,14 @@ fn run(job: Job, shared: &Mutex<Shared>, ctx: &egui::Context) {
             });
             (saved.map(|()| None), tr!("The language couldn't be kept for next time."))
         }
+        Job::SetTheme(theme) => {
+            let saved = crafthub::config::lock().and_then(|_lock| {
+                let mut config = Config::load();
+                config.theme = theme;
+                config.save()
+            });
+            (saved.map(|()| None), tr!("The theme couldn't be kept for next time."))
+        }
         Job::Uninstall => unreachable!("handled above"),
         Job::SetClient(id, on) => {
             let client = clients::get(id);
@@ -1104,8 +912,16 @@ struct Panel {
     jobs: Sender<Job>,
     /// The hub's icon, for the header.
     icon: Option<egui::TextureHandle>,
-    /// Where the columns were last drawn, for the headings over them.
-    columns: Option<Columns>,
+    /// The tab open under the band.
+    tab: Tab,
+    /// The assistant under the pointer on the map, whose lines stand out.
+    focus: Option<String>,
+    /// The app the Details open on, when a card was clicked.
+    details_focus: Option<String>,
+    /// The note shown at the bottom, and since when.
+    note_seen: Option<(String, Instant)>,
+    /// The theme chosen in the panel: `light`, `dark`, or none for the system's.
+    theme: Option<String>,
     /// Port fields being edited, by app: what is typed so far.
     ports: HashMap<String, String>,
     custom: Option<CustomForm>,
@@ -1136,7 +952,7 @@ struct Panel {
 impl Panel {
     fn new(cc: &eframe::CreationContext<'_>) -> Panel {
         lang::choose(&lang::initial());
-        ink_and_jade(&cc.egui_ctx);
+        style_panel(&cc.egui_ctx, Config::load().theme.as_deref());
         let icon = decode_png(include_bytes!("../../assets/icons/linux/hicolor/96x96/apps/craft-mcp-hub.png")).map(|(rgba, width, height)| {
             let image = egui::ColorImage::from_rgba_unmultiplied([width as usize, height as usize], &rgba);
             let smooth = egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR };
@@ -1168,7 +984,11 @@ impl Panel {
             shared,
             jobs,
             icon,
-            columns: None,
+            tab: Tab::Overview,
+            focus: None,
+            details_focus: None,
+            note_seen: None,
+            theme: std::env::var("CRAFTHUB_PANEL_THEME").ok().filter(|_| scene.is_some()).or_else(|| Config::load().theme),
             ports: HashMap::new(),
             custom: None,
             root_edit: None,
@@ -1185,6 +1005,8 @@ impl Panel {
             shot_requested: false,
         };
         if let Some(scene) = &scene {
+            cc.egui_ctx.set_theme(theme::preference(panel.theme.as_deref()));
+            theme::follow(&cc.egui_ctx);
             demo::arrange(&mut panel, &cc.egui_ctx, scene);
         }
         if let Some(id) = diagnose {
@@ -1197,318 +1019,22 @@ impl Panel {
         let _ = self.jobs.send(job);
     }
 
-    /// The icon, the name and what the hub does, how many apps are on, and the AI clients. Under
-    /// them, on the first run, the button that sets every app up, and the update notice.
-    #[allow(clippy::too_many_arguments)]
-    fn header(&mut self, ui: &mut Ui, rows: &[&Row], loaded: bool, new_apps: usize, client_rows: &[ClientRow], newer: Option<&Newer>, busy: bool) {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 15.0;
-            if let Some(icon) = &self.icon {
-                ui.add(egui::Image::new((icon.id(), vec2(46.0, 46.0))));
-            }
-            ui.vertical(|ui| {
-                // Room for the summary at the right; the description wraps in a narrow window.
-                ui.set_max_width((ui.available_width() - 230.0).max(160.0));
-                ui.spacing_mut().item_spacing.y = 1.0;
-                ui.label(RichText::new("Craft MCP Hub").size(TITLE_SIZE).color(IVORY));
-                ui.label(
-                    RichText::new(tr!("One windowless server per app, shared by every AI client session. Closing this window stops nothing.")).color(MUTED),
-                );
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| match (loaded, rows.is_empty()) {
-                (false, _) => pill(ui, MUTED, &tr!("Looking for apps…")),
-                (true, true) => pill(ui, MUTED, &tr!("No apps yet")),
-                (true, false) => summary(ui, rows),
-            });
-        });
-        ui.add_space(10.0);
-        // The AI clients the apps are registered with, as chips that take them out again: as many
-        // as fit on the line, then +N for the rest. + Add more, always at the end, lists the other
-        // clients the hub knows, those on this computer first.
-        let hover = |client: &ClientRow| match (client.enabled, client.needs_restart) {
-            (true, _) => tr!("Take the hub's servers out of {client}", client = client.name),
-            (false, true) => tr!("Register the apps that are on with {client} (restart it afterwards)", client = client.name),
-            (false, false) => tr!("Register the apps that are on with {client}", client = client.name),
-        };
-        let (enabled, others): (Vec<&ClientRow>, Vec<&ClientRow>) = client_rows.iter().partition(|client| client.enabled);
-        let (found, missing): (Vec<&ClientRow>, Vec<&ClientRow>) = others.into_iter().partition(|client| client.found);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-            ui.label(caption(&tr!("AI CLIENTS")));
-            if loaded && enabled.is_empty() && found.is_empty() {
-                ui.label(RichText::new(tr!("none found on this computer")).color(CAPTION));
-            }
-            let gap = ui.spacing().item_spacing.x;
-            let label = if enabled.is_empty() { tr!("Add a client") } else { tr!("Add more") };
-            let room = ui.available_width() - outline_chip_width(ui, &label, true) - gap;
-            let widths: Vec<f32> = enabled.iter().map(|client| client_chip_width(ui, client) + gap).collect();
-            let fitting = if widths.iter().sum::<f32>() <= room {
-                enabled.len()
-            } else {
-                // Room for +N as well, N being at most all of them.
-                let room = room - outline_chip_width(ui, &format!("+{}", enabled.len()), false) - gap;
-                let mut used = 0.0;
-                widths
-                    .iter()
-                    .take_while(|width| {
-                        used += **width;
-                        used <= room
-                    })
-                    .count()
-            };
-            let (chips, rest) = enabled.split_at(fitting);
-            for client in chips {
-                let chip = ui
-                    .add_enabled_ui(!busy, |ui| client_chip(ui, client))
-                    .inner
-                    .on_hover_text(hover(client))
-                    .on_disabled_hover_text(tr!("Busy: wait for what the hub is doing"));
-                if chip.clicked() {
-                    self.send(Job::SetClient(client.id, false));
-                }
-            }
-            if !rest.is_empty() {
-                let id = egui::Id::new("hidden clients");
-                let open = ui.memory(|memory| memory.is_popup_open(id));
-                let names: Vec<&str> = rest.iter().map(|client| client.name).collect();
-                let count = ui
-                    .add_enabled_ui(!busy, |ui| outline_chip(ui, &format!("+{}", rest.len()), false, open))
-                    .inner
-                    .on_hover_text(and_list(&names))
-                    .on_disabled_hover_text(tr!("Busy: wait for what the hub is doing"));
-                if count.clicked() {
-                    ui.memory_mut(|memory| memory.toggle_popup(id));
-                }
-                popup(ui, id, &count, count.rect.left_bottom() + vec2(0.0, 6.0), egui::Align2::LEFT_TOP, 300.0, |ui| {
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        ui.add_space(12.0);
-                        ui.label(caption(&tr!("ALSO REGISTERED WITH")));
-                    });
-                    ui.add_space(4.0);
-                    for client in rest {
-                        let note = (!client.found).then(|| tr!("not installed"));
-                        if menu_item(ui, client.name, TEXT, note.as_deref(), true).on_hover_text(hover(client)).clicked() {
-                            self.send(Job::SetClient(client.id, false));
-                        }
-                    }
-                    ui.add_space(4.0);
-                });
-            }
-            let id = egui::Id::new("more clients");
-            let open = ui.memory(|memory| memory.is_popup_open(id));
-            let more = ui
-                .add_enabled_ui(!busy, |ui| outline_chip(ui, &label, true, open))
-                .inner
-                .on_hover_text(tr!("The other AI clients the hub knows, and the way to add one it doesn't"))
-                .on_disabled_hover_text(tr!("Busy: wait for what the hub is doing"));
-            if more.clicked() {
-                ui.memory_mut(|memory| memory.toggle_popup(id));
-            }
-            popup(ui, id, &more, more.rect.left_bottom() + vec2(0.0, 6.0), egui::Align2::LEFT_TOP, 340.0, |ui| {
-                // Turning one on writes its settings file, so the note says which.
-                for (heading, clients) in [(tr!("ON THIS COMPUTER"), &found), (tr!("NOT FOUND ON THIS COMPUTER"), &missing)] {
-                    if clients.is_empty() {
-                        continue;
-                    }
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        ui.add_space(12.0);
-                        ui.label(caption(&heading));
-                    });
-                    ui.add_space(4.0);
-                    for client in clients {
-                        if menu_item(ui, client.name, TEXT, Some(&client.file), true).on_hover_text(hover(client)).clicked() {
-                            self.send(Job::SetClient(client.id, true));
-                        }
-                    }
-                    ui.separator();
-                }
-                let note = tr!("copies what to ask your AI, so it sets itself up");
-                if menu_item(ui, &tr!("Another client…"), TEXT, Some(&note), true).clicked() {
-                    ui.ctx().copy_text(tr!("Run `crafthub guide` and set Craft MCP Hub up for yourself."));
-                    lock(&self.shared).note = Some(Note::done(
-                        tr!("Copied what to ask your AI."),
-                        tr!("Paste it into a session of the AI client you want: it reads the hub's guide and sets itself up."),
-                    ));
-                }
-            });
-        });
-        if self.first_run {
-            ui.add_space(10.0);
-            self.first_run_card(ui, new_apps, busy);
-        }
-        if let Some(newer) = newer {
-            ui.add_space(10.0);
-            self.newer_notice(ui, newer);
-        }
-    }
-
-    /// Says that a newer version is out, with a way to its release page on GitHub.
-    fn newer_notice(&mut self, ui: &mut Ui, newer: &Newer) {
-        egui::Frame::new()
-            .fill(JADE_WASH)
-            .stroke(Stroke::new(1.0_f32, JADE_LINE))
-            .corner_radius(8)
-            .inner_margin(Margin { left: 15, right: 7, top: 7, bottom: 7 })
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    ui.label(RichText::new(tr!("Craft MCP Hub {version} is available", version = newer.version)).color(IVORY));
-                    ui.label(RichText::new(tr!("you have {version}", version = crafthub::VERSION)).size(SMALL_SIZE).color(MUTED));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.add(Flat::new(tr!("Later"), Look::Quiet).height(28.0)).on_hover_text(tr!("Hide this until the panel is opened again")).clicked() {
-                            self.newer_dismissed = true;
-                        }
-                        if ui.add(Flat::new(tr!("Copy the update command"), Look::OnWash).height(28.0)).on_hover_text(update_check::how_to_update()).clicked() {
-                            ui.ctx().copy_text(update_check::how_to_update().to_string());
-                            lock(&self.shared).note = Some(Note::done(tr!("Update command copied."), tr!("Paste it into a terminal, then come back here.")));
-                        }
-                        if ui.add(Flat::new(tr!("See what's new"), Look::OnWash).height(28.0)).on_hover_text(&newer.url).clicked() {
-                            ui.ctx().open_url(egui::OpenUrl::new_tab(&newer.url));
-                        }
-                    });
-                });
-            });
-    }
-
-    /// The headings over the columns.
-    fn headings(&self, ui: &mut Ui, columns: &Columns) {
-        // Two-line rows say what each value is next to it instead.
-        if columns.compact {
-            return;
-        }
-        let (rect, _) = ui.allocate_exact_size(vec2(columns.width, 14.0), Sense::hover());
-        for (x, text) in [(columns.app.0, tr!("APP")), (columns.files.0, tr!("FILES IT MAY USE")), (columns.port, tr!("PORT")), (columns.state, tr!("STATE"))] {
-            let mut cell = cell(ui, rect, x, 200.0, rect.height(), Layout::left_to_right(Align::Center));
-            cell.label(caption(&text));
-        }
-    }
-
-    /// One app: its name, the files it may use, its port, what it is doing, and its buttons.
-    fn app_row(&mut self, ui: &mut Ui, columns: &Columns, row: &Row, busy: Option<&Busy>, check: Option<&CheckResult>) {
-        let (app, state) = (&row.app, &row.state);
-        let height = if columns.compact { COMPACT_ROW_HEIGHT } else { ROW_HEIGHT };
-        let (rect, _) = ui.allocate_exact_size(vec2(columns.width, height), Sense::hover());
-        if !ui.is_rect_visible(rect) {
-            return;
-        }
-        // While the worker is on this app, its row shows a spinner and its buttons wait.
-        let working = busy.filter(|busy| busy.app.as_deref() == Some(app.id.as_str()));
-        let wait = working.is_some();
-        // On two lines, the files and the port go on the second.
-        let (first, second) = match columns.compact {
-            true => (rect.with_max_y(rect.top() + 50.0), rect.with_min_y(rect.top() + 46.0)),
-            false => (rect, rect),
-        };
-        ui.painter().rect_filled(rect, CornerRadius::same(8), ROW);
-        let bar = Rect::from_center_size(pos2(rect.left() + ROW_PAD + BAR_WIDTH / 2.0, rect.center().y), vec2(BAR_WIDTH, rect.height() - 28.0));
-        ui.painter().rect_filled(bar, CornerRadius::same(2), Color32::from_rgb(app.color[0], app.color[1], app.color[2]));
-
-        let top_down = Layout::top_down(Align::Min);
-        let inline = Layout::left_to_right(Align::Center);
-        let two_lines = |ui: &Ui, first: f32| line_height(ui, first) + 2.0 + line_height(ui, SMALL_SIZE);
-
-        // The name may run a little into the space after its column, as long words do.
-        let height = two_lines(ui, NAME_SIZE);
-        let mut name = cell(ui, first, columns.app.0, columns.app.1 + GAP / 2.0, height, top_down);
-        name.spacing_mut().item_spacing.y = 2.0;
-        name.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            ui.label(RichText::new(&app.name).size(NAME_SIZE).color(IVORY));
-            match app.origin {
-                Origin::Custom => drop(ui.label(RichText::new(tr!("custom")).size(SMALL_SIZE).color(MUTED))),
-                Origin::Community => drop(ui.label(RichText::new(tr!("community")).size(SMALL_SIZE).color(MUTED))),
-                Origin::Official => {}
-            }
-        });
-        let tagline = if app.live.is_some() {
-            tr!("The app, open on your screen")
-        } else if app.tagline.is_empty() {
-            app.id.clone()
-        } else {
-            app.tagline.clone()
-        };
-        name.label(RichText::new(&tagline).size(SMALL_SIZE).color(MUTED)).on_hover_text(&tagline);
-
-        let mut files = cell(ui, second, columns.files.0, columns.files.1, second.height(), inline);
-        if columns.compact && app.configured && (app.profile.library || app.confinable()) {
-            files.label(caption(&if app.profile.library { tr!("LIBRARY") } else { tr!("FILES IT MAY USE") }));
-        }
-        self.files_value(&mut files, app, state, wait);
-
-        if columns.compact {
-            let x = columns.port - PORT_HEADING_WIDTH;
-            let mut port = cell(ui, second, x, PORT_WIDTH + PORT_HEADING_WIDTH, second.height(), Layout::right_to_left(Align::Center));
-            self.port_field(&mut port, app, wait);
-            port.label(caption(&tr!("PORT")));
-        } else {
-            let mut port = cell(ui, rect, columns.port, PORT_WIDTH, ROW_HEIGHT, inline);
-            self.port_field(&mut port, app, wait);
-        }
-
-        if let Some(busy) = working {
-            let mut status = cell(ui, first, columns.state, STATE_WIDTH, line_height(ui, BODY_SIZE), inline);
-            status.spacing_mut().item_spacing.x = 8.0;
-            spinner(&mut status, 12.0);
-            status.label(RichText::new(&busy.doing).color(TEXT));
-        } else {
-            let detail = row_detail(row, check);
-            let height = if detail.is_some() { two_lines(ui, BODY_SIZE) } else { line_height(ui, BODY_SIZE) };
-            let mut status = cell(ui, first, columns.state, STATE_WIDTH, height, top_down);
-            status.spacing_mut().item_spacing.y = 2.0;
-            status.horizontal(|ui| status_head(ui, state));
-            match detail {
-                Some(Detail::Text(text, tip)) => {
-                    let label = status.label(RichText::new(text).size(SMALL_SIZE).color(MUTED));
-                    if !tip.is_empty() {
-                        label.on_hover_text(tip);
-                    }
-                }
-                Some(Detail::Check { ok, short, text }) => {
-                    status.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 5.0;
-                        if ok {
-                            let (rect, _) = ui.allocate_exact_size(vec2(9.0, 12.0), Sense::hover());
-                            paint_check(ui.painter(), rect.center(), 8.0, JADE_TEXT);
-                        } else {
-                            ui.label(RichText::new("×").size(SMALL_SIZE).color(RED));
-                        }
-                        ui.label(RichText::new(short).size(SMALL_SIZE).color(if ok { JADE_TEXT } else { RED })).on_hover_text(text);
-                    });
-                }
-                Some(Detail::Fix { label, job, tip }) => {
-                    let link = link(&mut status, &label, SMALL_SIZE);
-                    let link = if tip.is_empty() { link } else { link.on_hover_text(tip) };
-                    if link.clicked() {
-                        self.send(job);
-                    }
-                }
-                None => {}
-            }
-        }
-
-        let actions_x = columns.state + STATE_WIDTH + GAP;
-        let mut actions = cell(ui, first, actions_x, columns.width - actions_x - ROW_PAD, first.height(), Layout::right_to_left(Align::Center));
-        self.actions(&mut actions, row, wait);
-    }
-
     /// What the engine works on: the open library with its Release button, or the folders it may
     /// use with their Change button.
     fn files_value(&mut self, ui: &mut Ui, app: &App, state: &AppState, busy: bool) {
         ui.spacing_mut().item_spacing.x = 8.0;
-        let none = |ui: &mut Ui| drop(ui.label(RichText::new("—").color(MUTED)));
+        let none = |ui: &mut Ui| drop(ui.label(RichText::new("—").color(th().muted)));
         if !app.configured {
             return none(ui);
         }
         // The text gives way to its button, which stays at the column's right edge.
-        let button_room = |ui: &Ui, text: &str| ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(12.0), TEXT).size().x + 14.0 + 8.0;
+        let button_room = |ui: &Ui, text: &str| ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(12.0), th().text).size().x + 14.0 + 8.0;
         if app.profile.library {
             match &state.library {
                 Some(library) => {
                     let name = std::path::Path::new(library).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| library.clone());
                     let room = ui.available_width() - button_room(ui, &tr!("Release"));
-                    label_up_to(ui, room, RichText::new(tr!("Library: {name}", name = name)).color(TEXT)).on_hover_text(library);
+                    label_up_to(ui, room, RichText::new(tr!("Library: {name}", name = name)).color(th().text)).on_hover_text(library);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
                             .add_enabled(!busy, Flat::new(tr!("Release"), Look::Plain).small())
@@ -1519,7 +1045,9 @@ impl Panel {
                         }
                     });
                 }
-                None => drop(ui.label(RichText::new(tr!("Library: none open")).color(MUTED)).on_hover_text(tr!("The AI client opens the library it needs"))),
+                None => {
+                    drop(ui.label(RichText::new(tr!("Library: none open")).color(th().muted)).on_hover_text(tr!("The AI client opens the library it needs")))
+                }
             }
         } else if let Some(files) = app.files() {
             let room = ui.available_width() - button_room(ui, &tr!("Change…"));
@@ -1536,16 +1064,16 @@ impl Panel {
                         None => (tr!("Any file you can open"), tr!("Not restricted: an AI client can have this engine open or save any file you can.")),
                     };
                     let tip = saving.map_or(tip.clone(), |saving| format!("{tip} {saving}"));
-                    label_up_to(ui, room, RichText::new(label).color(AMBER)).on_hover_text(tip);
+                    label_up_to(ui, room, RichText::new(label).color(th().amber_text)).on_hover_text(tip);
                 }
-                [only] => drop(label_up_to(ui, room, RichText::new(only).color(TEXT)).on_hover_text(only)),
+                [only] => drop(label_up_to(ui, room, RichText::new(only).color(th().text)).on_hover_text(only)),
                 [first, more @ ..] => {
                     let tip = [Some(files.folders.join("\n")), saving].into_iter().flatten().collect::<Vec<_>>().join("\n");
                     // The count has its own place, so it stays when the first folder is cut short.
                     let count = format!("+{}", more.len());
-                    let count_width = ui.painter().layout_no_wrap(count.clone(), FontId::proportional(BODY_SIZE), TEXT).size().x + 8.0;
-                    label_up_to(ui, room - count_width, RichText::new(first).color(TEXT)).on_hover_text(&tip);
-                    ui.label(RichText::new(count).color(TEXT)).on_hover_text(&tip);
+                    let count_width = ui.painter().layout_no_wrap(count.clone(), FontId::proportional(BODY_SIZE), th().text).size().x + 8.0;
+                    label_up_to(ui, room - count_width, RichText::new(first).color(th().text)).on_hover_text(&tip);
+                    ui.label(RichText::new(count).color(th().text)).on_hover_text(&tip);
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1571,7 +1099,7 @@ impl Panel {
     /// The port, in a field: typed, then taken on Enter or when the field is left.
     fn port_field(&mut self, ui: &mut Ui, app: &App, busy: bool) {
         if app.port == 0 || !app.installed() {
-            ui.label(RichText::new("—").color(MUTED));
+            ui.label(RichText::new("—").color(th().muted));
             return;
         }
         let mut text = self.ports.get(&app.id).cloned().unwrap_or_else(|| app.port.to_string());
@@ -1579,7 +1107,7 @@ impl Panel {
             !busy,
             egui::TextEdit::singleline(&mut text)
                 .font(FontId::monospace(BODY_SIZE))
-                .text_color(IVORY)
+                .text_color(th().strong)
                 .margin(Margin::symmetric(9, 5))
                 .desired_width(45.0)
                 .char_limit(5),
@@ -1597,98 +1125,6 @@ impl Panel {
         } else {
             self.ports.remove(&app.id);
         }
-    }
-
-    /// The row's buttons, added from the right edge inwards so the main one lines up in every row:
-    /// ⋯, Diagnose, and the one that turns the app on or off.
-    fn actions(&mut self, ui: &mut Ui, row: &Row, wait: bool) {
-        let (app, state) = (&row.app, &row.state);
-        ui.spacing_mut().item_spacing.x = 6.0;
-        // Green means turning on: solid for adding, an outline for turning on again. On the first
-        // run, Set up everything is the one solid button, and each row's Add steps back to an outline.
-        let add = if self.first_run { Look::Outline } else { Look::Primary };
-        let (text, look, job) = match state.kind {
-            StateKind::New => (tr!("Add"), add, Job::Add(app.id.clone())),
-            StateKind::Off | StateKind::Other | StateKind::NotInstalled => (tr!("Turn on"), Look::Outline, Job::TurnOn(app.id.clone())),
-            _ => (tr!("Turn off"), Look::Plain, Job::TurnOff(app.id.clone())),
-        };
-        if ui.add_enabled(!wait && app.available(), Flat::new(text, look).min_width(84.0)).clicked() {
-            self.send(job);
-        }
-        if ui.add_enabled(!wait, Flat::new(tr!("Diagnose"), Look::Plain)).clicked() {
-            self.diagnose(&app.id);
-        }
-        let on = state.is_on();
-        let custom = app.origin == Origin::Custom;
-        let live = app.live.is_some();
-        // The app's tool can also drive the app open on the screen, and that isn't set up yet.
-        let can_go_live = app.can_go_live() && app.configured && app.installed() && !row.live_set_up;
-        if !(on || custom || live || can_go_live) {
-            return;
-        }
-        let more = ui.add_enabled(!wait, Flat::new("···", Look::Plain).padding(8.0).min_width(29.0)).on_hover_text(tr!("More"));
-        let menu = egui::Id::new(("more", &app.id));
-        if more.clicked() {
-            ui.memory_mut(|memory| memory.toggle_popup(menu));
-        }
-        more_menu(ui, menu, &more, |ui| {
-            if on {
-                if menu_item(ui, &tr!("Restart the server"), TEXT, None, true).clicked() {
-                    self.send(Job::Restart(app.id.clone()));
-                }
-                if menu_item(ui, &tr!("Add to every AI client"), TEXT, None, true).on_hover_text(tr!("Register it with every AI client that is on")).clicked() {
-                    self.send(Job::TurnOn(app.id.clone()));
-                }
-                ui.separator();
-            }
-            if can_go_live {
-                let about = tr!(
-                    "Adds a second server, {name} Live, that opens {name} on your screen and works in it: you watch the work and correct it by hand",
-                    name = app.name
-                );
-                if menu_item(ui, &tr!("Also with the app open"), TEXT, None, true).on_hover_text(about).clicked() {
-                    self.send(Job::TurnOn(hub::live_id(&app.id)));
-                }
-                ui.separator();
-            }
-            // Only an app added by hand can be taken out: the others come back from the catalog. A
-            // live server can be: its app stays.
-            let removable = custom || live;
-            if menu_item(ui, &tr!("Remove from the hub"), RED, (!removable).then(|| tr!("custom apps only")).as_deref(), removable).clicked() {
-                self.send(Job::Remove(app.id.clone()));
-            }
-        });
-    }
-
-    /// The panel's language, at the footer's right: a menu of the languages there are, and the way
-    /// to the folder where another one's file goes.
-    fn language_menu(&mut self, ui: &mut Ui) {
-        let current = lang::current();
-        let name = self.languages.iter().find(|language| language.code == current).map_or_else(|| current.clone(), |language| language.name.clone());
-        let button = ui.add(Flat::new(name, Look::Quiet).small()).on_hover_text(tr!("The panel's language"));
-        let id = egui::Id::new("languages");
-        if button.clicked() {
-            self.languages = lang::available();
-            ui.memory_mut(|memory| memory.toggle_popup(id));
-        }
-        let languages = self.languages.clone();
-        menu(ui, id, &button, true, |ui| {
-            for language in &languages {
-                let color = if language.code == current { JADE_TEXT } else { TEXT };
-                if menu_item(ui, &language.name, color, None, true).clicked() {
-                    lang::choose(&language.code);
-                    self.send(Job::SetLanguage(language.code.clone()));
-                }
-            }
-            ui.separator();
-            let add = menu_item(ui, &tr!("Add a language…"), MUTED, None, true)
-                .on_hover_text(tr!("Opens the folder for language files. The project's technical details say how to write one."));
-            if add.clicked() {
-                let folder = lang::folder();
-                let _ = std::fs::create_dir_all(&folder);
-                ui.ctx().open_url(egui::OpenUrl::new_tab(format!("file:///{}", folder.display().to_string().replace('\\', "/"))));
-            }
-        });
     }
 
     /// The windows over the panel, each an `egui::Modal` over the dimmed panel. The last one shown
@@ -1799,16 +1235,16 @@ impl Panel {
                 }
                 if !advice.is_empty() {
                     ui.add_space(4.0);
-                    ui.label(RichText::new(advice.join(" ")).color(TEXT));
+                    ui.label(RichText::new(advice.join(" ")).color(th().text));
                 }
             }
             if self.show_report {
                 if let Some(report) = &view.report {
                     ui.add_space(4.0);
-                    egui::Frame::new().fill(INK).corner_radius(8).inner_margin(Margin::same(10)).show(ui, |ui| {
+                    egui::Frame::new().fill(th().deep).corner_radius(8).inner_margin(Margin::same(10)).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         egui::ScrollArea::both().max_height(220.0).show(ui, |ui| {
-                            ui.add(egui::Label::new(RichText::new(report).monospace().size(11.5).color(TEXT)).extend());
+                            ui.add(egui::Label::new(RichText::new(report).monospace().size(11.5).color(th().text)).extend());
                         });
                     });
                 }
@@ -1859,20 +1295,24 @@ impl Panel {
             let (title, about) = (tr!("Files {name} may use", name = edit.name), tr!("AI clients can open and save files only where you allow it."));
             close |= modal_head(ui, None, &title, &about, true);
             let any = choice(ui, edit.any, |ui, selected| {
-                ui.label(RichText::new(tr!("Any file I can open")).color(TEXT));
+                ui.label(RichText::new(tr!("Any file I can open")).color(th().text));
                 ui.label(
-                    RichText::new(tr!("An AI client could open or overwrite any of your files with {name}.", name = edit.name)).size(SMALL_SIZE).color(AMBER),
+                    RichText::new(tr!("An AI client could open or overwrite any of your files with {name}.", name = edit.name))
+                        .size(SMALL_SIZE)
+                        .color(th().amber_text),
                 );
                 // It takes one folder only: the drive of the home folder.
                 if selected && edit.every_drive && !edit.several {
                     ui.add_space(4.0);
-                    ui.label(RichText::new(tr!("{name} takes one folder only, so it is given this drive:", name = edit.name)).size(SMALL_SIZE).color(MUTED));
+                    ui.label(
+                        RichText::new(tr!("{name} takes one folder only, so it is given this drive:", name = edit.name)).size(SMALL_SIZE).color(th().muted),
+                    );
                     folder_line(ui, &paths::home_drive(), None, false);
                 }
                 // It reads from every drive, but saves into one folder.
                 if selected && edit.single_save && edit.every_drive {
                     ui.add_space(4.0);
-                    ui.label(RichText::new(tr!("{name} saves into one folder only:", name = edit.name)).size(SMALL_SIZE).color(MUTED));
+                    ui.label(RichText::new(tr!("{name} saves into one folder only:", name = edit.name)).size(SMALL_SIZE).color(th().muted));
                     folder_line(ui, &edit.save, None, false);
                     if ui.add(Flat::new(tr!("Choose another folder…"), Look::Plain).small()).clicked() {
                         if let Some(folder) = pick(tr!("The folder the app saves into")) {
@@ -1886,9 +1326,9 @@ impl Panel {
             }
             let only = choice(ui, !edit.any, |ui, selected| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(tr!("Only these folders")).color(TEXT));
+                    ui.label(RichText::new(tr!("Only these folders")).color(th().text));
                     let everything = if edit.several { tr!("and everything in them") } else { tr!("and everything in it") };
-                    ui.label(RichText::new(everything).size(SMALL_SIZE).color(MUTED));
+                    ui.label(RichText::new(everything).size(SMALL_SIZE).color(th().muted));
                 });
                 if !selected {
                     return;
@@ -1923,7 +1363,7 @@ impl Panel {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if edit.running {
-                    ui.label(RichText::new(tr!("{name} restarts to apply it.", name = edit.name)).size(SMALL_SIZE).color(MUTED));
+                    ui.label(RichText::new(tr!("{name} restarts to apply it.", name = edit.name)).size(SMALL_SIZE).color(th().muted));
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
@@ -1959,23 +1399,23 @@ impl Panel {
                 if drop_zone(ui, hovering) {
                     form.pick();
                 }
-                ui.label(RichText::new(tr!("It's the file whose name ends in -cli, next to the app's main program.")).size(SMALL_SIZE).color(MUTED));
+                ui.label(RichText::new(tr!("It's the file whose name ends in -cli, next to the app's main program.")).size(SMALL_SIZE).color(th().muted));
             } else {
                 if chosen_file(ui, &form.cli, recognized) {
                     form.pick();
                 }
                 ui.add_space(4.0);
                 ui.columns(2, |columns| {
-                    columns[0].label(RichText::new(tr!("Name")).size(SMALL_SIZE).color(MUTED));
+                    columns[0].label(RichText::new(tr!("Name")).size(SMALL_SIZE).color(th().muted));
                     columns[0].add(egui::TextEdit::singleline(&mut form.name).margin(Margin::symmetric(10, 7)).desired_width(f32::INFINITY));
-                    columns[1].label(RichText::new(tr!("Name the AI clients see")).size(SMALL_SIZE).color(MUTED));
+                    columns[1].label(RichText::new(tr!("Name the AI clients see")).size(SMALL_SIZE).color(th().muted));
                     columns[1].add(
                         egui::TextEdit::singleline(&mut form.id)
                             .font(FontId::monospace(BODY_SIZE))
                             .margin(Margin::symmetric(10, 7))
                             .desired_width(f32::INFINITY),
                     );
-                    let color = if form.id.is_empty() || valid_id(&form.id) { CAPTION } else { RED };
+                    let color = if form.id.is_empty() || valid_id(&form.id) { th().caption } else { th().red };
                     columns[1].label(RichText::new(tr!("lowercase letters, numbers and dashes")).size(SMALL_SIZE).color(color));
                 });
                 if fold(ui, form.more, &tr!("More options"), &tr!("how to start it, where it lists recent libraries")) {
@@ -1983,7 +1423,7 @@ impl Panel {
                 }
                 if form.more {
                     egui::Grid::new("more-options").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                        ui.label(RichText::new(tr!("Start it like")).color(TEXT));
+                        ui.label(RichText::new(tr!("Start it like")).color(th().text));
                         egui::ComboBox::from_id_salt("like")
                             .width(260.0)
                             .selected_text(if form.like.is_empty() { tr!("work it out from its --help") } else { form.like.clone() })
@@ -1994,7 +1434,7 @@ impl Panel {
                                 }
                             });
                         ui.end_row();
-                        ui.label(RichText::new(tr!("Settings folder")).color(TEXT));
+                        ui.label(RichText::new(tr!("Settings folder")).color(th().text));
                         ui.add(
                             egui::TextEdit::singleline(&mut form.settings)
                                 .hint_text(tr!("where a photo app lists its recent libraries"))
@@ -2037,7 +1477,7 @@ impl Panel {
             close |= modal_head(ui, Some(Badge::Problem), &failure.title, "", true);
             egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
                 // Why comes from the hub, in English: translated as shown.
-                ui.label(RichText::new(lang::any(&failure.text)).color(TEXT));
+                ui.label(RichText::new(lang::any(&failure.text)).color(th().text));
             });
             ui.add_space(8.0);
             ui.horizontal(|ui| {
@@ -2078,19 +1518,19 @@ impl Panel {
         let shown = modal(ctx, "uninstall", WINDOW_WIDTH, |ui| {
             close |= modal_head(ui, Some(Badge::Problem), &tr!("Uninstall Craft MCP Hub?"), &tr!("Here is what happens:"), true);
             if steps.is_empty() {
-                ui.label(RichText::new(tr!("There is nothing to remove.")).color(TEXT));
+                ui.label(RichText::new(tr!("There is nothing to remove.")).color(th().text));
             } else {
                 list_box(ui, |ui| {
                     for (index, (_, step)) in steps.iter().enumerate() {
-                        step_line(ui, LineMark::Number(index + 1), step, TEXT);
+                        step_line(ui, LineMark::Number(index + 1), step, th().text);
                     }
                 })
                 .on_hover_text(plan.join("\n"));
             }
-            step_line(ui, LineMark::Done, &tr!("Your ArtCraft apps and their files stay as they are."), TEXT);
+            step_line(ui, LineMark::Done, &tr!("Your ArtCraft apps and their files stay as they are."), th().text);
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new(tr!("Open AI sessions lose these servers.")).size(SMALL_SIZE).color(MUTED));
+                ui.label(RichText::new(tr!("Open AI sessions lose these servers.")).size(SMALL_SIZE).color(th().muted));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     confirm = ui.add_enabled(!busy && !steps.is_empty(), Flat::new(tr!("Uninstall"), Look::Danger)).clicked();
@@ -2144,9 +1584,6 @@ impl Panel {
 const DIAGNOSE_WIDTH: f32 = 580.0;
 const WINDOW_WIDTH: f32 = 540.0;
 const FAILURE_WIDTH: f32 = 500.0;
-/// Behind a line that failed, and the round mark of a problem.
-const RED_ROW: Color32 = Color32::from_rgb(0x22, 0x18, 0x17);
-const RED_BADGE: Color32 = Color32::from_rgb(0x2E, 0x1E, 0x1C);
 
 /// The round mark at the top of a window.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2158,7 +1595,7 @@ enum Badge {
 
 /// A window over the dimmed panel, `width` wide.
 fn modal<R>(ctx: &egui::Context, id: &str, width: f32, add: impl FnOnce(&mut Ui) -> R) -> egui::ModalResponse<R> {
-    let frame = egui::Frame::new().fill(ROW).stroke(Stroke::new(1.0_f32, LINE)).corner_radius(12).inner_margin(Margin::same(24));
+    let frame = egui::Frame::new().fill(th().surface).stroke(Stroke::new(1.0_f32, th().line)).corner_radius(12).inner_margin(Margin::same(24));
     egui::Modal::new(egui::Id::new(id)).frame(frame).backdrop_color(Color32::from_black_alpha(130)).show(ctx, |ui| {
         ui.set_width(width - 48.0);
         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
@@ -2177,16 +1614,16 @@ fn modal_head(ui: &mut Ui, badge: Option<Badge>, title: &str, about: &str, closa
             let center = rect.center();
             match badge {
                 Badge::Working => {
-                    ui.painter().circle_filled(center, 20.0, BUTTON);
+                    ui.painter().circle_filled(center, 20.0, th().button);
                     paint_spinner(ui, center, 9.0, 2.0);
                 }
                 Badge::Good => {
-                    ui.painter().circle_filled(center, 20.0, JADE_WASH);
-                    paint_check(ui.painter(), center, 13.0, JADE_TEXT);
+                    ui.painter().circle_filled(center, 20.0, th().wash);
+                    paint_check(ui.painter(), center, 13.0, th().jade_text);
                 }
                 Badge::Problem => {
-                    ui.painter().circle_filled(center, 20.0, RED_BADGE);
-                    ui.painter().text(center, egui::Align2::CENTER_CENTER, "!", FontId::proportional(18.0), RED);
+                    ui.painter().circle_filled(center, 20.0, th().red_wash);
+                    ui.painter().text(center, egui::Align2::CENTER_CENTER, "!", FontId::proportional(18.0), th().red);
                 }
             }
         }
@@ -2196,14 +1633,14 @@ fn modal_head(ui: &mut Ui, badge: Option<Badge>, title: &str, about: &str, closa
             if about.is_empty() && badge.is_some() {
                 ui.add_space(8.0);
             }
-            ui.label(RichText::new(title).size(19.0).color(IVORY));
+            ui.label(RichText::new(title).size(19.0).color(th().strong));
             if !about.is_empty() {
-                ui.label(RichText::new(about).size(12.5).color(MUTED));
+                ui.label(RichText::new(about).size(12.5).color(th().muted));
             }
         });
         if closable {
             ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                let cross = egui::Label::new(RichText::new("×").size(20.0).color(MUTED)).sense(Sense::click());
+                let cross = egui::Label::new(RichText::new("×").size(20.0).color(th().muted)).sense(Sense::click());
                 close = ui.add(cross).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr!("Close")).clicked();
             });
         }
@@ -2215,7 +1652,7 @@ fn modal_head(ui: &mut Ui, badge: Option<Badge>, title: &str, about: &str, closa
 /// The box a window lists its lines in.
 fn list_box(ui: &mut Ui, add: impl FnOnce(&mut Ui)) -> egui::Response {
     egui::Frame::new()
-        .fill(WINDOW)
+        .fill(th().window)
         .corner_radius(8)
         .inner_margin(Margin::symmetric(0, 4))
         .show(ui, |ui| {
@@ -2248,16 +1685,16 @@ fn paint_mark(ui: &Ui, center: Pos2, mark: LineMark) {
         ui.painter().text(center, egui::Align2::CENTER_CENTER, text, FontId::proportional(size), color);
     };
     match mark {
-        LineMark::Done => paint_check(ui.painter(), center, 10.0, JADE_TEXT),
-        LineMark::Failed => glyph("×", 16.0, RED),
-        LineMark::Warned => glyph("!", 14.0, AMBER),
-        LineMark::Skipped => glyph("–", 13.0, MUTED),
-        LineMark::Current => glyph("…", 13.0, TEXT),
-        LineMark::Waiting => glyph("·", 15.0, MUTED),
-        LineMark::Number(n) => glyph(&n.to_string(), 13.0, MUTED),
+        LineMark::Done => paint_check(ui.painter(), center, 10.0, th().jade_text),
+        LineMark::Failed => glyph("×", 16.0, th().red),
+        LineMark::Warned => glyph("!", 14.0, th().amber_text),
+        LineMark::Skipped => glyph("–", 13.0, th().muted),
+        LineMark::Current => glyph("…", 13.0, th().text),
+        LineMark::Waiting => glyph("·", 15.0, th().muted),
+        LineMark::Number(n) => glyph(&n.to_string(), 13.0, th().muted),
         // Drawn: egui's default fonts have no arrows.
         LineMark::Arrow => {
-            let stroke = Stroke::new(1.3_f32, AMBER);
+            let stroke = Stroke::new(1.3_f32, th().amber_text);
             ui.painter().line_segment([center - vec2(5.0, 0.0), center + vec2(5.0, 0.0)], stroke);
             ui.painter().line_segment([center + vec2(1.5, -3.5), center + vec2(5.0, 0.0)], stroke);
             ui.painter().line_segment([center + vec2(1.5, 3.5), center + vec2(5.0, 0.0)], stroke);
@@ -2272,20 +1709,20 @@ fn check_line(ui: &mut Ui, mark: LineMark, name: &str, found: &str, fix: Option<
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let failed = mark == LineMark::Failed;
     if failed {
-        ui.painter().rect_filled(rect, CornerRadius::ZERO, RED_ROW);
+        ui.painter().rect_filled(rect, CornerRadius::ZERO, th().tile_red);
     }
     paint_mark(ui, pos2(rect.left() + 20.0, rect.center().y), mark);
     let (name_color, found_color) = match mark {
-        LineMark::Failed => (RED, RED),
-        LineMark::Warned => (TEXT, AMBER),
-        LineMark::Done => (TEXT, TEXT),
-        _ => (TEXT, MUTED),
+        LineMark::Failed => (th().red, th().red),
+        LineMark::Warned => (th().text, th().amber_text),
+        LineMark::Done => (th().text, th().text),
+        _ => (th().text, th().muted),
     };
     let body = line_height(ui, BODY_SIZE);
     let mut label = cell(ui, rect, 38.0, 116.0, body, Layout::left_to_right(Align::Center));
     label.label(RichText::new(name).color(name_color));
     let mut clicked = false;
-    let button = fix.map_or(0.0, |fix| ui.painter().layout_no_wrap(fix.to_string(), FontId::proportional(BODY_SIZE), TEXT).size().x + 24.0 + 22.0);
+    let button = fix.map_or(0.0, |fix| ui.painter().layout_no_wrap(fix.to_string(), FontId::proportional(BODY_SIZE), th().text).size().x + 24.0 + 22.0);
     let mut value = cell(ui, rect, 160.0, rect.width() - 160.0 - button - 8.0, body, Layout::left_to_right(Align::Center));
     value.label(RichText::new(found).color(found_color)).on_hover_text(found);
     if let Some(fix) = fix {
@@ -2309,24 +1746,24 @@ fn step_line(ui: &mut Ui, mark: LineMark, text: &str, color: Color32) {
 
 /// An underlined link in muted text, for what a window also offers.
 fn quiet_link(ui: &mut Ui, text: &str) -> egui::Response {
-    ui.add(egui::Label::new(RichText::new(text).color(MUTED).underline()).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand)
+    ui.add(egui::Label::new(RichText::new(text).color(th().muted).underline()).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// A choice in a card: a round button, and what `add` says about it. The chosen card is jade.
 /// Returns whether the card was clicked. Only a card not chosen yet can be: sensed over the
 /// chosen card's buttons, which come before it, the card would take their clicks.
 fn choice(ui: &mut Ui, selected: bool, add: impl FnOnce(&mut Ui, bool)) -> bool {
-    let (fill, border) = if selected { (JADE_WASH, JADE) } else { (Color32::TRANSPARENT, LINE_HOVER) };
+    let (fill, border) = if selected { (th().wash, th().jade) } else { (Color32::TRANSPARENT, th().line_hover) };
     let card = egui::Frame::new().fill(fill).stroke(Stroke::new(1.0_f32, border)).corner_radius(8).inner_margin(Margin::same(14)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
             let (rect, _) = ui.allocate_exact_size(vec2(16.0, line_height(ui, BODY_SIZE)), Sense::hover());
             if selected {
-                ui.painter().circle_stroke(rect.center(), 7.0, Stroke::new(1.5_f32, JADE));
-                ui.painter().circle_filled(rect.center(), 4.0, JADE);
+                ui.painter().circle_stroke(rect.center(), 7.0, Stroke::new(1.5_f32, th().jade));
+                ui.painter().circle_filled(rect.center(), 4.0, th().jade);
             } else {
-                ui.painter().circle_stroke(rect.center(), 7.0, Stroke::new(1.5_f32, MUTED));
+                ui.painter().circle_stroke(rect.center(), 7.0, Stroke::new(1.5_f32, th().muted));
             }
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 6.0;
@@ -2349,28 +1786,28 @@ enum FolderClick {
 /// `removable`: with × to take it away.
 fn folder_line(ui: &mut Ui, folder: &str, saving: Option<bool>, removable: bool) -> Option<FolderClick> {
     let mut clicked = None;
-    egui::Frame::new().fill(INK).corner_radius(6).inner_margin(Margin::symmetric(12, 1)).show(ui, |ui| {
+    egui::Frame::new().fill(th().deep).corner_radius(6).inner_margin(Margin::symmetric(12, 1)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         // Its height when there is no × to give it one.
         ui.set_min_height(line_height(ui, 16.0));
         ui.horizontal(|ui| {
             let mark = saving.map(|here| if here { tr!("saves here") } else { tr!("Save here") });
             let mark_width =
-                mark.as_ref().map_or(0.0, |mark| ui.painter().layout_no_wrap(mark.clone(), FontId::proportional(SMALL_SIZE), MUTED).size().x + 12.0);
+                mark.as_ref().map_or(0.0, |mark| ui.painter().layout_no_wrap(mark.clone(), FontId::proportional(SMALL_SIZE), th().muted).size().x + 12.0);
             let room = ui.available_width() - if removable { 24.0 } else { 0.0 } - mark_width;
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-            label_up_to(ui, room, RichText::new(folder).color(TEXT)).on_hover_text(folder);
+            label_up_to(ui, room, RichText::new(folder).color(th().text)).on_hover_text(folder);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if removable {
-                    let cross = egui::Label::new(RichText::new("×").size(16.0).color(MUTED)).sense(Sense::click());
+                    let cross = egui::Label::new(RichText::new("×").size(16.0).color(th().muted)).sense(Sense::click());
                     if ui.add(cross).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr!("Take it away")).clicked() {
                         clicked = Some(FolderClick::Remove);
                     }
                 }
                 match (saving, mark) {
-                    (Some(true), Some(mark)) => drop(ui.label(RichText::new(mark).size(SMALL_SIZE).color(JADE_TEXT))),
+                    (Some(true), Some(mark)) => drop(ui.label(RichText::new(mark).size(SMALL_SIZE).color(th().jade_text))),
                     (Some(false), Some(mark)) => {
-                        let link = egui::Label::new(RichText::new(mark).size(SMALL_SIZE).color(MUTED).underline()).sense(Sense::click());
+                        let link = egui::Label::new(RichText::new(mark).size(SMALL_SIZE).color(th().muted).underline()).sense(Sense::click());
                         let response = ui.add(link).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr!("Save what it makes into this folder"));
                         if response.clicked() {
                             clicked = Some(FolderClick::SaveHere);
@@ -2389,13 +1826,13 @@ fn folder_line(ui: &mut Ui, folder: &str, saving: Option<bool>, removable: bool)
 fn fold(ui: &mut Ui, open: bool, heading: &str, about: &str) -> bool {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
-        let galley = ui.painter().layout_no_wrap(heading.to_string(), FontId::proportional(BODY_SIZE), TEXT);
+        let galley = ui.painter().layout_no_wrap(heading.to_string(), FontId::proportional(BODY_SIZE), th().text);
         let (rect, response) = ui.allocate_exact_size(vec2(16.0 + galley.size().x, 22.0), Sense::click());
         response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::CollapsingHeader, true, open, heading));
-        let color = if response.hovered() { IVORY } else { TEXT };
+        let color = if response.hovered() { th().strong } else { th().text };
         paint_fold(ui.painter(), pos2(rect.left() + 4.0, rect.center().y), open, color);
         ui.painter().galley_with_override_text_color(pos2(rect.left() + 16.0, rect.center().y - galley.size().y / 2.0), galley, color);
-        ui.label(RichText::new(about).size(SMALL_SIZE).color(MUTED));
+        ui.label(RichText::new(about).size(SMALL_SIZE).color(th().muted));
         response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
     })
     .inner
@@ -2405,17 +1842,17 @@ fn fold(ui: &mut Ui, open: bool, heading: &str, about: &str) -> bool {
 /// is dragged over the window. Returns whether the button was clicked.
 fn drop_zone(ui: &mut Ui, hovering: bool) -> bool {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 148.0), Sense::hover());
-    ui.painter().rect_filled(rect, CornerRadius::same(8), if hovering { JADE_WASH } else { WINDOW });
-    dashed_rect(ui.painter(), rect.shrink(0.5), 8.0, Stroke::new(1.0_f32, if hovering { JADE } else { LINE_HOVER }));
+    ui.painter().rect_filled(rect, CornerRadius::same(8), if hovering { th().wash } else { th().window });
+    dashed_rect(ui.painter(), rect.shrink(0.5), 8.0, Stroke::new(1.0_f32, if hovering { th().jade } else { th().line_hover }));
     // An arrow pointing down, into the box.
     let arrow = pos2(rect.center().x, rect.top() + 46.0);
-    let stroke = Stroke::new(1.3_f32, MUTED);
+    let stroke = Stroke::new(1.3_f32, th().muted);
     ui.painter().line_segment([arrow - vec2(0.0, 8.0), arrow + vec2(0.0, 8.0)], stroke);
     ui.painter().line_segment([arrow + vec2(-5.0, 3.0), arrow + vec2(0.0, 8.0)], stroke);
     ui.painter().line_segment([arrow + vec2(5.0, 3.0), arrow + vec2(0.0, 8.0)], stroke);
     let below = rect.with_min_y(rect.top() + 62.0).with_max_y(rect.bottom() - 18.0);
     let mut inside = cell(ui, below, 0.0, rect.width(), below.height(), Layout::top_down(Align::Center));
-    inside.label(RichText::new(tr!("Drop the app's command-line tool here")).color(TEXT));
+    inside.label(RichText::new(tr!("Drop the app's command-line tool here")).color(th().text));
     inside.add_space(2.0);
     inside.add(Flat::new(tr!("or choose the file…"), Look::Plain).small()).clicked()
 }
@@ -2426,7 +1863,7 @@ fn chosen_file(ui: &mut Ui, cli: &str, recognized: Option<bool>) -> bool {
     let path = std::path::Path::new(cli);
     let file = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_else(|| cli.to_string());
     egui::Frame::new()
-        .fill(WINDOW)
+        .fill(th().window)
         .corner_radius(8)
         .inner_margin(Margin::symmetric(14, 10))
         .show(ui, |ui| {
@@ -2435,23 +1872,23 @@ fn chosen_file(ui: &mut Ui, cli: &str, recognized: Option<bool>) -> bool {
                 ui.spacing_mut().item_spacing.x = 12.0;
                 let (rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
                 match recognized {
-                    Some(true) => paint_check(ui.painter(), rect.center(), 10.0, JADE_TEXT),
-                    Some(false) => drop(ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "×", FontId::proportional(16.0), RED)),
+                    Some(true) => paint_check(ui.painter(), rect.center(), 10.0, th().jade_text),
+                    Some(false) => drop(ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "×", FontId::proportional(16.0), th().red)),
                     None => paint_spinner(ui, rect.center(), 6.0, 1.5),
                 }
                 let mut change = false;
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
                     ui.set_max_width(ui.available_width() - 80.0);
-                    ui.label(RichText::new(&file).color(IVORY));
+                    ui.label(RichText::new(&file).color(th().strong));
                     let (verdict, color) = match recognized {
-                        Some(true) => (tr!("It has an mcp command, so the hub can run it."), JADE_TEXT),
-                        Some(false) => (tr!("It has no mcp command: the hub can't run it."), RED),
-                        None => (tr!("Looking at it…"), MUTED),
+                        Some(true) => (tr!("It has an mcp command, so the hub can run it."), th().jade_text),
+                        Some(false) => (tr!("It has no mcp command: the hub can't run it."), th().red),
+                        None => (tr!("Looking at it…"), th().muted),
                     };
                     ui.label(RichText::new(verdict).size(SMALL_SIZE).color(color));
                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-                    ui.label(RichText::new(cli).size(SMALL_SIZE).color(CAPTION)).on_hover_text(cli);
+                    ui.label(RichText::new(cli).size(SMALL_SIZE).color(th().caption)).on_hover_text(cli);
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     change = ui.add(Flat::new(tr!("Change…"), Look::Plain).small()).clicked();
@@ -2552,125 +1989,33 @@ fn uninstall_progress(ctx: &egui::Context, progress: &Uninstalling) {
                     progress.done.iter().filter(|(part, _, _)| *part == stage).filter_map(|(_, _, outcome)| outcome.as_ref().err()).collect();
                 if !failed.is_empty() {
                     for why in failed {
-                        step_line(ui, LineMark::Failed, &lang::any(&sentence(why)), RED);
+                        step_line(ui, LineMark::Failed, &lang::any(&sentence(why)), th().red);
                     }
                 } else if progress.finished || progress.stage.is_some_and(|current| current > stage) {
-                    step_line(ui, LineMark::Done, &done, TEXT);
+                    step_line(ui, LineMark::Done, &done, th().text);
                 } else if progress.stage == Some(stage) {
-                    step_line(ui, LineMark::Current, &doing, TEXT);
+                    step_line(ui, LineMark::Current, &doing, th().text);
                 } else {
-                    step_line(ui, LineMark::Waiting, &to_do, MUTED);
+                    step_line(ui, LineMark::Waiting, &to_do, th().muted);
                 }
             }
             if let Some(left) = &progress.left_over {
                 // The fonts have no arrow for "Settings → …".
-                step_line(ui, LineMark::Arrow, &lang::any(&left.replace(" → ", ", then ")), AMBER);
+                step_line(ui, LineMark::Arrow, &lang::any(&left.replace(" → ", ", then ")), th().amber_text);
             }
         });
         if progress.finished {
-            step_line(ui, LineMark::Done, &tr!("Your ArtCraft apps are still here."), TEXT);
+            step_line(ui, LineMark::Done, &tr!("Your ArtCraft apps are still here."), th().text);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 close = ui.add(Flat::new(tr!("Close"), Look::Confirm)).clicked();
             });
         } else {
-            ui.label(RichText::new(tr!("Keep this window open until it's done.")).size(SMALL_SIZE).color(MUTED));
+            ui.label(RichText::new(tr!("Keep this window open until it's done.")).size(SMALL_SIZE).color(th().muted));
         }
     });
     if close {
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
-}
-
-/// How many apps are on and how many sessions use them, in a pill at the top right.
-fn summary(ui: &mut Ui, rows: &[&Row]) {
-    let on = rows.iter().filter(|row| row.state.is_on()).count();
-    let sessions: usize = rows.iter().filter_map(|row| row.state.status.as_ref()).map(|status| status.sessions).sum();
-    let text = match sessions {
-        0 => tr!("{on} of {total} apps on", on = on, total = rows.len()),
-        1 => tr!("{on} of {total} apps on · 1 session", on = on, total = rows.len()),
-        n => tr!("{on} of {total} apps on · {sessions} sessions", on = on, total = rows.len(), sessions = n),
-    };
-    pill(ui, if on > 0 { JADE } else { MUTED }, &text);
-}
-
-/// A dot and a few words in a pill, for the summary at the top right.
-fn pill(ui: &mut Ui, color: Color32, text: &str) {
-    let galley = ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(BODY_SIZE), TEXT);
-    let (rect, _) = ui.allocate_exact_size(vec2(12.0 + 9.0 + 8.0 + galley.size().x + 14.0, 27.0), Sense::hover());
-    let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(14), ROW);
-    painter.circle_filled(pos2(rect.left() + 12.0 + 4.5, rect.center().y), 4.5, color);
-    painter.galley(pos2(rect.left() + 29.0, rect.center().y - galley.size().y / 2.0), galley, TEXT);
-}
-
-/// The state, as a dot and a word in its colour.
-fn status_head(ui: &mut Ui, state: &AppState) {
-    ui.spacing_mut().item_spacing.x = 6.0;
-    let (color, ring) = match state.kind {
-        StateKind::On => (JADE, false),
-        // Registered, and it starts with the next session.
-        StateKind::Ready => (JADE, true),
-        StateKind::Starting | StateKind::New | StateKind::Other => (AMBER, false),
-        StateKind::Error | StateKind::PortBusy => (RED, false),
-        StateKind::Off | StateKind::NotInstalled => (MUTED, true),
-    };
-    dot(ui, color, ring);
-    let text = match color {
-        JADE => JADE_TEXT,
-        other => other,
-    };
-    // The state comes from the hub, in English: translated as shown.
-    let word = lang::any(&state.label);
-    let word = if state.kind == StateKind::Starting { format!("{word}…") } else { word };
-    let label = ui.label(RichText::new(word).color(text));
-    if !state.tip.is_empty() {
-        label.on_hover_text(lang::any(&state.tip));
-    }
-}
-
-/// What goes under the state.
-enum Detail {
-    /// The plain detail, with its tooltip.
-    Text(String, String),
-    /// What a check found: a few words, and the whole answer.
-    Check { ok: bool, short: String, text: String },
-    /// The one-click fix for a problem, with why it is needed.
-    Fix { label: String, job: Job, tip: String },
-}
-
-/// The line under the state: a problem's fix comes first, then what a check found, then the
-/// plain detail.
-fn row_detail(row: &Row, check: Option<&CheckResult>) -> Option<Detail> {
-    let (app, state) = (&row.app, &row.state);
-    let fix = |label: String, job: Job, tip: &str| Some(Detail::Fix { label, job, tip: tip.to_string() });
-    match (state.kind, row.free_port) {
-        // The reason is in the tooltip, and in Diagnose.
-        (StateKind::Error, _) => return fix(tr!("Restart it"), Job::Restart(app.id.clone()), &lang::any(&state.tip)),
-        (StateKind::PortBusy, Some(port)) => return fix(tr!("Use free port {port}", port = port), Job::SetPort(app.id.clone(), port), &lang::any(&state.tip)),
-        _ => {}
-    }
-    if state.stale && state.is_on() {
-        let tip = tr!("It runs with other settings, or was started by another version of the hub.");
-        return fix(tr!("Restart to apply changes"), Job::Restart(app.id.clone()), &tip);
-    }
-    if !state.missing_from.is_empty() {
-        let label = tr!("Add it to {clients} too", clients = and_list(&state.missing_from));
-        return fix(label, Job::TurnOn(app.id.clone()), &tr!("Register it with every AI client that is on"));
-    }
-    if let Some(check) = check.filter(|_| state.is_on()) {
-        return Some(Detail::Check { ok: check.ok, short: check.short.clone(), text: check.text.clone() });
-    }
-    // Ready reads the same whether its server waits for a first session or has stopped its idle
-    // engine to free memory: the tooltip says which. A live server says whether the app is open.
-    // The detail comes from the hub, in English.
-    let ready = state.kind == StateKind::Ready && (app.live.is_none() || state.status.is_none());
-    let detail = if ready { tr!("starts with the next session") } else { lang::any(&state.detail) };
-    (!detail.is_empty()).then(|| Detail::Text(detail, lang::any(&state.tip)))
-}
-
-/// An underlined jade link: a one-click fix, or the way to what is wrong.
-fn link(ui: &mut Ui, text: &str, size: f32) -> egui::Response {
-    ui.add(egui::Label::new(RichText::new(text).size(size).color(JADE_TEXT).underline()).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// The menu under a row's ⋯, opened at the button's right edge.
@@ -2695,7 +2040,7 @@ fn popup(ui: &Ui, id: egui::Id, button: &egui::Response, at: Pos2, pivot: egui::
     }
     let area = egui::Area::new(id).kind(egui::UiKind::Popup).order(egui::Order::Foreground).fixed_pos(at).pivot(pivot);
     let shown = area.show(ui.ctx(), |ui| {
-        egui::Frame::new().fill(ROW).stroke(Stroke::new(1.0_f32, LINE)).corner_radius(8).inner_margin(Margin::same(4)).show(ui, |ui| {
+        egui::Frame::new().fill(th().surface).stroke(Stroke::new(1.0_f32, th().line)).corner_radius(8).inner_margin(Margin::same(4)).show(ui, |ui| {
             ui.set_width(width);
             ui.spacing_mut().item_spacing.y = 0.0;
             add(ui);
@@ -2710,18 +2055,18 @@ fn popup(ui: &Ui, id: egui::Id, button: &egui::Response, at: Pos2, pivot: egui::
 /// A line of a menu, lit up under the pointer, with a note under it when it can't be used.
 fn menu_item(ui: &mut Ui, text: &str, color: Color32, note: Option<&str>, enabled: bool) -> egui::Response {
     let galley = ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(BODY_SIZE), color);
-    let note = note.map(|note| ui.painter().layout_no_wrap(note.to_string(), FontId::proportional(10.5), CAPTION));
+    let note = note.map(|note| ui.painter().layout_no_wrap(note.to_string(), FontId::proportional(10.5), th().caption));
     let height = if note.is_some() { 42.0 } else { 31.0 };
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), if enabled { Sense::click() } else { Sense::hover() });
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, text));
     if enabled && response.hovered() {
-        ui.painter().rect_filled(rect, CornerRadius::same(6), BUTTON);
+        ui.painter().rect_filled(rect, CornerRadius::same(6), th().button);
     }
     let color = if enabled { color } else { color.gamma_multiply(0.75) };
     match note {
         Some(note) => {
             ui.painter().galley_with_override_text_color(pos2(rect.left() + 12.0, rect.top() + 6.0), galley, color);
-            ui.painter().galley(pos2(rect.left() + 12.0, rect.bottom() - 6.0 - note.size().y), note, CAPTION);
+            ui.painter().galley(pos2(rect.left() + 12.0, rect.bottom() - 6.0 - note.size().y), note, th().caption);
         }
         None => ui.painter().galley_with_override_text_color(pos2(rect.left() + 12.0, rect.center().y - galley.size().y / 2.0), galley, color),
     }
@@ -2744,285 +2089,63 @@ fn in_the_middle(ui: &mut Ui, height: f32, add: impl FnOnce(&mut Ui)) {
     ui.vertical_centered(add);
 }
 
-/// The panel before the apps have been looked for.
-fn looking(ui: &mut Ui) {
-    in_the_middle(ui, 90.0, |ui| {
-        spinner(ui, 28.0);
-        ui.add_space(14.0);
-        ui.label(RichText::new(tr!("Looking for the ArtCraft apps on this computer…")).size(15.0).color(TEXT));
-        ui.add_space(4.0);
-        ui.label(RichText::new(tr!("This takes a moment.")).size(SMALL_SIZE).color(MUTED));
-    });
-}
-
-impl Panel {
-    /// The panel when no ArtCraft app is installed: where to get one.
-    fn no_apps(&mut self, ui: &mut Ui, working: bool) {
-        in_the_middle(ui, 230.0, |ui| {
-            if let Some(icon) = &self.icon {
-                ui.add(egui::Image::new((icon.id(), vec2(64.0, 64.0))));
-            }
-            ui.add_space(18.0);
-            ui.label(RichText::new(tr!("No ArtCraft apps on this computer yet")).size(17.0).color(IVORY));
-            ui.add_space(6.0);
-            ui.label(RichText::new(tr!("Install one with the ArtCraft launcher. It shows up here by itself, ready to set up.")).color(MUTED));
-            ui.add_space(20.0);
-            let get = Flat::new(tr!("Get the ArtCraft launcher"), Look::Primary);
-            let again = Flat::new(tr!("Look again"), Look::Plain);
-            let width = [&get.text, &again.text]
-                .iter()
-                .map(|text| ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(BODY_SIZE), TEXT).size().x + 24.0)
-                .sum::<f32>()
-                + 8.0;
-            ui.allocate_ui_with_layout(vec2(width, 30.0), Layout::left_to_right(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                if ui.add(get).on_hover_text(LAUNCHER_URL).clicked() {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(LAUNCHER_URL));
-                }
-                if ui.add_enabled(!working, again).clicked() {
-                    self.send(Job::LookAgain);
-                }
-            });
-            ui.add_space(16.0);
-            ui.label(RichText::new(tr!("Using a fork or your own build? Add it with “Add custom app…” below.")).size(SMALL_SIZE).color(CAPTION));
-        });
-    }
-
-    /// On the first run, in place of a solid Add in every row: one button that sets them all up.
-    fn first_run_card(&mut self, ui: &mut Ui, found: usize, working: bool) {
-        egui::Frame::new()
-            .fill(JADE_WASH)
-            .stroke(Stroke::new(1.0_f32, JADE_LINE))
-            .corner_radius(8)
-            .inner_margin(Margin { left: 16, right: 10, top: 10, bottom: 10 })
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 10.0;
-                    ui.label(RichText::new(tr!("Found {n} ArtCraft apps on this computer.", n = found)).color(IVORY));
-                    ui.label(RichText::new(tr!("Set them all up in one go, or add them one by one below.")).size(SMALL_SIZE).color(MUTED));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let set_up = Flat::new(tr!("Set up everything"), Look::Primary).height(28.0);
-                        if ui.add_enabled(!working, set_up).on_hover_text(tr!("Add and turn on every app found")).clicked() {
-                            self.send(Job::SetUpNew);
-                        }
-                    });
-                });
-            });
-    }
-
-    /// What is going on, or what the last action did and what to do next: above the footer's
-    /// buttons, until the next action.
-    fn status_line(&mut self, ui: &mut Ui, busy: Option<&Busy>, note: Option<&Note>) {
-        if busy.is_none() && note.is_none() {
-            return;
-        }
-        ui.horizontal(|ui| {
-            ui.set_min_height(22.0);
-            ui.spacing_mut().item_spacing.x = 8.0;
-            if let Some(busy) = busy {
-                spinner(ui, 12.0);
-                ui.label(RichText::new(&busy.text).color(TEXT));
-                if let Some((step, of)) = busy.step {
-                    ui.label(RichText::new(tr!("{step} of {total}", step = step, total = of)).color(MUTED));
-                }
-            } else if let Some(note) = note {
-                match note.tone {
-                    Tone::Done => {
-                        let (rect, _) = ui.allocate_exact_size(vec2(12.0, 14.0), Sense::hover());
-                        paint_check(ui.painter(), rect.center(), 10.0, JADE_TEXT);
-                    }
-                    Tone::Problem => dot(ui, AMBER, false),
-                    Tone::Plain => dot(ui, MUTED, false),
-                }
-                ui.label(RichText::new(&note.text).color(TEXT));
-                if !note.next.is_empty() {
-                    ui.label(RichText::new(&note.next).color(MUTED));
-                }
-                if let Some((label, to)) = &note.link {
-                    if link(ui, label, BODY_SIZE).clicked() {
-                        match to {
-                            Link::Diagnose(id) => self.diagnose(id),
-                            Link::Error => {
-                                let mut shared = lock(&self.shared);
-                                shared.failure = shared.last_failure.clone();
-                            }
-                        }
-                    }
-                }
-            }
-        });
-        ui.add_space(8.0);
-    }
-
-    /// The apps that aren't on this computer, folded away at the end of the list.
-    fn not_installed(&mut self, ui: &mut Ui, width: f32, missing: &[&Row], working: bool) {
-        egui::Frame::new().stroke(Stroke::new(1.0_f32, LINE)).corner_radius(8).inner_margin(Margin { left: 16, right: 12, top: 9, bottom: 9 }).show(ui, |ui| {
-            ui.set_width(width - 30.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 10.0;
-                let heading = ui.painter().layout_no_wrap(tr!("Not installed ({n})", n = missing.len()), FontId::proportional(BODY_SIZE), TEXT);
-                let (rect, fold) = ui.allocate_exact_size(vec2(16.0 + heading.size().x, 22.0), Sense::click());
-                fold.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::CollapsingHeader, true, self.absent_open, "Not installed"));
-                let color = if fold.hovered() { IVORY } else { TEXT };
-                paint_fold(ui.painter(), pos2(rect.left() + 4.0, rect.center().y), self.absent_open, color);
-                ui.painter().galley_with_override_text_color(pos2(rect.left() + 16.0, rect.center().y - heading.size().y / 2.0), heading, color);
-                if fold.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                    self.absent_open = !self.absent_open;
-                }
-                ui.label(RichText::new(tr!("They show up above as soon as you install them.")).size(SMALL_SIZE).color(MUTED));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let refresh = Flat::new(tr!("Refresh the list"), Look::Plain).small();
-                    if ui.add_enabled(!working, refresh).on_hover_text(tr!("Fetch the launcher's current list of apps from getartcraft.com")).clicked() {
-                        self.send(Job::UpdateCatalog);
-                    }
-                });
-            });
-            if self.absent_open {
-                ui.add_space(4.0);
-                ui.spacing_mut().item_spacing.y = 5.0;
-                let shown = if self.absent_all { missing.len() } else { missing.len().min(3) };
-                for row in &missing[..shown] {
-                    ui.label(RichText::new(format!("{} · {}", row.app.name, row.app.tagline)).size(12.5).color(TEXT));
-                }
-                if shown < missing.len() {
-                    let more =
-                        ui.add(egui::Label::new(RichText::new(tr!("and {n} more", n = missing.len() - shown)).size(12.5).color(MUTED)).sense(Sense::click()));
-                    if more.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                        self.absent_all = true;
-                    }
-                }
-            }
-        });
-    }
-}
-
 impl eframe::App for Panel {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        theme::follow(ctx);
         let (rows, loaded, client_rows, note, busy, checks) = {
             let mut shared = lock(&self.shared);
             shared.checks.retain(|_, check| check.at.elapsed() < Duration::from_secs(90));
             (shared.rows.clone(), shared.loaded, shared.clients.clone(), shared.note.clone(), shared.busy.clone(), shared.checks.clone())
         };
-        let working = busy.is_some();
-        let (present, missing): (Vec<&Row>, Vec<&Row>) = rows.iter().partition(|r| r.app.available() || r.app.configured);
+        let present: Vec<&Row> = rows.iter().filter(|r| r.app.available() || r.app.configured).collect();
         let new_apps = present.iter().filter(|r| r.state.kind == StateKind::New).count();
         // The first run: apps found, and none added yet.
         self.first_run = loaded && new_apps >= 2 && present.iter().all(|row| !row.app.configured);
-
+        let overview = model::overview(&rows, &client_rows);
         let newer = if self.newer_dismissed { None } else { lock(&self.shared).newer.clone() };
-        let header = egui::Frame::new().fill(WINDOW).inner_margin(Margin { left: 24, right: 24, top: 20, bottom: 15 });
-        egui::TopBottomPanel::top("header").frame(header).show(ctx, |ui| self.header(ui, &present, loaded, new_apps, &client_rows, newer.as_ref(), working));
+        let has_apps = !present.is_empty();
 
-        let footer = egui::Frame::new().fill(INK).inner_margin(Margin { left: 24, right: 24, top: 13, bottom: 14 });
-        egui::TopBottomPanel::bottom("footer").frame(footer).show(ctx, |ui| {
-            self.status_line(ui, busy.as_ref(), note.as_ref());
-            ui.horizontal_top(|ui| {
-                // In a narrow window the buttons go onto a second line, and Uninstall… stays at the right.
-                let left = (ui.available_width() - 104.0).max(0.0);
-                ui.allocate_ui_with_layout(vec2(left, 29.0), Layout::left_to_right(Align::Center).with_main_wrap(true), |ui| {
-                    ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                    fn button(text: String, look: Look) -> Flat {
-                        Flat::new(text, look).height(29.0).padding(13.0)
-                    }
-                    // On the first run the card at the top sets them up.
-                    if new_apps > 0 && !self.first_run {
-                        let set_up = tr!("Set up new apps ({n})", n = new_apps);
-                        if ui
-                            .add_enabled(!working, button(set_up, Look::Primary))
-                            .on_hover_text(tr!("Add and turn on every installed app that isn't in the hub yet"))
-                            .clicked()
-                        {
-                            self.send(Job::SetUpNew);
-                        }
-                    }
-                    // Each for when there is something for it to do.
-                    let (any_added, any_on) = (present.iter().any(|row| row.app.configured), present.iter().any(|row| row.state.is_on()));
-                    if ui.add_enabled(!working && any_added, button(tr!("Turn all on"), Look::Plain)).clicked() {
-                        self.send(Job::AllOn);
-                    }
-                    if ui.add_enabled(!working && any_on, button(tr!("Turn all off"), Look::Plain)).clicked() {
-                        self.send(Job::AllOff);
-                    }
-                    if ui
-                        .add_enabled(!working && any_on, button(tr!("Check all"), Look::Plain))
-                        .on_hover_text(tr!("A full MCP round trip through every server that is on"))
-                        .clicked()
-                    {
-                        self.send(Job::CheckAll);
-                    }
-                    if ui.add_enabled(!working && loaded, button(tr!("Add custom app…"), Look::Plain)).clicked() {
-                        self.custom = Some(CustomForm::default());
-                    }
-                });
-                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                    let uninstall = Flat::new(tr!("Uninstall…"), Look::DangerOutline).height(29.0).padding(13.0);
-                    if ui.add_enabled(!working, uninstall).on_hover_text(tr!("Take Craft MCP Hub off this computer")).clicked() {
-                        self.uninstall = Some((uninstall::summary(), uninstall::plan()));
-                    }
-                });
-            });
-            ui.add_space(6.0);
-            ui.horizontal_top(|ui| {
-                let width = (ui.available_width() - 110.0).max(120.0);
-                ui.vertical(|ui| {
-                    ui.set_max_width(width);
-                    let note = tr!("Photo apps start with no library open: the AI client opens the one it needs. A library opens in one program at a time, so release it here before opening it in the desktop app.");
-                    ui.label(RichText::new(note).size(SMALL_SIZE).color(MUTED));
-                });
-                ui.with_layout(Layout::right_to_left(Align::Min), |ui| self.language_menu(ui));
+        let small = ctx.screen_rect().width() < 600.0;
+        let (side, top) = if small { (16, 14) } else { (24, 16) };
+        let band = egui::Frame::new().fill(theme::JADE).inner_margin(Margin { left: side, right: side, top, bottom: if small { 18 } else { 24 } });
+        egui::TopBottomPanel::top("band").frame(band).show(ctx, |ui| self.band(ui, &overview, loaded, has_apps, new_apps, busy.as_ref(), &client_rows));
+
+        let body = egui::Frame::new().fill(th().window).inner_margin(Margin { left: side, right: side, top: 20, bottom: 12 });
+        egui::CentralPanel::default().frame(body).show(ctx, |ui| {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                match self.tab {
+                    Tab::Details if loaded && has_apps => self.details_tab(ui, &rows, busy.as_ref()),
+                    _ => self.overview_tab(ui, &overview, loaded, has_apps, busy.as_ref(), &checks, newer.as_ref(), &client_rows),
+                }
+                ui.add_space(30.0);
             });
         });
 
-        let list = egui::Frame::new().fill(WINDOW).inner_margin(Margin { left: 16, right: 16, top: 12, bottom: 8 });
-        egui::CentralPanel::default().frame(list).show(ctx, |ui| {
-            if !loaded {
-                return looking(ui);
-            }
-            if present.is_empty() {
-                return self.no_apps(ui, working);
-            }
-            // The headings line up with the rows as they were last drawn: inside the list, whose
-            // scroll bar may take some of the width.
-            let columns = self.columns.unwrap_or_else(|| Columns::new(ui.available_width()));
-            self.headings(ui, &columns);
-            ui.add_space(1.0);
-            // Both ways: in a window narrower than the table, its buttons must stay reachable.
-            egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
-                let columns = Columns::new(ui.available_width());
-                self.columns = Some(columns);
-                ui.spacing_mut().item_spacing.y = ROW_GAP;
-                for row in &present {
-                    self.app_row(ui, &columns, row, busy.as_ref(), checks.get(&row.app.id));
-                }
-                if !missing.is_empty() {
-                    ui.add_space(12.0);
-                    self.not_installed(ui, columns.width, &missing, working);
-                }
-            });
-        });
-
-        self.windows(ctx, working);
-        self.take_screenshot(ctx, self.demo || (loaded && !working));
+        self.note(ctx, note.as_ref());
+        self.windows(ctx, busy.is_some());
+        self.take_screenshot(ctx, self.demo || (loaded && busy.is_none()));
     }
 }
 
 // ---------------------------------------------------------------- pictures
 
 /// Made-up apps for pictures of the panel: `CRAFTHUB_PANEL_DEMO=<scene>` fills it with them instead
-/// of this computer's. Nothing is run and nothing is saved meanwhile.
+/// of this computer's. Nothing is run and nothing is saved meanwhile. `CRAFTHUB_PANEL_THEME=light`
+/// or `dark` draws it in that theme.
 ///
-/// The scenes: `main` (the main window), `readme` (the same without the update notice, whose
-/// version numbers would soon be out of date), `rows-1` and `rows-2` (every state a row can be in),
-/// `first-run-looking`, `first-run-none` and `first-run-found`, `feedback-working`,
-/// `feedback-done`, `feedback-client`, `feedback-checked`, `feedback-problem` and
-/// `feedback-copied` (the status line), and the windows: `diagnose-checking`, `diagnose-problem`,
-/// `diagnose-good`, `diagnose-live`, `files`, `custom-start`, `custom-chosen`, `error`, `uninstall-confirm`,
-/// `uninstall-working` and `uninstall-done`, `languages` (the language menu open), and the AI
-/// clients: `clients-more` (the list under + Add more open), `clients-gone` (a client turned on
-/// that isn't found any more), `clients-none` (none found), `clients-many` (more turned on than
-/// fit on the line) and `clients-hidden` (with the list of those that don't open). `files-any`
-/// is the files window with any file chosen. `live` has apps with their live
-/// servers, and the ⋯ menu that adds one.
+/// The scenes: `main` (a busy afternoon, with the update notice), `readme` (the same without it,
+/// whose version numbers would soon be out of date), `quiet` (nobody using the apps), `details`
+/// (the Details tab), `menu` (the hub's ··· open), `assistant` (an assistant's menu, its lines
+/// standing out), `app-menu` (an app's ··· in Details), `absent` (the apps that aren't installed,
+/// unfolded), `rows-1` and `rows-2` (more states an app can be in), `first-run-looking`,
+/// `first-run-none` and `first-run-found`, `feedback-working`, `feedback-done`, `feedback-client`,
+/// `feedback-checked`, `feedback-problem` and `feedback-copied` (what the hub is doing, and the
+/// note after an action), and the windows: `diagnose-checking`, `diagnose-problem`,
+/// `diagnose-good`, `diagnose-live`, `files`, `files-any`, `custom-start`, `custom-chosen`,
+/// `error`, `uninstall-confirm`, `uninstall-working` and `uninstall-done`; `languages` (the menu
+/// with the languages), `clients-more` (adding an assistant), `clients-none`, `clients-gone`,
+/// `clients-many` and `clients-hidden` (assistants in other numbers), and `live` (apps with their
+/// windows, in Details, with the ··· that adds one).
 mod demo {
     use super::*;
     use crafthub::config::{AppConfig, Config, LiveConfig};
@@ -3051,6 +2174,15 @@ mod demo {
         check: Option<(bool, &'static str)>,
         /// The row is the app's live server, with this control port; `port` is the live server's.
         live: Option<u16>,
+        /// Its chats on the shared engine (or in the window): the client's name as it gives it,
+        /// whether it is working, and the seconds since its last request.
+        chats: &'static [(&'static str, bool, u64)],
+        /// The chats on a private engine of its own, `w1`.
+        private: &'static [(&'static str, bool, u64)],
+        /// The shape of its work in the last hour: `busy`, `steady`, `earlier`, `crashed`, or none.
+        activity: &'static str,
+        /// How long its engine has run, in minutes.
+        minutes: u64,
     }
 
     const APP: Made = Made {
@@ -3069,7 +2201,15 @@ mod demo {
         free_port: None,
         check: None,
         live: None,
+        chats: &[],
+        private: &[],
+        activity: "",
+        minutes: 0,
     };
+
+    const CLAUDE_CODE: &str = "claude-code 2.1.4";
+    const CLAUDE_DESKTOP: &str = "claude-ai 0.14.10";
+    const CODEX: &str = "codex-mcp-client 0.46.0";
 
     const PICTURES: Option<&[&str]> = Some(&["C:\\Users\\Public\\Pictures"]);
     const DOCUMENTS: Option<&[&str]> = Some(&["C:\\Users\\Public\\Documents"]);
@@ -3077,15 +2217,57 @@ mod demo {
     const MUSIC: Option<&[&str]> = Some(&["C:\\Users\\Public\\Music"]);
     const NEW: Made = Made { kind: StateKind::New, detail: "installed, not added yet", ..APP };
 
+    /// A busy afternoon: three assistants in four apps, one app that failed and one that isn't in
+    /// every assistant yet.
     const MAIN: &[Made] = &[
-        Made { id: "photocraft", port: 7801, roots: PICTURES, detail: "2 sessions", sessions: 2, ..APP },
-        Made { id: "vectorcraft", port: 7802, roots: DOCUMENTS, detail: "no sessions", ..APP },
+        Made {
+            id: "photocraft",
+            port: 7801,
+            roots: PICTURES,
+            sessions: 3,
+            chats: &[(CLAUDE_CODE, true, 0), (CLAUDE_DESKTOP, true, 0)],
+            private: &[(CODEX, false, 300)],
+            activity: "busy",
+            minutes: 52,
+            ..APP
+        },
+        Made { id: "figcraft", port: 7805, roots: DESKTOP, sessions: 1, chats: &[(CLAUDE_CODE, false, 420)], activity: "earlier", minutes: 64, ..APP },
+        Made { id: "figcraft", live: Some(7705), port: 7905, sessions: 1, chats: &[(CLAUDE_DESKTOP, false, 90)], activity: "earlier", minutes: 40, ..APP },
+        Made { id: "solidcraft", port: 7812, sessions: 1, chats: &[(CODEX, true, 0)], activity: "steady", minutes: 21, ..APP },
+        Made {
+            id: "wordcraft",
+            port: 7806,
+            roots: DOCUMENTS,
+            sessions: 1,
+            chats: &[(CLAUDE_CODE, true, 0)],
+            missing_from: &["Codex"],
+            activity: "busy",
+            minutes: 14,
+            ..APP
+        },
+        Made {
+            id: "pdfcraft",
+            port: 7804,
+            roots: DOCUMENTS,
+            kind: StateKind::Error,
+            tip: "The engine exits at once: see Diagnose.",
+            sessions: 1,
+            chats: &[(CLAUDE_CODE, false, 120)],
+            activity: "crashed",
+            ..APP
+        },
+        Made { id: "vectorcraft", port: 7802, roots: DOCUMENTS, kind: StateKind::Ready, ..APP },
         Made { id: "lightcraft", port: 7803, kind: StateKind::Off, ..APP },
-        Made { id: "pdfcraft", port: 7804, roots: DOCUMENTS, detail: "1 session", sessions: 1, ..APP },
-        Made { id: "figcraft", port: 7805, roots: DESKTOP, kind: StateKind::Off, ..APP },
-        Made { id: "wordcraft", port: 7806, roots: DOCUMENTS, detail: "no sessions", ..APP },
         Made { id: "gridcraft", port: 7808, ..NEW },
-        Made { id: "shapecraft", port: 7821, ..NEW },
+    ];
+
+    /// The same apps with nobody using them.
+    const QUIET: &[Made] = &[
+        Made { id: "photocraft", port: 7801, roots: PICTURES, kind: StateKind::Ready, ..APP },
+        Made { id: "figcraft", port: 7805, roots: DESKTOP, kind: StateKind::Ready, ..APP },
+        Made { id: "wordcraft", port: 7806, roots: DOCUMENTS, sessions: 1, chats: &[(CLAUDE_DESKTOP, false, 7200)], ..APP },
+        Made { id: "vectorcraft", port: 7802, roots: DOCUMENTS, kind: StateKind::Ready, ..APP },
+        Made { id: "lightcraft", port: 7803, kind: StateKind::Off, ..APP },
     ];
 
     const ROWS_1: &[Made] = &[
@@ -3115,12 +2297,12 @@ mod demo {
     ];
 
     const LIVE: &[Made] = &[
-        Made { id: "figcraft", port: 7805, roots: DESKTOP, detail: "no sessions", ..APP },
-        Made { id: "figcraft", live: Some(7705), port: 7905, detail: "1 session · app open", sessions: 1, ..APP },
-        Made { id: "vectorcraft", port: 7802, roots: DOCUMENTS, detail: "2 sessions", sessions: 2, ..APP },
-        Made { id: "wordcraft", port: 7806, roots: DOCUMENTS, detail: "no sessions", ..APP },
-        Made { id: "wordcraft", live: Some(7706), port: 7906, kind: StateKind::Ready, detail: "opens the app when needed", ..APP },
-        Made { id: "photocraft", port: 7801, roots: PICTURES, detail: "1 session", sessions: 1, ..APP },
+        Made { id: "photocraft", port: 7801, roots: PICTURES, sessions: 1, chats: &[(CLAUDE_CODE, true, 0)], activity: "busy", minutes: 35, ..APP },
+        Made { id: "figcraft", port: 7805, roots: DESKTOP, sessions: 1, chats: &[(CLAUDE_CODE, false, 600)], activity: "earlier", minutes: 80, ..APP },
+        Made { id: "figcraft", live: Some(7705), port: 7905, sessions: 1, chats: &[(CLAUDE_DESKTOP, true, 0)], activity: "steady", minutes: 22, ..APP },
+        Made { id: "wordcraft", port: 7806, roots: DOCUMENTS, sessions: 1, chats: &[(CODEX, false, 240)], activity: "earlier", minutes: 51, ..APP },
+        Made { id: "wordcraft", live: Some(7706), port: 7906, kind: StateKind::Ready, ..APP },
+        Made { id: "vectorcraft", port: 7802, roots: DOCUMENTS, kind: StateKind::Ready, ..APP },
     ];
 
     const FOUND: &[Made] = &[
@@ -3177,6 +2359,61 @@ mod demo {
         }
     }
 
+    /// The work of the last hour, minute by minute, in a shape.
+    fn activity(shape: &str, seed: u64) -> Vec<u32> {
+        let step = |state: u64| state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        let mut state = step(seed);
+        (0..60)
+            .map(|minute| {
+                state = step(state);
+                let noise = 0.55 + (state >> 33) as f64 / (1u64 << 31) as f64 * 0.9;
+                let t = f64::from(minute) / 59.0;
+                let level = match shape {
+                    "busy" => 2.0 + 10.0 * t.powf(1.5),
+                    "steady" => 5.0,
+                    "earlier" if t < 0.8 => 9.0 * (1.0 - (t - 0.45).abs() * 2.0).max(0.0),
+                    "crashed" if minute < 57 => 3.0 + 6.0 * t,
+                    _ => 0.0,
+                };
+                (level * noise).round() as u32
+            })
+            .collect()
+    }
+
+    /// What a made-up app's server says about itself.
+    fn status(id: &str, made: &Made) -> Status {
+        use crafthub::control::{ChatStatus, EngineStatus, WorkspaceStatus};
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let chats = |list: &[(&str, bool, u64)]| {
+            list.iter().map(|(client, working, idle)| ChatStatus { client: client.to_string(), working: *working, idle_for: Some(*idle) }).collect::<Vec<_>>()
+        };
+        let pid = 3000 + u32::from(made.port) % 1000 * 7;
+        let workspaces = if made.private.is_empty() {
+            Vec::new()
+        } else {
+            let chats = chats(made.private);
+            vec![WorkspaceStatus { name: "w1".to_string(), state: "ready".to_string(), pid: pid + 1096, sessions: chats.len(), library: None, chats }]
+        };
+        let failed = made.kind == StateKind::Error;
+        Status {
+            app: id.to_string(),
+            port: made.port,
+            pid,
+            started_at: now.saturating_sub(made.minutes * 60 + 4800),
+            engine: EngineStatus {
+                state: if failed { "failed" } else { "ready" }.to_string(),
+                pid: if failed { 0 } else { pid + 120 },
+                started_at: now.saturating_sub(made.minutes * 60),
+                ..EngineStatus::default()
+            },
+            sessions: made.sessions,
+            chats: chats(made.chats),
+            activity: activity(made.activity, u64::from(made.port)),
+            workspaces,
+            ..Status::default()
+        }
+    }
+
     /// The rows of the made-up apps, and of the ones the computer doesn't have.
     fn rows(made: &[Made], absent: &[&str]) -> Vec<Row> {
         // The apps' names, taglines and colours come from the catalog; the rest is made up here.
@@ -3213,8 +2450,8 @@ mod demo {
                 state.library = made.library.map(str::to_string);
                 state.stale = made.stale;
                 state.missing_from = made.missing_from.to_vec();
-                if made.kind == StateKind::On || made.live.is_some() {
-                    state.status = Some(Status { app: app.id.clone(), port: made.port, sessions: made.sessions, ..Status::default() });
+                if made.kind == StateKind::On || made.live.is_some() || !made.chats.is_empty() {
+                    state.status = Some(status(&app.id, made));
                 }
                 let live_set_up = made.live.is_none() && hub.config.apps.get(made.id).is_some_and(|saved| saved.live.is_some());
                 Some(Row { app, state, free_port: made.free_port, live_set_up })
@@ -3239,7 +2476,8 @@ mod demo {
             "first-run-none" => (&[], ABSENT),
             "first-run-found" => (FOUND, &[]),
             "live" => (LIVE, &[]),
-            _ => (MAIN, &[]),
+            "quiet" => (QUIET, ABSENT),
+            _ => (MAIN, ABSENT),
         };
         let checks = made
             .iter()
@@ -3401,13 +2639,21 @@ mod demo {
     pub(super) fn arrange(panel: &mut Panel, ctx: &egui::Context, scene: &str) {
         match scene {
             "rows-2" => {
+                panel.tab = Tab::Details;
                 ctx.memory_mut(|memory| memory.open_popup(egui::Id::new(("more", "photocraft-menu"))));
-                panel.absent_open = true;
             }
-            "languages" => ctx.memory_mut(|memory| memory.open_popup(egui::Id::new("languages"))),
-            "live" => ctx.memory_mut(|memory| memory.open_popup(egui::Id::new(("more", "photocraft")))),
-            "clients-more" | "clients-none" => ctx.memory_mut(|memory| memory.open_popup(egui::Id::new("more clients"))),
-            "clients-hidden" => ctx.memory_mut(|memory| memory.open_popup(egui::Id::new("hidden clients"))),
+            "absent" => panel.absent_open = true,
+            "languages" | "menu" => ctx.memory_mut(|memory| memory.open_popup(egui::Id::new("hub menu"))),
+            "details" => panel.tab = Tab::Details,
+            "app-menu" | "live" => {
+                panel.tab = Tab::Details;
+                ctx.memory_mut(|memory| memory.open_popup(egui::Id::new(("more", "photocraft"))));
+            }
+            "assistant" => {
+                panel.focus = Some("claude-code".to_string());
+                ctx.memory_mut(|memory| memory.open_popup(egui::Id::new(("assistant", "claude-code")).with("menu")));
+            }
+            "clients-more" | "clients-none" | "clients-hidden" => ctx.memory_mut(|memory| memory.open_popup(egui::Id::new("add an assistant"))),
             "files" => {
                 panel.root_edit = Some(RootEdit {
                     id: "photocraft".to_string(),
@@ -3500,6 +2746,82 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn names(cards: &[model::Card]) -> Vec<&str> {
+        cards.iter().map(|card| card.name.as_str()).collect()
+    }
+
+    #[test]
+    fn the_overview_shows_who_is_using_what() {
+        let shared = demo::shared("readme");
+        let overview = model::overview(&shared.rows, &shared.clients);
+        // The apps chats are using, and the one that failed, on the map; the rest below it.
+        assert_eq!(names(&overview.in_use), ["PhotoCraft", "FigCraft", "SolidCraft", "WordCraft", "PdfCraft"]);
+        assert_eq!(names(&overview.not_in_use), ["VectorCraft", "LightCraft", "GridCraft"]);
+        let states: Vec<model::CardState> = overview.not_in_use.iter().map(|card| card.state).collect();
+        assert_eq!(states, [model::CardState::Ready, model::CardState::Off, model::CardState::New]);
+        // FigCraft's chats are one on its engine and one in its window.
+        assert_eq!(overview.in_use[1].chats.len(), 2);
+        assert_eq!(overview.in_use[1].state, model::CardState::Idle);
+        assert_eq!(overview.in_use[0].state, model::CardState::Working);
+        // Each assistant, with the apps it is using.
+        let assistants: Vec<(&str, Vec<&str>)> = overview.assistants.iter().map(|a| (a.name.as_str(), a.apps.iter().map(String::as_str).collect())).collect();
+        assert_eq!(
+            assistants,
+            [
+                ("Claude Code", vec!["PhotoCraft", "FigCraft", "WordCraft", "PdfCraft"]),
+                ("Claude Desktop", vec!["PhotoCraft", "FigCraft"]),
+                ("Codex", vec!["PhotoCraft", "SolidCraft"]),
+            ]
+        );
+        assert_eq!((overview.apps_in_use(), overview.chats(), overview.problems()), (4, 8, 2));
+        // What needs the person, with its fix.
+        assert_eq!(overview.in_use[3].problem, Some(model::Problem::Missing(vec!["Codex"])));
+        assert!(matches!(overview.in_use[4].problem, Some(model::Problem::Failed(_))));
+        assert_eq!(model::fix_words(overview.in_use[3].problem.as_ref().unwrap()), "Add to Codex");
+        // And in words, on the band.
+        assert_eq!(model::headline(&overview), "3 assistants are working in 4 apps");
+        assert_eq!(model::in_words(&overview), "WordCraft isn't added to Codex yet and PdfCraft isn't working.");
+        assert_eq!(overview.not_installed.len(), 11);
+    }
+
+    #[test]
+    fn a_chat_that_only_connected_or_went_quiet_long_ago_uses_nothing() {
+        // The quiet scene: one chat, whose last request was two hours ago.
+        let shared = demo::shared("quiet");
+        let overview = model::overview(&shared.rows, &shared.clients);
+        assert!(overview.in_use.is_empty(), "{:?}", names(&overview.in_use));
+        assert_eq!(model::headline(&overview), "Nothing is using the apps right now");
+        assert_eq!(model::in_words(&overview), "Each app starts when a chat needs it, and stops when none does.");
+        // The assistants are there, not working.
+        assert!(overview.assistants.iter().all(|a| a.apps.is_empty()));
+        assert_eq!(model::assistant_words(&overview.assistants[0]), "not working now");
+
+        // A chat that never asked for anything (AI clients connect to every app they know) is
+        // no use either; one working now is.
+        let mut rows = shared.rows.clone();
+        let mut chat = |working: bool| {
+            let status = rows.iter_mut().find(|row| row.app.id == "wordcraft").and_then(|row| row.state.status.as_mut()).expect("WordCraft runs");
+            status.chats[0].idle_for = None;
+            status.chats[0].working = working;
+            rows.clone()
+        };
+        assert!(model::overview(&chat(false), &shared.clients).in_use.is_empty());
+        let overview = model::overview(&chat(true), &shared.clients);
+        assert_eq!(names(&overview.in_use), ["WordCraft"]);
+        assert_eq!(model::headline(&overview), "1 assistant is working in 1 app");
+    }
+
+    #[test]
+    fn a_client_the_hub_does_not_know_is_shown_by_the_name_it_gives() {
+        let mut shared = demo::shared("quiet");
+        let status = shared.rows.iter_mut().find(|row| row.app.id == "wordcraft").and_then(|row| row.state.status.as_mut()).expect("WordCraft runs");
+        status.chats[0] = crafthub::control::ChatStatus { client: "mystery-agent 3.0".to_string(), working: true, idle_for: Some(0) };
+        let overview = model::overview(&shared.rows, &shared.clients);
+        let last = overview.assistants.last().expect("an assistant");
+        assert_eq!((last.client, last.name.as_str(), last.apps.len()), (None, "mystery-agent", 1));
+        assert_eq!(theme::client_color(None), theme::client_color(Some("someone-else")));
+    }
 
     #[test]
     fn names_read_as_a_sentence() {

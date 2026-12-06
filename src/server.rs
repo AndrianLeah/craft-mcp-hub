@@ -398,12 +398,52 @@ struct Server {
     /// Held while a library is opened, so two workspaces can't open the same one at once.
     library_gate: Mutex<()>,
     requests: AtomicU64,
+    /// The work asked of it, minute by minute.
+    activity: Mutex<Activity>,
     next_client: AtomicU64,
     /// The connections open now: sessions, and the panel or a command asking the status.
     connections: AtomicUsize,
     started_at: u64,
     /// Held while a live server opens the desktop app, so that it is opened once.
     app_gate: Mutex<()>,
+}
+
+/// The work asked of a server minute by minute, for the last hour: what the panel's graphs show.
+struct Activity {
+    since: Instant,
+    /// The minute (counted from `since`) the last count went into.
+    minute: u64,
+    counts: [u32; ACTIVITY_MINUTES],
+}
+
+const ACTIVITY_MINUTES: usize = 60;
+
+impl Activity {
+    fn new() -> Activity {
+        Activity { since: Instant::now(), minute: 0, counts: [0; ACTIVITY_MINUTES] }
+    }
+
+    /// Moves on to the minute it is now, emptying the minutes that went by without work.
+    fn catch_up(&mut self, now: Instant) {
+        let minute = now.saturating_duration_since(self.since).as_secs() / 60;
+        let passed = minute.saturating_sub(self.minute).min(ACTIVITY_MINUTES as u64);
+        for step in 1..=passed {
+            self.counts[((self.minute + step) % ACTIVITY_MINUTES as u64) as usize] = 0;
+        }
+        self.minute = self.minute.max(minute);
+    }
+
+    fn record(&mut self, now: Instant) {
+        self.catch_up(now);
+        let slot = (self.minute % ACTIVITY_MINUTES as u64) as usize;
+        self.counts[slot] = self.counts[slot].saturating_add(1);
+    }
+
+    /// The counts of the last hour, the oldest first and this minute last.
+    fn last_hour(&mut self, now: Instant) -> Vec<u32> {
+        self.catch_up(now);
+        (1..=ACTIVITY_MINUTES as u64).map(|back| self.counts[((self.minute + back) % ACTIVITY_MINUTES as u64) as usize]).collect()
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -487,6 +527,7 @@ pub fn run(spec: ServerSpec) -> i32 {
         next_workspace: AtomicU64::new(last_workspace(&common.spec.app)),
         library_gate: Mutex::new(()),
         requests: AtomicU64::new(0),
+        activity: Mutex::new(Activity::new()),
         next_client: AtomicU64::new(0),
         connections: AtomicUsize::new(0),
         started_at: timefmt::now_secs(),
@@ -1264,6 +1305,22 @@ impl Workspace {
         }
     }
 
+    /// The sessions using its engine, for the status: each one's client, whether it has a request
+    /// under way in it, and how long since it last asked for work.
+    fn chats(&self) -> Value {
+        let busy: std::collections::HashSet<u64> = lock(&self.pending).values().map(|pending| pending.client.id).collect();
+        let chats: Vec<Value> = self
+            .members()
+            .iter()
+            .map(|c| {
+                // How long since it last asked the engine for something: none, never (or it let go).
+                let idle_for = lock(&c.last_work).map(|at| at.elapsed().as_secs());
+                json!({ "client": lock(&c.name).clone(), "working": busy.contains(&c.id), "idleFor": idle_for })
+            })
+            .collect();
+        Value::Array(chats)
+    }
+
     /// What the status and workspace_list say about it.
     fn summary(&self) -> Value {
         let sessions = self.sessions();
@@ -1825,6 +1882,7 @@ impl Server {
 
         if matches!(method.as_str(), "tools/call" | "resources/read" | "prompts/get") {
             *lock(&client.last_work) = Some(Instant::now());
+            lock(&self.activity).record(Instant::now());
         }
         // Every server adds tools of its own: the workspace or library tools, or a live server's
         // app_open.
@@ -2365,7 +2423,15 @@ impl Server {
         let workspaces = self.workspaces();
         let pending: usize = workspaces.iter().map(|workspace| lock(&workspace.pending).len()).sum();
         // The private ones; the shared engine is the server's own, above.
-        let private: Vec<Value> = workspaces.iter().filter(|workspace| workspace.is_private()).map(|workspace| workspace.summary()).collect();
+        let private: Vec<Value> = workspaces
+            .iter()
+            .filter(|workspace| workspace.is_private())
+            .map(|workspace| {
+                let mut summary = workspace.summary();
+                summary["chats"] = workspace.chats();
+                summary
+            })
+            .collect();
         let engine = lock(&self.shared.engine);
         json!({
             "app": self.common.spec.app,
@@ -2388,7 +2454,9 @@ impl Server {
             "library": engine.library,
             "sessions": sessions.len(),
             "sessionNames": sessions,
+            "chats": self.shared.chats(),
             "requests": self.requests.load(Ordering::Relaxed),
+            "activity": lock(&self.activity).last_hour(Instant::now()),
             "pending": pending,
             "lastError": engine.last_error,
             "stderrTail": engine.stderr_tail,
@@ -2826,6 +2894,28 @@ mod tests {
         collect_library_paths(&settings, &mut paths);
         assert!(paths.contains(&"F:\\Photos\\Vienna".to_string()));
         assert!(paths.contains(&"F:\\Classic\\Classic.lccat".to_string()));
+    }
+
+    #[test]
+    fn work_is_counted_minute_by_minute_for_the_last_hour() {
+        let mut activity = Activity::new();
+        let start = activity.since;
+        let at = |secs: u64| start + Duration::from_secs(secs);
+        activity.record(at(5));
+        activity.record(at(50));
+        activity.record(at(65));
+        let hour = activity.last_hour(at(70));
+        assert_eq!(hour.len(), 60);
+        // This minute last, the one before it next to last.
+        assert_eq!(&hour[58..], &[2, 1]);
+        assert_eq!(hour.iter().sum::<u32>(), 3);
+
+        // Minutes without work count nothing, and an hour later the old work is gone.
+        assert_eq!(&activity.last_hour(at(65 + 120))[57..], &[1, 0, 0]);
+        activity.record(at(65 + 3600));
+        assert_eq!(activity.last_hour(at(65 + 3600)).iter().sum::<u32>(), 1);
+        // Hours of silence wipe it all at once.
+        assert_eq!(activity.last_hour(at(5 * 3600)).iter().sum::<u32>(), 0);
     }
 
     const TEN_MINUTES: Duration = Duration::from_secs(600);
