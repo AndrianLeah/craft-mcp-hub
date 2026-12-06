@@ -125,6 +125,17 @@ impl Owned {
         self.child.id()
     }
 
+    /// The programs it started that are still running, by process id, not itself: those in its
+    /// job on Windows, in its process group on Unix.
+    pub fn started(&self) -> Vec<u32> {
+        let own = self.id();
+        #[cfg(windows)]
+        let all = self.job.as_ref().map(job::Job::members).unwrap_or_default();
+        #[cfg(unix)]
+        let all = group_members(own);
+        all.into_iter().filter(|pid| *pid != own).collect()
+    }
+
     /// Whether everything it starts ends with it: always on Unix (its process group), on Windows
     /// when its job could be made.
     pub fn contained(&self) -> bool {
@@ -220,6 +231,15 @@ mod job {
     }
 
     const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: i32 = 9;
+    const JOB_OBJECT_BASIC_PROCESS_ID_LIST: i32 = 3;
+
+    /// The ids of the processes in a job, as Windows lists them.
+    #[repr(C)]
+    struct IdList {
+        assigned: u32,
+        listed: u32,
+        ids: [usize; 256],
+    }
     const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x2000;
 
     extern "system" {
@@ -227,6 +247,7 @@ mod job {
         fn SetInformationJobObject(job: *mut c_void, class: i32, info: *mut c_void, length: u32) -> i32;
         fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
         fn TerminateJobObject(job: *mut c_void, exit_code: u32) -> i32;
+        fn QueryInformationJobObject(job: *mut c_void, class: i32, info: *mut c_void, length: u32, returned: *mut u32) -> i32;
         fn CloseHandle(handle: *mut c_void) -> i32;
     }
 
@@ -261,6 +282,25 @@ mod job {
             }
         }
 
+        /// The processes in the job now.
+        pub fn members(&self) -> Vec<u32> {
+            let mut list = IdList { assigned: 0, listed: 0, ids: [0; 256] };
+            // SAFETY: our own open handle, and a pointer to a live local of the size given.
+            let ok = unsafe {
+                QueryInformationJobObject(
+                    self.0,
+                    JOB_OBJECT_BASIC_PROCESS_ID_LIST,
+                    (&mut list as *mut IdList).cast(),
+                    std::mem::size_of::<IdList>() as u32,
+                    std::ptr::null_mut(),
+                )
+            };
+            if ok == 0 {
+                return Vec::new();
+            }
+            list.ids.iter().take(list.listed as usize).map(|id| *id as u32).collect()
+        }
+
         pub fn end(&self) {
             // SAFETY: our own open handle.
             unsafe {
@@ -276,6 +316,185 @@ mod job {
                 CloseHandle(self.0);
             }
         }
+    }
+}
+
+/// A running program, as the panel shows it: its name, the memory it holds and when it started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Running {
+    pub pid: u32,
+    /// The program's file name, without its folder.
+    pub name: String,
+    /// The memory it holds now (its resident set, or working set on Windows), in bytes.
+    pub memory: u64,
+    /// When it started, in seconds since the epoch; 0 when the system doesn't say.
+    pub started_at: u64,
+}
+
+/// What a running program is, or `None` when it has ended or can't be looked at.
+pub fn running(pid: u32) -> Option<Running> {
+    os::running(pid)
+}
+
+/// The processes in a process group (the leader's id), the leader too.
+#[cfg(unix)]
+fn group_members(group: u32) -> Vec<u32> {
+    os::group_members(group)
+}
+
+#[cfg(windows)]
+mod os {
+    use super::Running;
+    use std::ffi::c_void;
+
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const PROCESS_VM_READ: u32 = 0x0010;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct MemoryCounters {
+        size: u32,
+        page_faults: u32,
+        peak_working_set: usize,
+        working_set: usize,
+        quota_peak_paged_pool: usize,
+        quota_paged_pool: usize,
+        quota_peak_non_paged_pool: usize,
+        quota_non_paged_pool: usize,
+        pagefile: usize,
+        peak_pagefile: usize,
+    }
+
+    extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+        fn K32GetProcessMemoryInfo(process: *mut c_void, counters: *mut MemoryCounters, size: u32) -> i32;
+        fn QueryFullProcessImageNameW(process: *mut c_void, flags: u32, name: *mut u16, size: *mut u32) -> i32;
+        fn GetProcessTimes(process: *mut c_void, creation: *mut u64, exit: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
+    }
+
+    pub fn running(pid: u32) -> Option<Running> {
+        // SAFETY: plain values and pointers to live locals of the sizes given; the handle is ours
+        // and closed before returning.
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, 0, pid);
+            if handle.is_null() {
+                return None;
+            }
+            let mut counters = MemoryCounters { size: std::mem::size_of::<MemoryCounters>() as u32, ..MemoryCounters::default() };
+            let memory = if K32GetProcessMemoryInfo(handle, &mut counters, counters.size) != 0 { counters.working_set as u64 } else { 0 };
+            let mut path = [0u16; 1024];
+            let mut length = path.len() as u32;
+            let name = if QueryFullProcessImageNameW(handle, 0, path.as_mut_ptr(), &mut length) != 0 {
+                let path = String::from_utf16_lossy(&path[..length as usize]);
+                path.rsplit(['\\', '/']).next().unwrap_or_default().to_string()
+            } else {
+                String::new()
+            };
+            let (mut creation, mut exit, mut kernel, mut user) = (0u64, 0u64, 0u64, 0u64);
+            // Hundreds of nanoseconds since 1601.
+            let started_at = if GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user) != 0 {
+                (creation / 10_000_000).saturating_sub(11_644_473_600)
+            } else {
+                0
+            };
+            CloseHandle(handle);
+            Some(Running { pid, name, memory, started_at })
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod os {
+    use super::Running;
+    use std::fs;
+
+    /// The fields of `/proc/<pid>/stat` after the program's name, which may hold spaces and
+    /// brackets of its own: the state is the first.
+    fn stat_fields(pid: u32) -> Option<Vec<String>> {
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        Some(stat[stat.rfind(')')? + 1..].split_whitespace().map(str::to_string).collect())
+    }
+
+    pub fn group_members(group: u32) -> Vec<u32> {
+        let Ok(entries) = fs::read_dir("/proc") else { return Vec::new() };
+        entries
+            .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<u32>().ok())
+            // The process group is the third field after the name.
+            .filter(|pid| stat_fields(*pid).is_some_and(|fields| fields.get(2).and_then(|g| g.parse::<u32>().ok()) == Some(group)))
+            .collect()
+    }
+
+    pub fn running(pid: u32) -> Option<Running> {
+        let fields = stat_fields(pid)?;
+        if fields.first().is_some_and(|state| state == "Z") {
+            return None;
+        }
+        // SAFETY: sysconf only reads system settings.
+        let (page, ticks) = unsafe { (libc::sysconf(libc::_SC_PAGESIZE).max(1) as u64, libc::sysconf(libc::_SC_CLK_TCK).max(1) as u64) };
+        let resident =
+            fs::read_to_string(format!("/proc/{pid}/statm")).ok().and_then(|statm| statm.split_whitespace().nth(1)?.parse::<u64>().ok()).unwrap_or(0);
+        let name = fs::read_to_string(format!("/proc/{pid}/comm")).map(|name| name.trim().to_string()).unwrap_or_default();
+        // The start, in clock ticks after the system started (the 20th field after the name).
+        let boot = fs::read_to_string("/proc/stat").ok().and_then(|stat| stat.lines().find_map(|line| line.strip_prefix("btime ")?.trim().parse::<u64>().ok()));
+        let started_at = match (boot, fields.get(19).and_then(|ticks| ticks.parse::<u64>().ok())) {
+            (Some(boot), Some(after)) => boot + after / ticks,
+            _ => 0,
+        };
+        Some(Running { pid, name, memory: resident * page, started_at })
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod os {
+    use super::Running;
+    use std::ffi::c_void;
+
+    fn bsd_info(pid: u32) -> Option<libc::proc_bsdinfo> {
+        // SAFETY: a zeroed plain struct, filled by the system up to the size given.
+        unsafe {
+            let mut info: libc::proc_bsdinfo = std::mem::zeroed();
+            let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
+            (libc::proc_pidinfo(pid as i32, libc::PROC_PIDTBSDINFO, 0, (&mut info as *mut libc::proc_bsdinfo).cast::<c_void>(), size) == size).then_some(info)
+        }
+    }
+
+    pub fn group_members(group: u32) -> Vec<u32> {
+        let mut pids = vec![0 as libc::pid_t; 4096];
+        // SAFETY: a buffer of the size given, which the system fills with process ids.
+        let count = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast::<c_void>(), (pids.len() * std::mem::size_of::<libc::pid_t>()) as i32) };
+        pids.truncate(count.max(0) as usize);
+        pids.into_iter().filter(|pid| *pid > 0).map(|pid| pid as u32).filter(|pid| bsd_info(*pid).is_some_and(|info| info.pbi_pgid == group)).collect()
+    }
+
+    pub fn running(pid: u32) -> Option<Running> {
+        let bsd = bsd_info(pid)?;
+        // SAFETY: as in bsd_info.
+        let memory = unsafe {
+            let mut task: libc::proc_taskinfo = std::mem::zeroed();
+            let size = std::mem::size_of::<libc::proc_taskinfo>() as i32;
+            if libc::proc_pidinfo(pid as i32, libc::PROC_PIDTASKINFO, 0, (&mut task as *mut libc::proc_taskinfo).cast::<c_void>(), size) == size {
+                task.pti_resident_size
+            } else {
+                0
+            }
+        };
+        let name: String = bsd.pbi_name.iter().chain(bsd.pbi_comm.iter()).take_while(|c| **c != 0).map(|c| *c as u8 as char).collect();
+        let name = if name.is_empty() { bsd.pbi_comm.iter().take_while(|c| **c != 0).map(|c| *c as u8 as char).collect() } else { name };
+        Some(Running { pid, name, memory, started_at: bsd.pbi_start_tvsec })
+    }
+}
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+mod os {
+    use super::Running;
+
+    pub fn group_members(_group: u32) -> Vec<u32> {
+        Vec::new()
+    }
+
+    pub fn running(_pid: u32) -> Option<Running> {
+        None
     }
 }
 
@@ -474,6 +693,28 @@ mod tests {
             !alive(started)
         });
         assert!(gone, "the program {started} started by {leader} is still running");
+    }
+
+    #[test]
+    fn an_owned_program_lists_the_programs_it_started_with_what_they_are() {
+        let (program, args) = hanging(60);
+        let mut command = Command::new(&program);
+        command.args(&args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        let mut owned = Owned::spawn(quiet(&mut command)).expect("the shell starts");
+        // The program it starts shows up among those it started, with its name and memory.
+        let helper = if cfg!(windows) { "ping" } else { "sleep" };
+        let found = (0..100).find_map(|_| {
+            thread::sleep(Duration::from_millis(50));
+            owned.started().into_iter().filter_map(running).find(|program| program.name.to_lowercase().starts_with(helper))
+        });
+        let me = running(std::process::id()).expect("this test runs");
+        owned.end_tree();
+        let _ = owned.child.wait();
+        let found = found.expect("the program it started is listed");
+        assert!(found.memory > 0, "{found:?}");
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("after 1970").as_secs();
+        assert!(found.started_at <= now && found.started_at + 120 > now, "{found:?}");
+        assert!(me.memory > 0 && !me.name.is_empty(), "{me:?}");
     }
 
     /// The processes whose parent is `pid`.

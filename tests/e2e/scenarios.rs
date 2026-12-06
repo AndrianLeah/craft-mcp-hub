@@ -1034,6 +1034,17 @@ fn everything_an_engine_started_ends_with_it() {
     let (server, engine) = pids(&hub, port);
     let child = hub.child_of(&engine);
     assert!(alive(child));
+    // The status lists it with what it holds, for the panel; and the engine's and the server's
+    // own memory.
+    let listed =
+        |status: &Value, at: &str| status.pointer(at).and_then(Value::as_array).and_then(|programs| programs.iter().find(|p| p["pid"] == child).cloned());
+    let status = hub.wait_for_server(port, "the engine's program in the status", |status| listed(status, "/engine/programs").is_some());
+    let program = listed(&status, "/engine/programs").expect("listed");
+    assert!(program["memory"].as_u64().is_some_and(|bytes| bytes > 0), "{status}");
+    assert!(program["name"].as_str().is_some_and(|name| !name.is_empty()), "{status}");
+    assert!(program["startedAt"].as_u64().is_some_and(|at| at > 0), "{status}");
+    assert!(status["engine"]["memory"].as_u64().is_some_and(|bytes| bytes > 0), "{status}");
+    assert!(status["memory"].as_u64().is_some_and(|bytes| bytes > 0), "{status}");
 
     // A library change restarts the engine: the old one goes with its child.
     assert_eq!(a.tool("library_open", json!({ "path": arg(&library) }))["isError"], false);
@@ -1045,6 +1056,10 @@ fn everything_an_engine_started_ends_with_it() {
     a.tool("workspace_open", json!({}));
     let private = hub.wait_for_server(port, "the private engine", |status| status["workspaces"][0]["state"] == "ready")["workspaces"][0]["pid"].clone();
     let private_child = hub.child_of(&private);
+    let status = hub.wait_for_server(port, "the private engine's program in the status", |status| {
+        status["workspaces"][0]["programs"].as_array().is_some_and(|programs| programs.iter().any(|p| p["pid"] == private_child))
+    });
+    assert!(status["workspaces"][0]["memory"].as_u64().is_some_and(|bytes| bytes > 0), "{status}");
     a.tool("workspace_leave", json!({}));
     wait_gone("the ended private engine and its child", &[pid(&private), private_child]);
 
