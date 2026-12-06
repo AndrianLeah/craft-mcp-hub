@@ -368,6 +368,9 @@ fn sweep_windows_and_menus() {
         "diagnose-problem",
         "diagnose-live",
         "diagnose-good",
+        "diagnose-client",
+        "diagnose-off",
+        "uninstall-nothing",
     ];
     let menus = ["menu", "app-menu", "assistant", "clients-more", "clients-none", "clients-hidden", "details-states", "details-assistants"];
     for (scene, role) in windows.iter().map(|scene| (scene, Role::Dialog)).chain(menus.iter().map(|scene| (scene, Role::Menu))) {
@@ -842,6 +845,13 @@ fn uninstalling_asks_first_and_cancel_changes_nothing() {
     panel.click(Role::Button, "Cancel");
     assert!(panel.dialog().is_none());
     assert!(panel.jobs().is_empty());
+    // Nothing to remove: only Close.
+    let mut panel = Driver::new("uninstall-nothing", 1000.0, 800.0);
+    assert!(panel.has(Role::Label, "There is nothing to remove."));
+    assert!(!panel.has(Role::Button, "Uninstall"));
+    panel.click_after(Role::Button, "Close", "There is nothing to remove.");
+    assert!(panel.dialog().is_none());
+    assert!(panel.jobs().is_empty());
     let mut panel = Driver::new("uninstall-confirm", 480.0, 800.0);
     panel.click(Role::Button, "Uninstall");
     assert_eq!(panel.jobs(), ["Uninstall"]);
@@ -880,6 +890,17 @@ fn diagnose_fixes_what_it_found_and_checks_again() {
     let panel = Driver::new("diagnose-checking", 1000.0, 800.0);
     assert!(!panel.enabled(Role::Button, "Copy report"));
     assert!(!panel.enabled(Role::Button, "Check again"));
+    // Missing from a client: its fix adds it, then it is checked again.
+    let mut panel = Driver::new("diagnose-client", 1000.0, 800.0);
+    assert!(panel.has(Role::Label, "WordCraft is missing from an AI client"), "{:?}", panel.names());
+    panel.click(Role::Button, "Add it");
+    assert_eq!(panel.jobs(), [r#"TurnOn("wordcraft")"#, r#"Diagnose("wordcraft")"#]);
+    // An app that is off: nothing to fix, and Turn on is the thing to do; then it is checked again.
+    let mut panel = Driver::new("diagnose-off", 480.0, 800.0);
+    assert!(panel.has(Role::Label, "LightCraft is off"), "{:?}", panel.names());
+    assert!(!panel.has(Role::Button, "Add it"), "not being in a client is no problem for an app that is off");
+    panel.click(Role::Button, "Turn on");
+    assert_eq!(panel.jobs(), [r#"TurnOn("lightcraft")"#, r#"Diagnose("lightcraft")"#]);
     // All well: Close.
     let mut panel = Driver::new("diagnose-good", 1000.0, 800.0);
     assert!(panel.has(Role::Label, "PhotoCraft is working"));

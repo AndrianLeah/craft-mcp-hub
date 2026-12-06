@@ -497,10 +497,14 @@ impl Drop for TestHub {
         for port in std::mem::take(&mut *lock(&self.ports)) {
             self.stop_server(port);
         }
-        // The hub never closes a desktop app it opened: that is the person's call.
+        // The hub never closes a desktop app it opened: that is the person's call. Only one still
+        // running is ended, and only if it is that one: an app closed earlier may have given its
+        // process id to another test's program by now, as Windows does quickly.
         for start in self.app_starts() {
-            if let Some(pid) = start["pid"].as_u64() {
-                kill(pid);
+            if let (Some(pid), Some(started_at)) = (start["pid"].as_u64(), start["startedAt"].as_u64()) {
+                if crafthub::proc::running(pid as u32).is_some_and(|now| now.started_at == started_at && started_at != 0) {
+                    kill(pid);
+                }
             }
         }
         if thread::panicking() {
