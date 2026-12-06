@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 1.0.0
+
+The first stable version. The apps share one engine each, among every AI chat, and stop when nothing uses them; two chats can work apart on private engines; an assistant can drive an app in its window; and a new control panel shows who is using what, at a glance.
+
+**On a Mac or on Linux? Please try it and tell us.** Craft MCP Hub is built for macOS and Linux, and its tests pass there, but it hasn't been tried with the real ArtCraft apps on those systems yet: where the apps are installed, apps inside `.app` bundles, the launcher updating them. If you use one, install it, turn an app on and use it from your AI assistant, then [open an issue](https://github.com/AndrianLeah/craft-mcp-hub/issues) with what worked and what didn't; `crafthub doctor <app>` says what it found, step by step. On Windows it was tested with the ArtCraft apps, each on its own and with its window open.
 
 - **FilmCraft works with its window open.** FilmCraft 0.21 starts its control server only with a token in `FILMCRAFT_CONTROL_TOKEN`, and its tool must bring the same one: the live server opened FilmCraft and waited in vain. It gives both a token now, kept in `~/.crafthub/live`. Every other app that can be driven in its window was tried with its window open: EffectCraft, DesignCraft, SoundCraft, CADCraft, TextureCraft, MaterialCraft and MailCraft work.
 - **The app catalog updates again.** The ArtCraft launcher signs its catalog with a new key since 23 November, so *Refresh the list* and `crafthub catalog --update` refused every new copy, and the launcher's own copy was passed over too: the hub kept using an older list. It pins the new key now.
