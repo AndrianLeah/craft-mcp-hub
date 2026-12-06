@@ -1192,7 +1192,15 @@ fn an_engine_that_never_gets_ready_is_ended() {
     assert!(said.contains("The engine did not get ready within 1 second: it was ended"), "{said}");
     let status = hub.status(port).expect("the server answers");
     assert!(status["lastError"].as_str().is_some_and(|why| why.contains("did not get ready within 1 second")), "{status}");
-    let started = hub.engine_starts().first().and_then(|start| start["pid"].as_u64()).expect("the engine was started");
+    // The engine's process, as the server's log names it: on a slow machine the engine may be
+    // ended before it has even written down that it started.
+    let log = fs::read_to_string(hub.home.join("logs").join("fake.log")).unwrap_or_default();
+    let started: u64 = log
+        .split("Engine started (pid ")
+        .nth(1)
+        .and_then(|rest| rest.split(')').next())
+        .and_then(|pid| pid.parse().ok())
+        .unwrap_or_else(|| panic!("the engine was started: {log}"));
     wait_gone("the engine that hung", &[started]);
 }
 
