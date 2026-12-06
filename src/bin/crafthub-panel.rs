@@ -2901,6 +2901,16 @@ mod tests {
     }
 
     #[test]
+    fn the_same_problem_on_several_apps_is_said_once() {
+        let mut shared = demo::shared("readme");
+        for row in shared.rows.iter_mut().filter(|row| matches!(row.app.id.as_str(), "photocraft" | "figcraft")) {
+            row.state.missing_from = vec!["Codex"];
+        }
+        let overview = model::overview(&shared.rows, &shared.clients);
+        assert_eq!(model::in_words(&overview), "PhotoCraft, FigCraft and WordCraft aren't added to Codex yet and PdfCraft isn't working.");
+    }
+
+    #[test]
     fn a_client_the_hub_does_not_know_is_shown_by_the_name_it_gives() {
         let mut shared = demo::shared("quiet");
         let status = shared.rows.iter_mut().find(|row| row.app.id == "wordcraft").and_then(|row| row.state.status.as_mut()).expect("WordCraft runs");

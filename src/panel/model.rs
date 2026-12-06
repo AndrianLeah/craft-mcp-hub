@@ -231,24 +231,41 @@ pub fn headline(overview: &Overview) -> String {
 
 /// The line under the headline: what needs the person, in a sentence; else that nothing does.
 pub fn in_words(overview: &Overview) -> String {
-    let phrases: Vec<String> = overview
-        .in_use
-        .iter()
-        .chain(&overview.not_in_use)
-        .filter_map(|card| {
-            let name = if card.in_window { tr!("{app} in its window", app = card.name) } else { card.name.clone() };
-            let name = name.as_str();
-            Some(match card.problem.as_ref()? {
-                Problem::Failed(_) => tr!("{app} isn't working", app = name),
-                Problem::PortTaken { .. } => tr!("{app}'s port is taken by another program", app = name),
-                Problem::Older => tr!("{app} runs with older settings", app = name),
-                Problem::Missing(clients) => tr!("{app} isn't added to {clients} yet", app = name, clients = and_list(clients)),
-            })
-        })
-        .collect();
-    if phrases.is_empty() {
+    // The apps with the same problem said together: "PhotoCraft and FigCraft aren't added to VS
+    // Code yet", in the order they come.
+    let mut groups: Vec<(&Problem, Vec<String>)> = Vec::new();
+    for card in overview.in_use.iter().chain(&overview.not_in_use) {
+        let Some(problem) = card.problem.as_ref() else { continue };
+        let name = if card.in_window { tr!("{app} in its window", app = card.name) } else { card.name.clone() };
+        let same = |other: &Problem| match (problem, other) {
+            (Problem::Failed(_), Problem::Failed(_)) | (Problem::Older, Problem::Older) => true,
+            (Problem::Missing(these), Problem::Missing(those)) => these == those,
+            _ => false,
+        };
+        match groups.iter_mut().find(|(other, _)| same(other)) {
+            Some((_, names)) => names.push(name),
+            None => groups.push((problem, vec![name])),
+        }
+    }
+    if groups.is_empty() {
         return if overview.chats() == 0 { tr!("Each app starts when a chat needs it, and stops when none does.") } else { tr!("Nothing needs you.") };
     }
+    let phrases: Vec<String> = groups
+        .iter()
+        .map(|(problem, names)| {
+            let apps = and_list(&names.iter().map(String::as_str).collect::<Vec<_>>());
+            let one = names.len() == 1;
+            match problem {
+                Problem::Failed(_) if one => tr!("{app} isn't working", app = apps),
+                Problem::Failed(_) => tr!("{apps} aren't working", apps = apps),
+                Problem::PortTaken { .. } => tr!("{app}'s port is taken by another program", app = apps),
+                Problem::Older if one => tr!("{app} runs with older settings", app = apps),
+                Problem::Older => tr!("{apps} run with older settings", apps = apps),
+                Problem::Missing(clients) if one => tr!("{app} isn't added to {clients} yet", app = apps, clients = and_list(clients)),
+                Problem::Missing(clients) => tr!("{apps} aren't added to {clients} yet", apps = apps, clients = and_list(clients)),
+            }
+        })
+        .collect();
     let phrases: Vec<&str> = phrases.iter().map(String::as_str).collect();
     format!("{}.", sentence(&and_list(&phrases)))
 }
