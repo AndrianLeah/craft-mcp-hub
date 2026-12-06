@@ -306,9 +306,9 @@ mod tests {
     #[test]
     fn italian_has_every_text_of_the_panel() {
         let file = italian();
-        let source = include_str!("../bin/crafthub-panel.rs");
+        let sources = [include_str!("../bin/crafthub-panel.rs"), include_str!("overview.rs"), include_str!("model.rs")];
         let mut missing = Vec::new();
-        for piece in source.split("tr!(\"").skip(1) {
+        for piece in sources.iter().flat_map(|source| source.split("tr!(\"").skip(1)) {
             // The text runs to the first quote that isn't escaped.
             let Some(end) = piece.char_indices().find(|&(at, c)| c == '"' && !piece[..at].ends_with('\\')).map(|(at, _)| at) else { continue };
             let english = piece[..end].replace("\\\"", "\"");

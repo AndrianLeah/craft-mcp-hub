@@ -42,7 +42,11 @@ pub struct Status {
     pub library: Option<String>,
     pub sessions: usize,
     pub session_names: Vec<String>,
+    /// The sessions on the shared engine (on a live server, the app's window).
+    pub chats: Vec<ChatStatus>,
     pub requests: u64,
+    /// The work asked of the server minute by minute in the last hour, the oldest first.
+    pub activity: Vec<u32>,
     pub pending: usize,
     pub last_error: String,
     pub stderr_tail: Vec<String>,
@@ -63,6 +67,19 @@ pub struct WorkspaceStatus {
     pub pid: u32,
     pub sessions: usize,
     pub library: Option<String>,
+    pub chats: Vec<ChatStatus>,
+}
+
+/// A session, as the status shows it: its AI client (the name and version it gave), whether it
+/// has a request under way, and how long since it last did.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ChatStatus {
+    pub client: String,
+    pub working: bool,
+    /// Seconds since it last asked the engine to do something; `None` if it never did, or let go
+    /// of the app since. A session that only connected never did.
+    pub idle_for: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

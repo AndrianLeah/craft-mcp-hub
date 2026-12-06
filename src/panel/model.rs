@@ -1,0 +1,285 @@
+//! What the overview shows, worked out from the apps' states: who is using what, what is working,
+//! what needs the person. No drawing here, so it can be tested on its own.
+
+use super::*;
+use crafthub::control::Status;
+
+/// A chat counts as using an app while it works in it, and for this long after its last request:
+/// as long as an engine stays up for a quiet session. A chat that only connected (some AI clients
+/// connect to every app they know) never counts.
+pub const RECENT_SECS: u64 = 30 * 60;
+
+#[derive(Clone, Debug)]
+pub struct Chat {
+    /// The AI client, when it is one the hub knows.
+    pub client: Option<&'static str>,
+    /// The client's name to show: the hub's, or the one the session gave.
+    pub name: String,
+    pub working: bool,
+}
+
+/// What needs the person about an app, with its one fix.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Problem {
+    /// The server or the engine isn't working: why, as the hub says it.
+    Failed(String),
+    /// Another program has the app's port; the hub offers a free one.
+    PortTaken { port: u16, free: Option<u16> },
+    /// It runs with settings from before they were changed, or from another version of the hub.
+    Older,
+    /// It is on, but these AI clients don't have it.
+    Missing(Vec<&'static str>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CardState {
+    Working,
+    Idle,
+    Failed,
+    Starting,
+    Ready,
+    Off,
+    /// Installed, not added to the hub yet.
+    New,
+    /// In an AI client, but set up there by something other than the hub.
+    Elsewhere,
+}
+
+#[derive(Clone, Debug)]
+pub struct Card {
+    pub id: String,
+    pub name: String,
+    pub color: Color32,
+    pub state: CardState,
+    pub chats: Vec<Chat>,
+    pub problem: Option<Problem>,
+    /// The work asked of it, minute by minute in the last hour, the oldest first.
+    pub activity: Vec<u32>,
+    /// The library it has open, for an app that opens one.
+    pub library: Option<String>,
+}
+
+/// An AI client, as the map shows it.
+#[derive(Clone, Debug)]
+pub struct Assistant {
+    pub client: Option<&'static str>,
+    pub name: String,
+    /// The apps it is using, by name.
+    pub apps: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Overview {
+    /// The apps chats are using, and those with a problem: the map's right side.
+    pub in_use: Vec<Card>,
+    /// The others, set up or not: they wait below the map.
+    pub not_in_use: Vec<Card>,
+    /// The apps the computer doesn't have: name and tagline.
+    pub not_installed: Vec<(String, String)>,
+    pub assistants: Vec<Assistant>,
+}
+
+impl Overview {
+    pub fn chats(&self) -> usize {
+        self.in_use.iter().map(|card| card.chats.len()).sum()
+    }
+
+    /// The apps chats are using, those that work: a failed app isn't working, chats or not.
+    pub fn apps_in_use(&self) -> usize {
+        self.in_use.iter().filter(|card| !card.chats.is_empty() && card.state != CardState::Failed).count()
+    }
+
+    pub fn problems(&self) -> usize {
+        self.in_use.iter().chain(&self.not_in_use).filter(|card| card.problem.is_some()).count()
+    }
+}
+
+/// The chats of an engine that count as using it.
+fn chats(of: &[crafthub::control::ChatStatus]) -> Vec<Chat> {
+    of.iter()
+        .filter(|chat| chat.working || chat.idle_for.is_some_and(|secs| secs < RECENT_SECS))
+        .map(|chat| {
+            let client = clients::identify(&chat.client);
+            let name = client.and_then(clients::get).map_or_else(|| chat.client.split_whitespace().next().unwrap_or("?").to_string(), |c| c.name.to_string());
+            Chat { client, name, working: chat.working }
+        })
+        .collect()
+}
+
+/// Every chat of an app's server, on whichever of its engines.
+fn server_chats(status: &Status) -> Vec<Chat> {
+    let mut all = chats(&status.chats);
+    for workspace in &status.workspaces {
+        all.extend(chats(&workspace.chats));
+    }
+    all
+}
+
+fn add_activity(sum: &mut Vec<u32>, more: &[u32]) {
+    if sum.len() < more.len() {
+        sum.resize(more.len(), 0);
+    }
+    for (total, minute) in sum.iter_mut().zip(more) {
+        *total += minute;
+    }
+}
+
+/// What needs the person about an app, if anything.
+pub fn problem(row: &Row) -> Option<Problem> {
+    let state = &row.state;
+    match state.kind {
+        StateKind::Error => return Some(Problem::Failed(lang::any(&state.tip))),
+        StateKind::PortBusy => return Some(Problem::PortTaken { port: row.app.port, free: row.free_port }),
+        _ => {}
+    }
+    if state.stale && state.is_on() {
+        return Some(Problem::Older);
+    }
+    (!state.missing_from.is_empty()).then(|| Problem::Missing(state.missing_from.clone()))
+}
+
+/// The overview of these apps, for the AI clients turned on in the hub.
+pub fn overview(rows: &[Row], clients: &[ClientRow]) -> Overview {
+    let mut overview = Overview::default();
+    for row in rows.iter().filter(|row| row.app.live.is_none()) {
+        let app = &row.app;
+        if !app.available() && !app.configured {
+            overview.not_installed.push((app.name.clone(), app.tagline.clone()));
+            continue;
+        }
+        // The app's live server, if it has one: its chats work in the app's window.
+        let live = rows.iter().find(|other| other.app.live.is_some() && other.app.base_id() == app.id);
+        let mut chats = row.state.status.as_ref().map(server_chats).unwrap_or_default();
+        let mut activity = row.state.status.as_ref().map(|status| status.activity.clone()).unwrap_or_default();
+        if let Some(status) = live.and_then(|live| live.state.status.as_ref()) {
+            chats.extend(server_chats(status));
+            add_activity(&mut activity, &status.activity);
+        }
+        let problem = problem(row);
+        let state = match (&problem, row.state.kind) {
+            (Some(Problem::Failed(_) | Problem::PortTaken { .. }), _) => CardState::Failed,
+            _ if chats.iter().any(|chat| chat.working) => CardState::Working,
+            _ if !chats.is_empty() => CardState::Idle,
+            (_, StateKind::Starting) => CardState::Starting,
+            (_, StateKind::Off) => CardState::Off,
+            (_, StateKind::Other) => CardState::Elsewhere,
+            (_, StateKind::New) => CardState::New,
+            (_, StateKind::Error | StateKind::PortBusy) => CardState::Failed,
+            _ => CardState::Ready,
+        };
+        let card = Card {
+            id: app.id.clone(),
+            name: app.name.clone(),
+            color: Color32::from_rgb(app.color[0], app.color[1], app.color[2]),
+            state,
+            chats,
+            problem,
+            activity,
+            library: row.state.library.clone(),
+        };
+        if card.chats.is_empty() && card.problem.is_none() {
+            overview.not_in_use.push(card);
+        } else {
+            overview.in_use.push(card);
+        }
+    }
+    // The AI clients the apps are added to, then any other that has a chat open.
+    let mut assistants: Vec<Assistant> = clients
+        .iter()
+        .filter(|client| client.enabled)
+        .map(|client| Assistant { client: Some(client.id), name: client.name.to_string(), apps: Vec::new() })
+        .collect();
+    for card in &overview.in_use {
+        for chat in &card.chats {
+            let index = match assistants.iter().position(|a| a.client == chat.client && (chat.client.is_some() || a.name == chat.name)) {
+                Some(index) => index,
+                None => {
+                    assistants.push(Assistant { client: chat.client, name: chat.name.clone(), apps: Vec::new() });
+                    assistants.len() - 1
+                }
+            };
+            if !assistants[index].apps.contains(&card.name) {
+                assistants[index].apps.push(card.name.clone());
+            }
+        }
+    }
+    overview.assistants = assistants;
+    overview
+}
+
+/// The headline over the overview: who is working in how many apps, in words.
+pub fn headline(overview: &Overview) -> String {
+    let working = overview.assistants.iter().filter(|assistant| !assistant.apps.is_empty()).count();
+    let apps = apps(overview.apps_in_use());
+    match working {
+        0 => tr!("Nothing is using the apps right now"),
+        1 => tr!("1 assistant is working in {apps}", apps = apps),
+        n => tr!("{n} assistants are working in {apps}", n = n, apps = apps),
+    }
+}
+
+/// The line under the headline: what needs the person, in a sentence; else that nothing does.
+pub fn in_words(overview: &Overview) -> String {
+    let phrases: Vec<String> = overview
+        .in_use
+        .iter()
+        .chain(&overview.not_in_use)
+        .filter_map(|card| {
+            let name = card.name.as_str();
+            Some(match card.problem.as_ref()? {
+                Problem::Failed(_) => tr!("{app} isn't working", app = name),
+                Problem::PortTaken { .. } => tr!("{app}'s port is taken by another program", app = name),
+                Problem::Older => tr!("{app} runs with older settings", app = name),
+                Problem::Missing(clients) => tr!("{app} isn't added to {clients} yet", app = name, clients = and_list(clients)),
+            })
+        })
+        .collect();
+    if phrases.is_empty() {
+        return if overview.chats() == 0 { tr!("Each app starts when a chat needs it, and stops when none does.") } else { tr!("Nothing needs you.") };
+    }
+    let phrases: Vec<&str> = phrases.iter().map(String::as_str).collect();
+    format!("{}.", sentence(&and_list(&phrases)))
+}
+
+/// A card's state in a word or two.
+pub fn state_word(state: CardState) -> String {
+    match state {
+        CardState::Working => tr!("Working"),
+        CardState::Idle => tr!("Idle"),
+        CardState::Failed => tr!("Failed"),
+        CardState::Starting => tr!("Starting…"),
+        CardState::Ready => tr!("Ready"),
+        CardState::Off => tr!("Off"),
+        CardState::New => tr!("Not added"),
+        CardState::Elsewhere => tr!("Set up by another tool"),
+    }
+}
+
+/// What a card says about its problem, in a few words.
+pub fn problem_words(problem: &Problem) -> String {
+    match problem {
+        Problem::Failed(_) => tr!("Not working"),
+        Problem::PortTaken { port, .. } => tr!("Port {port} is taken by another program", port = port),
+        Problem::Older => tr!("Runs with older settings"),
+        Problem::Missing(clients) => tr!("Not added to {clients} yet", clients = and_list(clients)),
+    }
+}
+
+/// The words on a problem's fix.
+pub fn fix_words(problem: &Problem) -> String {
+    match problem {
+        Problem::Failed(_) | Problem::Older => tr!("Restart"),
+        Problem::PortTaken { free: Some(port), .. } => tr!("Use port {port}", port = port),
+        Problem::PortTaken { free: None, .. } => tr!("Diagnose"),
+        Problem::Missing(clients) => tr!("Add to {clients}", clients = and_list(clients)),
+    }
+}
+
+/// "In 4 apps", "not working now".
+pub fn assistant_words(assistant: &Assistant) -> String {
+    match assistant.apps.len() {
+        0 => tr!("not working now"),
+        1 => tr!("in 1 app"),
+        n => tr!("in {n} apps", n = n),
+    }
+}

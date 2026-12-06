@@ -47,6 +47,9 @@ pub struct Config {
     /// it, else English.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+    /// The control panel's theme: `light` or `dark`. Not set: the system's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme: Option<String>,
 }
 
 /// Where an AI client keeps its MCP servers, for a client the hub has no built-in knowledge of.

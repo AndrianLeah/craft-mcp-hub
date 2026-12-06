@@ -1674,7 +1674,7 @@ custom = true
             live: None,
         };
         let command = proc::display_command(&app.engine_command().unwrap());
-        let private = |name: &str, pid: u32| control::WorkspaceStatus { name: name.into(), state: "ready".into(), pid, sessions: 1, library: None };
+        let private = |name: &str, pid: u32| control::WorkspaceStatus { name: name.into(), state: "ready".into(), pid, sessions: 1, ..Default::default() };
         let status = |state: &str, sessions: usize, workspaces: Vec<control::WorkspaceStatus>| Status {
             app: app.id.clone(),
             version: VERSION.into(),

@@ -158,9 +158,9 @@ crafthub clients off vscode   # take the hub's servers out of it again
 
 ## Adding apps
 
-- **A newly installed app:** press **Add** in the panel (its state says *New*), or run `crafthub add <app>`; `crafthub setup` adds all new ones.
+- **A newly installed app:** press **Add** in the panel (it says *Not added*), or run `crafthub add <app>`; `crafthub setup` adds all new ones.
 - **An app the launcher doesn't list yet:** the hub has its own short list, [`assets/extra-apps.toml`](assets/extra-apps.toml) (for now [ShapeCraft](https://github.com/jackharvest/shapecraft)). An entry steps aside by itself once its app joins the launcher; a pull request adding one is welcome.
-- **A fork or your own build**, as long as its command-line tool has an `mcp` command. In the panel: **Add custom app…**, then drop the tool on the window. Or:
+- **A fork or your own build**, as long as its command-line tool has an `mcp` command. In the panel: **Add a custom app…** in its **···** menu, then drop the tool on the window. Or:
 
   ```sh
   crafthub add chromaforge --cli "C:\Program Files\Chromaforge\chromaforge-cli.exe" --name Chromaforge
@@ -235,13 +235,13 @@ watch it as it is done and correct it by hand, an app can also be driven in its 
 on your screen. Its second server, `<app>-live`, does that, next to the windowless one:
 
 ```sh
-crafthub on figcraft-live    # or ··· → Also with the app open, in the panel
+crafthub on figcraft-live    # or, in the panel's Details, the app's ··· → Also with the app open
 ```
 
 Then say in the chat which one you mean, for example "in FigCraft Live". A good way to work is to
 start windowless, then ask the AI to save the document and open it in the app.
 
-![The control panel with FigCraft Live and WordCraft Live under their apps, and a row's ··· menu with "Also with the app open"](docs/panel-live.png)
+![The panel's Details: FigCraft and WordCraft each with their window, and an app's ··· menu with "Also with the app open"](docs/panel-live.webp)
 
 - **It opens the app when a tool needs it**, with a control port (`--control <port>`, 7705 for
   FigCraft and so on: `crafthub control <app> <port>` changes it), and attaches the app's
@@ -287,7 +287,7 @@ workspace in use has its engine, and one left with no session runs on until it e
   window, so it has no private engines.
 - **If the server restarts**, a session goes back into its workspace, which starts again empty;
   its next tool call says so.
-- The panel's row and `crafthub list` count the private engines (*2 sessions · 1 private engine*),
+- The panel's Details and `crafthub list` show the private engines (*2 sessions · 1 private engine*),
   and `crafthub doctor` lists them.
 
 ## Photo libraries
@@ -296,9 +296,9 @@ LightCraft-style engines pick their library when they start, and a library can b
 
 ## The panel's language
 
-The panel is in English and Italian, and follows the system's language. The language's name at the bottom right switches it; the choice is kept as `language` in `~/.crafthub/config.toml`, and `CRAFTHUB_LANG=it` sets it for one run. The command-line tool is in English.
+The panel is in English and Italian, and follows the system's language. Its **···** menu switches it; the choice is kept as `language` in `~/.crafthub/config.toml`, and `CRAFTHUB_LANG=it` sets it for one run. The theme, light or dark, follows the system's too until one is chosen in the same menu (`theme` in the settings). The command-line tool is in English.
 
-To add a language, copy [`assets/lang/it.toml`](assets/lang/it.toml) to `~/.crafthub/lang/<code>.toml` (**Add a language…** in the panel's language menu opens the folder), set `name`, and replace the Italian on the right of each `=`, keeping words in braces like `{name}`. Lines you haven't translated show in English. A pull request adding the file to `assets/lang` is welcome (it also needs a line in `BUILT_IN` in [`src/panel/lang.rs`](src/panel/lang.rs)).
+To add a language, copy [`assets/lang/it.toml`](assets/lang/it.toml) to `~/.crafthub/lang/<code>.toml` (**Another language…** in the panel's **···** menu opens the folder), set `name`, and replace the Italian on the right of each `=`, keeping words in braces like `{name}`. Lines you haven't translated show in English. A pull request adding the file to `assets/lang` is welcome (it also needs a line in `BUILT_IN` in [`src/panel/lang.rs`](src/panel/lang.rs)).
 
 ## Troubleshooting
 

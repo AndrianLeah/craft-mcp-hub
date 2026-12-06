@@ -28,7 +28,7 @@ Craft MCP Hub connects the ArtCraft apps (PhotoCraft, VectorCraft, FigCraft, Wor
 >
 > **Your assistant:** Done: badge.svg is on your Desktop. Shall I make a version for print too?
 
-![The control panel: one row per app, each with its state and its buttons](docs/panel.png)
+![The control panel: your assistants on the left, the apps they work in on the right, one line per chat](docs/panel.webp)
 
 ## Is it for you?
 
@@ -80,17 +80,19 @@ Ask your assistant as you would ask a person, and name the app: *"In PhotoCraft,
 
 ### The control panel
 
-One row per app. **Turn on** adds the app to your assistants, **Turn off** takes it out. Its state says what it is doing:
+At the top it says what is happening in words, for example *"3 assistants are working in 4 apps"*, and what needs you, if anything.
 
-- **On**: in use, with how many chats are using it.
-- **Ready**: set up; it starts by itself when a chat needs it.
-- **New**: installed but not added yet. Press **Add**.
+**Overview** shows who is using what. Your assistants are on the left, each in a colour of its own, and the apps they work in are on the right, with one line for each chat: thick while it works, thin when idle, dashed when the app has a problem. Each app shows how busy it was in the last hour. An app with a problem is tinted, and its one button fixes it, for example **Restart** or **Add to Codex**. The apps nobody is using wait below; **Add** or **Turn on** one there.
 
-When something is wrong, the fix is one click away under the state, for example *Restart it* or *Add it to Codex too*. **Diagnose** checks everything and says what to do. The assistants the apps are added to are listed at the top; **Add more** adds another one. Closing the panel stops nothing.
+**+ Add an assistant** adds the apps to another assistant; click an assistant to take them out of it.
+
+**Details** shows what runs for each app, who uses it and for how long. Each app's **···** menu has the rest: **Turn off**, **Restart**, **Diagnose**, **Also with the app open**, **Remove**. Click an app in Overview to open it there.
+
+The **···** at the top right acts on every app at once, and holds the language, the theme (light, dark, or as your system) and **Uninstall…**. Closing the panel stops nothing.
 
 ### Watch it work in the app
 
-The apps normally work without a window, so you see the result once it is saved. To watch your assistant as it works, and correct things by hand, open the row's **···** menu and choose **Also with the app open**. Then say which one you mean in the chat, for example *"in FigCraft Live"*. The app opens on your screen the first time it is needed, and stays open until you close it. [Which apps can do this](TECHNICAL.md#live-servers).
+The apps normally work without a window, so you see the result once it is saved. To watch your assistant as it works, and correct things by hand, open the app's **···** menu in **Details** and choose **Also with the app open**. Then say which one you mean in the chat, for example *"in FigCraft Live"*. The app opens on your screen the first time it is needed, and stays open until you close it. [Which apps can do this](TECHNICAL.md#live-servers).
 
 ### Two assistants, separate work
 
@@ -98,7 +100,7 @@ All your chats share each app: the same open documents, the same undo. So when y
 
 ### Which files the apps may use
 
-Each app can open and save any file you can, until you keep it to some folders: press **Change…** in its row. A few apps can't be kept to folders, and a few need a folder to reach another drive: [the details](TECHNICAL.md#files-the-apps-may-use).
+Each app can open and save any file you can, until you keep it to some folders: press **Change…** next to its folders in **Details**. A few apps can't be kept to folders, and a few need a folder to reach another drive: [the details](TECHNICAL.md#files-the-apps-may-use).
 
 ### When nothing uses an app
 
@@ -116,11 +118,11 @@ The panel tells you when a new version is out. To update, run the install line a
 
 ## Uninstall
 
-Press **Uninstall…** in the panel. It shows what it will do and asks first, then takes the apps out of your assistants and removes Craft MCP Hub. Your ArtCraft apps and your files aren't touched.
+Choose **Uninstall…** in the panel's **···** menu. It shows what it will do and asks first, then takes the apps out of your assistants and removes Craft MCP Hub. Your ArtCraft apps and your files aren't touched.
 
 ## Something not working?
 
-Press **Diagnose** in the app's row: it checks each step and says how to fix what is wrong. If that doesn't help, [open an issue](https://github.com/AndrianLeah/craft-mcp-hub/issues) and paste what Diagnose reports. Read it first: it lists folders on your computer.
+In **Details**, open the app's **···** menu and choose **Diagnose**: it checks each step and says how to fix what is wrong. If that doesn't help, [open an issue](https://github.com/AndrianLeah/craft-mcp-hub/issues) and paste what Diagnose reports. Read it first: it lists folders on your computer.
 
 ## Safe by design
 
@@ -133,7 +135,7 @@ How each part is protected, and the limits: [Technical details](TECHNICAL.md#sec
 
 ## Languages
 
-The panel is in English and Italian, and follows your system's language. To add a language: [Technical details](TECHNICAL.md#the-panels-language).
+The panel is in English and Italian, and follows your system's language; its **···** menu changes it. To add a language: [Technical details](TECHNICAL.md#the-panels-language).
 
 ## More
 
