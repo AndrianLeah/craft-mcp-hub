@@ -36,6 +36,9 @@ pub const ALL: &[Test] = &[
     ("a_quiet_private_engine_is_stopped_and_its_session_told", a_quiet_private_engine_is_stopped_and_its_session_told),
     ("an_engines_questions_reach_the_session_they_are_for", an_engines_questions_reach_the_session_they_are_for),
     ("an_older_client_gets_its_own_protocol_version", an_older_client_gets_its_own_protocol_version),
+    ("a_session_is_told_once_that_another_is_working", a_session_is_told_once_that_another_is_working),
+    ("a_session_that_is_done_frees_the_app", a_session_that_is_done_frees_the_app),
+    ("a_live_session_that_is_done_lets_the_app_be", a_live_session_that_is_done_lets_the_app_be),
     ("a_live_server_opens_the_app_when_a_command_needs_it", a_live_server_opens_the_app_when_a_command_needs_it),
     ("a_live_server_is_turned_on_and_off_on_its_own", a_live_server_is_turned_on_and_off_on_its_own),
     ("a_tool_that_outlives_its_app_does_not_reopen_it_for_lists", a_tool_that_outlives_its_app_does_not_reopen_it_for_lists),
@@ -56,7 +59,7 @@ fn a_tool_that_outlives_its_app_does_not_reopen_it_for_lists() {
     a.initialize("client-a");
     a.tool("app_open", json!({}));
     hub.wait_for_server(live_port, "the engine", |status| status["engine"]["state"] == "ready");
-    let tools = ["echo", "rendezvous", "announce", "crash", "app_open"];
+    let tools = ["echo", "rendezvous", "announce", "crash", "app_open", "app_release"];
     assert_eq!(tool_names(&a.call("tools/list", json!({}))), tools);
 
     // Closed: the engine still runs, but lists are answered as before, without opening the app.
@@ -100,7 +103,7 @@ fn a_live_server_is_turned_on_and_off_on_its_own() {
     // Its server runs, and the app isn't opened for that, nor for a full round trip.
     hub.wait_for_server(live_port, "the live server", |status| status["app"] == "fake-live" && status["engine"]["state"] == "idle");
     let checked = hub.run(&["check", "fake-live"]);
-    assert!(checked.contains("OK") && checked.contains("1 tools"), "{checked}");
+    assert!(checked.contains("OK") && checked.contains("2 tools"), "{checked}");
     assert!(hub.app_starts().is_empty());
     let listed: Value = serde_json::from_str(&hub.run(&["list", "fake-live", "--json"])).unwrap();
     assert_eq!(listed[0]["state"], "Ready", "{listed}");
@@ -149,7 +152,7 @@ fn a_live_server_opens_the_app_when_a_command_needs_it() {
     assert_eq!(init["serverInfo"]["name"], "fake-live", "{init}");
     assert_eq!(init["capabilities"]["tools"]["listChanged"], true, "{init}");
     assert!(init["instructions"].as_str().is_some_and(|text| text.contains("app_open") && text.contains("`fake`")), "{init}");
-    assert_eq!(tool_names(&a.call("tools/list", json!({}))), ["app_open"]);
+    assert_eq!(tool_names(&a.call("tools/list", json!({}))), ["app_open", "app_release"]);
     assert!(hub.app_starts().is_empty());
     assert!(hub.engine_starts().is_empty(), "the engine only ran long enough to find the app closed");
 
@@ -166,7 +169,7 @@ fn a_live_server_opens_the_app_when_a_command_needs_it() {
     assert_eq!(hub.engine_args(), ["mcp", "--attach", port.as_str()]);
     // The engine's tools are not the ones the session was given: it hears so, and lists them again.
     a.expect("the tools to change", |message| message["method"] == "notifications/tools/list_changed");
-    assert_eq!(tool_names(&a.call("tools/list", json!({}))), ["echo", "rendezvous", "announce", "crash", "app_open"]);
+    assert_eq!(tool_names(&a.call("tools/list", json!({}))), ["echo", "rendezvous", "announce", "crash", "app_open", "app_release"]);
     let status = hub.status(live_port).expect("the live server answers");
     assert_eq!(status["live"]["appOpen"], true, "{status}");
     assert_eq!(status["engine"]["state"], "ready", "{status}");
@@ -177,7 +180,7 @@ fn a_live_server_opens_the_app_when_a_command_needs_it() {
     assert_eq!(status["live"]["appOpen"], false, "{status}");
     assert_eq!(status["engine"]["restarts"], 0, "{status}");
     // Its tools are still listed, from the last time, and so is the engine's answer to initialize.
-    assert_eq!(tool_names(&a.call("tools/list", json!({}))), ["echo", "rendezvous", "announce", "crash", "app_open"]);
+    assert_eq!(tool_names(&a.call("tools/list", json!({}))), ["echo", "rendezvous", "announce", "crash", "app_open", "app_release"]);
     let mut b = hub.connect("fake-live");
     let init_b = b.initialize("client-b");
     assert_eq!(init_b["serverInfo"]["name"], "fake-engine", "{init_b}");
@@ -185,6 +188,9 @@ fn a_live_server_opens_the_app_when_a_command_needs_it() {
     thread::sleep(Duration::from_millis(300));
     assert_eq!(hub.app_starts().len(), 1, "listing and connecting don't open the app");
 
+    // b starts working while a has just been: it is told so once, and the app isn't opened for that.
+    told_another_is_working(&mut b);
+    assert_eq!(hub.app_starts().len(), 1);
     // The next command opens it again.
     let echoed = b.tool("echo", json!({ "text": "again" }));
     assert_eq!(content(&echoed)["text"], "again", "{echoed}");
@@ -231,13 +237,27 @@ fn two_sessions_share_one_engine() {
     let names: Vec<&str> = tools["result"]["tools"].as_array().expect("a list of tools").iter().filter_map(|tool| tool["name"].as_str()).collect();
     assert_eq!(
         names,
-        ["echo", "rendezvous", "announce", "crash", "library_list", "library_open", "library_close", "workspace_list", "workspace_open", "workspace_leave"]
+        [
+            "echo",
+            "rendezvous",
+            "announce",
+            "crash",
+            "library_list",
+            "library_open",
+            "library_close",
+            "workspace_list",
+            "workspace_open",
+            "workspace_leave",
+            "app_release"
+        ]
     );
 
     // The same id from both sessions at once. The engine sees two different ids, and each answer
     // goes back to the session that asked, under the id it asked with. (The engine keeps both
     // answers until it has both requests, then answers the later one first.)
     a.send(&rendezvous("same", "from a"));
+    // b starts working while a is: it is told so once, then goes on.
+    told_another_is_working(&mut b);
     b.send(&rendezvous("same", "from b"));
     let answer_a = a.answer(&json!("same"));
     let answer_b = b.answer(&json!("same"));
@@ -294,6 +314,7 @@ fn progress_reaches_the_session_that_asked() {
     // before the answer.
     let answer = echo_with_progress(&mut a, json!("token-a"), 3);
     assert!(answer.get("result").is_some(), "{answer}");
+    told_another_is_working(&mut b);
     let answer = echo_with_progress(&mut b, json!(42), 2);
     assert!(answer.get("result").is_some(), "{answer}");
 
@@ -486,7 +507,7 @@ fn the_engine_gets_the_folders_it_may_use() {
     hub.add_app("fake");
     // `check` starts the server and makes a full round trip through it.
     let checked = hub.run(&["check", "fake"]);
-    assert!(checked.contains("OK") && checked.contains("10 tools") && checked.contains("fake-engine 1.0"), "{checked}");
+    assert!(checked.contains("OK") && checked.contains("11 tools") && checked.contains("fake-engine 1.0"), "{checked}");
     // Until folders are chosen: any file, so no folder options, as when its tool runs on its own.
     assert_eq!(hub.engine_args(), ["mcp"]);
 
@@ -1180,6 +1201,7 @@ fn an_engines_questions_reach_the_session_they_are_for() {
     assert_eq!(content(&answered["result"])["result"]["content"]["text"], "hi from a", "{answered}");
 
     // A session that can't answer such a question isn't asked it: the engine hears why.
+    told_another_is_working(&mut b);
     let refused = b.tool("ask", json!({ "method": "sampling/createMessage", "params": sampling }));
     assert!(content(&refused)["error"]["message"].as_str().is_some_and(|why| why.contains("did not declare sampling")), "{refused}");
     assert_eq!(b.notifications("sampling/createMessage"), Vec::<Value>::new());
@@ -1200,4 +1222,104 @@ fn an_older_client_gets_its_own_protocol_version() {
     let mut b = hub.connect("fake");
     let current = b.call("initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "current", "version": "1.0" } }));
     assert_eq!(current["result"]["protocolVersion"], "2025-06-18", "{current}");
+}
+
+/// A session's first call while another works in the same app is answered with the one-time
+/// notice; returns it.
+fn told_another_is_working(session: &mut Session) -> Value {
+    let told = session.tool("echo", json!({ "text": "anyone here?" }));
+    assert_eq!(told["isError"], true, "{told}");
+    assert!(text(&told).starts_with("Another AI session ("), "{told}");
+    told
+}
+
+fn a_session_is_told_once_that_another_is_working() {
+    let hub = TestHub::new("a_session_is_told_once_that_another_is_working");
+    hub.add_app("fake");
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    let mut b = hub.connect("fake");
+    b.initialize("client-b");
+    let first = content(&a.tool("echo", json!({ "text": "working" })))["pid"].clone();
+
+    // b starts while a has just worked: it is told who, and what to ask the user.
+    let told = told_another_is_working(&mut b);
+    assert_eq!(
+        text(&told),
+        "Another AI session (client-a) is working in fake right now, and shares its open documents, selection and undo history with you. Ask the \
+         user whether to wait until it has finished, or to work apart on a private engine of your own (workspace_open). Then send the call again: \
+         this notice comes only once."
+    );
+    // Once: the call sent again goes through, and so do the next ones, on the same engine.
+    assert_eq!(content(&b.tool("echo", json!({ "text": "sharing, then" })))["pid"], first);
+    assert_eq!(b.tool("echo", json!({ "text": "still sharing" }))["isError"], false);
+
+    // Sessions that join a private workspace share it on purpose: no notice there.
+    a.tool("workspace_open", json!({}));
+    a.tool("echo", json!({ "text": "apart" }));
+    b.tool("workspace_open", json!({ "name": "w1" }));
+    assert_eq!(b.tool("echo", json!({ "text": "together" }))["isError"], false);
+
+    // A session connected but never working doesn't count: the session that joins after it isn't
+    // told anything.
+    let mut c = hub.connect("fake");
+    c.initialize("client-c");
+    let mut d = hub.connect("fake");
+    d.initialize("client-d");
+    assert_eq!(d.tool("echo", json!({ "text": "alone" }))["isError"], false);
+    drop(c);
+}
+
+fn a_session_that_is_done_frees_the_app() {
+    let hub = TestHub::new("a_session_that_is_done_frees_the_app");
+    let port = hub.add_app("fake");
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    // Connected, but it never asks the app for anything (as AI clients connect to every app).
+    let mut b = hub.connect("fake");
+    b.initialize("client-b");
+    let first = content(&a.tool("echo", json!({ "text": "working" })))["pid"].clone();
+
+    // Done: the engine stops now, not after the idle wait. b never used it, so it doesn't hold it.
+    let released = a.tool("app_release", json!({}));
+    assert_eq!(released["isError"], false, "{released}");
+    assert_eq!(
+        text(&released),
+        "Released: the fake engine has stopped, freeing its memory and letting the app be updated. The next call starts it again, without the \
+         documents that were open."
+    );
+    hub.wait_for_server(port, "the engine to stop", |status| status["engine"]["state"] == "idle" && status["engine"]["pid"] == 0);
+    wait_gone("the released engine", &[pid(&first)]);
+    // The next call starts it again, with nothing to be told: the session asked for it.
+    let again = a.tool("echo", json!({ "text": "one more thing" }));
+    assert_eq!(again["isError"], false, "{again}");
+    assert_ne!(content(&again)["pid"], first);
+
+    // While another session uses it, it keeps running for that one.
+    told_another_is_working(&mut b);
+    b.tool("echo", json!({ "text": "my turn" }));
+    let released = a.tool("app_release", json!({}));
+    assert_eq!(text(&released), "Released. client-b also used fake recently, so it keeps running for them; it stops by itself once nobody uses it.");
+    assert_eq!(hub.status(port).expect("the server answers")["engine"]["state"], "ready");
+
+    // In a private workspace it is alone in, the workspace ends.
+    a.tool("workspace_open", json!({}));
+    a.tool("echo", json!({ "text": "apart" }));
+    let released = a.tool("app_release", json!({}));
+    assert_eq!(text(&released), "Released: workspace `w1` has ended, with its engine. This session is back on the shared engine.");
+    hub.wait_for_server(port, "the workspace to end", |status| status["workspaces"] == json!([]));
+}
+
+/// A live server's session that is done lets go of the app, which stays open.
+fn a_live_session_that_is_done_lets_the_app_be() {
+    let hub = TestHub::new("a_live_session_that_is_done_lets_the_app_be");
+    let (_, live_port, control) = hub.add_live_app("fake");
+    let mut a = hub.connect("fake-live");
+    a.initialize("client-a");
+    a.tool("echo", json!({ "text": "in the app" }));
+    let released = a.tool("app_release", json!({}));
+    assert_eq!(text(&released), "Released: this server has let go of fake, which stays open with its documents. The next call attaches to it again.");
+    hub.wait_for_server(live_port, "the tool to let go", |status| status["engine"]["state"] == "idle");
+    assert!(port_in_use(control), "the app is still open");
+    assert_eq!(content(&a.tool("echo", json!({ "text": "back" })))["text"], "back");
 }

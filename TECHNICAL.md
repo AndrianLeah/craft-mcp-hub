@@ -212,6 +212,7 @@ ArtCraft launcher from updating its app. So nothing of the hub runs longer than 
   their sessions connected for as long as they run, so the engine is stopped anyway, with the
   documents it had open. Each session's next tool call says so, and the one after starts a new
   engine, on the library it had open. Pings and other notifications are not requests.
+- **A session that is done** calls `app_release` (the sessions are told to, when they connect): the engine stops at once, unless another session sent it a request within the quiet time (30 minutes), in which case it keeps running for them. Sessions that never sent one don't hold it. A private workspace the session leaves empty ends at once; a live server lets go of the app, which stays open. Other sessions that worked in the engine longer ago are told on their next call, as after a quiet stop.
 - Requests that arrive while an engine starts wait for it.
 
 Set the minutes in `~/.crafthub/config.toml`, for every app or for one: `idle_stop_minutes` with
@@ -280,6 +281,7 @@ workspace in use has its engine, and one left with no session runs on until it e
   The same file open in two workspaces is two copies, and the last save wins.
 - **A private workspace with no session ends** after the [idle](#when-nothing-uses-an-app) time (10 minutes),
   with its unsaved documents.
+- **A session is told once when another is working.** Its first tool call on the shared engine (or in a live server's window) while another session has a request under way, or sent one in the last 2 minutes, is answered instead with a notice naming that session's client: ask the user whether to wait, or to work apart (`workspace_open`). Sent again, the call goes through. Sessions that only connected, as an AI client connects to every app it knows, don't count as working; nor is there a notice in a private workspace, which its sessions joined on purpose.
 - **What can't be done is refused, saying why.** A [photo library](#photo-libraries) can be open in
   one engine at a time, so opening it in another names where it is open. A live server drives one
   window, so it has no private engines.
