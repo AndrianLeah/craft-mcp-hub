@@ -42,6 +42,11 @@ fn log(hub: &TestHub, name: &str) -> String {
     fs::read_to_string(hub.home.join("logs").join(format!("{name}.log"))).unwrap_or_default()
 }
 
+/// How many times a server for the stand-in app started in this test's hub, as its log says.
+fn server_starts(hub: &TestHub) -> usize {
+    log(hub, "fake").lines().filter(|line| line.contains(" started on 127.0.0.1:")).count()
+}
+
 /// Has the hub register its apps with an AI client of the test's own, instead of the real ones,
 /// so that an app turned on is registered somewhere, as the bridge checks before starting a server.
 fn use_test_client(hub: &TestHub) {
@@ -281,6 +286,7 @@ fn a_session_open_when_the_app_is_turned_off_doesnt_turn_it_on_again() {
 
     hub.run(&["off", "fake"]);
     assert!(!port_in_use(port), "the server still runs");
+    assert_eq!(server_starts(&hub), 1);
     wait_for("the bridge to see the server go", || log(&hub, "fake-client").contains("reconnecting").then_some(()));
     let gone = Instant::now();
     // The bridge would start a server 2 seconds in; it looks for 20, then gives up. The port stays
@@ -288,7 +294,8 @@ fn a_session_open_when_the_app_is_turned_off_doesnt_turn_it_on_again() {
     let mut asked = false;
     loop {
         let said = log(&hub, "fake-client");
-        assert!(!port_in_use(port), "a server runs again for an app turned off: {said}");
+        // Counted in its log, not by its port: once free, the port may be given to another test.
+        assert_eq!(server_starts(&hub), 1, "a server runs again for an app turned off: {said}");
         if said.contains("The server is gone: closing") {
             break;
         }
