@@ -16,8 +16,22 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// What the hub keeps in its folder.
-const HUB_FILES: [&str; 11] =
-    ["config.toml", "token", "logs", "backup", "catalog.toml", "catalog.toml.sig", "tools", "bin", "update-check.json", "live", "run"];
+const HUB_FILES: [&str; 14] = [
+    "config.toml",
+    "config.toml.lock",
+    "token",
+    "token.replacing",
+    "token.new",
+    "logs",
+    "backup",
+    "catalog.toml",
+    "catalog.toml.sig",
+    "tools",
+    "bin",
+    "update-check.json",
+    "live",
+    "run",
+];
 const PROGRAMS: [&str; 2] = ["crafthub", "crafthub-panel"];
 
 /// The folder the install script puts the programs in on macOS and Linux.
@@ -128,8 +142,16 @@ pub fn run_with(mut progress: impl FnMut(Stage)) -> Vec<(Stage, String, Result<(
     let mut done = Vec::new();
 
     progress(Stage::Apps);
-    for app in Hub::load().apps().into_iter().filter(|app| app.configured) {
-        done.push((Stage::Apps, format!("{} turned off", app.name), hub::turn_off(&app.id)));
+    // Settings that can't be read don't say which apps are on: every app the hub knows is taken
+    // out of every client then, and the file is kept, for what it may say about the others.
+    let unreadable = Config::load().unreadable;
+    let hub = Hub::load();
+    for app in hub.apps().into_iter().filter(|app| app.configured || unreadable.is_some()) {
+        let what = if app.configured { format!("{} turned off", app.name) } else { format!("{} taken out of the AI clients", app.name) };
+        done.push((Stage::Apps, what, hub::turn_off(&app.id)));
+        if unreadable.is_some() && hub.app(&hub::live_id(&app.id)).is_some() {
+            done.push((Stage::Apps, format!("{} Live taken out of the AI clients", app.name), hub::turn_off(&hub::live_id(&app.id))));
+        }
     }
     progress(Stage::Programs);
     for bundle in macapp::all_installed() {
@@ -156,6 +178,9 @@ pub fn run_with(mut progress: impl FnMut(Stage)) -> Vec<(Stage, String, Result<(
             if cfg!(windows) && name == "bin" {
                 continue;
             }
+            if name == "config.toml" && unreadable.is_some() {
+                continue;
+            }
             if let Err(why) = remove(&path) {
                 outcome = Err(why);
             }
@@ -164,7 +189,7 @@ pub fn run_with(mut progress: impl FnMut(Stage)) -> Vec<(Stage, String, Result<(
         let _ = fs::remove_dir(home.join("lang"));
         // Half-written files a crash left behind.
         for entry in fs::read_dir(&home).into_iter().flatten().flatten() {
-            if entry.file_name().to_string_lossy().ends_with(".crafthub-tmp") {
+            if entry.file_name().to_string_lossy().contains(".crafthub-tmp-") {
                 let _ = fs::remove_file(entry.path());
             }
         }
@@ -176,6 +201,10 @@ pub fn run_with(mut progress: impl FnMut(Stage)) -> Vec<(Stage, String, Result<(
             format!("{} deleted", home.display())
         };
         done.push((Stage::Data, what, outcome));
+        if let Some(why) = unreadable {
+            let file = paths::config_file();
+            done.push((Stage::Data, format!("{} kept", file.display()), Err(format!("{why}: it may name custom apps still in an AI client"))));
+        }
     }
     done
 }

@@ -1112,10 +1112,13 @@ fn a_server_ended_hard_leaves_nothing_running() {
         // They ran in a job the system ended with the server.
         wait_gone("the engine and its child, with the server", &[pid(&engine), child]);
     }
-    // The next server for the app ends whatever the last one left.
+    // The next server for the app ends whatever the last one left. (On Windows they are gone
+    // already, and their process ids may be some other program's by now.)
     let mut b = hub.connect("fake");
     b.initialize("client-b");
-    wait_gone("what the server ended hard left", &[pid(&engine), child]);
+    if !cfg!(windows) {
+        wait_gone("what the server ended hard left", &[pid(&engine), child]);
+    }
     let (_, now) = pids(&hub, port);
     assert!(alive(pid(&now)));
     drop(a);
@@ -1213,7 +1216,9 @@ fn a_quiet_live_server_keeps_the_apps_documents() {
 fn a_quiet_private_engine_is_stopped_and_its_session_told() {
     let hub = TestHub::new("a_quiet_private_engine_is_stopped_and_its_session_told");
     let port = hub.add_app("fake");
-    hub.stop_quiet_engines_after(0.02);
+    // 3 seconds: the first call must reach the private engine before it counts as quiet, also on
+    // a slow machine running every test at once.
+    hub.stop_quiet_engines_after(0.05);
     let mut a = hub.connect("fake");
     a.initialize("client-a");
     a.tool("workspace_open", json!({}));
@@ -1225,7 +1230,7 @@ fn a_quiet_private_engine_is_stopped_and_its_session_told() {
     assert_eq!(listed["current"], "w1", "{listed}");
     let told = a.tool("echo", json!({ "text": "where was I?" }));
     assert_eq!(told["isError"], true, "{told}");
-    assert!(text(&told).starts_with("The fake engine was stopped after 1 second with no request"), "{told}");
+    assert!(text(&told).starts_with("The fake engine was stopped after 3 seconds with no request"), "{told}");
     let again = content(&a.tool("echo", json!({ "text": "again" })))["pid"].clone();
     assert_ne!(again, first);
 }

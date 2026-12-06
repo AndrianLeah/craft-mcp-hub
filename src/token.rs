@@ -27,6 +27,48 @@ fn read() -> Option<String> {
     (token.len() >= 32).then(|| token.to_string())
 }
 
+/// Writes `token` in place of a token file that holds none, and returns the token on disk then.
+/// Programs that start together all find the file broken: one replaces it, under a lock, and the
+/// others wait for it, so that they all end up with the same token.
+fn replace(token: &str) -> Option<String> {
+    let file = paths::token_file();
+    let lock = file.with_extension("replacing");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        if let Some(found) = read() {
+            return Some(found);
+        }
+        match OpenOptions::new().write(true).create_new(true).open(&lock) {
+            Ok(_) => break,
+            // Another program is replacing it; one that died doing so left its lock behind.
+            Err(_) if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(25)),
+            Err(_) => {
+                let _ = fs::remove_file(&lock);
+            }
+        }
+    }
+    let replaced = read().or_else(|| {
+        // Written beside it, private from the start (the file it replaces may have let others
+        // read it), then put in its place in one step: no moment without a token file.
+        let temp = file.with_extension("new");
+        let _ = fs::remove_file(&temp);
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut written = options.open(&temp).ok()?;
+        written.write_all(token.as_bytes()).ok()?;
+        drop(written);
+        fs::rename(&temp, &file).ok()?;
+        read()
+    });
+    let _ = fs::remove_file(&lock);
+    replaced
+}
+
 fn load_or_create() -> String {
     if let Some(token) = read() {
         return token;
@@ -54,11 +96,14 @@ fn load_or_create() -> String {
             token
         }
         // Another process created it first: use theirs (it may take a moment to be written).
+        // A file that still holds no token was cut short or emptied: a token is written in its
+        // place, then read back, so every program uses the one on disk.
         Err(_) => read()
             .or_else(|| {
                 std::thread::sleep(std::time::Duration::from_millis(100));
                 read()
             })
+            .or_else(|| replace(&token))
             .unwrap_or(token),
     }
 }

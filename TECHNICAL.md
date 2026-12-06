@@ -292,7 +292,7 @@ workspace in use has its engine, and one left with no session runs on until it e
 
 ## Photo libraries
 
-LightCraft-style engines pick their library when they start, and a library can be open in only one program at a time. So the hub starts them with **no library**, leaving the desktop app free, and gives the AI three tools: `library_list`, `library_open` and `library_close`. **Release** in the panel, or `crafthub close-library`, closes it again for the desktop app.
+LightCraft-style engines pick their library when they start, and a library can be open in only one program at a time. So the hub starts them with **no library**, leaving the desktop app free, and gives the AI three tools: `library_list`, `library_open` and `library_close`. An engine kept to some folders opens or makes libraries only in them. **Release** in the panel, or `crafthub close-library`, closes it again for the desktop app.
 
 ## The panel's language
 

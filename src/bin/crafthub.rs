@@ -426,6 +426,13 @@ fn root(id: &str, dirs: Vec<String>, anywhere: bool, save: Option<String>) -> bo
         eprintln!("Give folders or --anywhere, not both.");
         return false;
     }
+    // Changing them: settings that can't be read are the reason, not a custom app missing from them.
+    if !dirs.is_empty() || anywhere || save.is_some() {
+        if let Err(why) = Config::load().writable() {
+            eprintln!("{why}");
+            return false;
+        }
+    }
     let Some(app) = Hub::load().app(id) else {
         eprintln!("`{id}` is not an app the hub knows.");
         return false;

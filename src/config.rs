@@ -178,12 +178,20 @@ impl Config {
         self.apps.values().flat_map(|app| [Some(app.port), app.live.map(|live| live.port), app.live.map(|live| live.control)]).flatten().collect()
     }
 
+    /// Whether these settings may be written back: not when the file was there but couldn't be
+    /// read. What changes the settings asks first, so that it changes nothing else (a client's
+    /// file, a running server) before the settings refuse it.
+    pub fn writable(&self) -> Result<(), String> {
+        match &self.unreadable {
+            Some(why) => Err(format!("{why}. Fix it, or move it away to start afresh: nothing was saved, so what it holds isn't lost.")),
+            None => Ok(()),
+        }
+    }
+
     /// Writes the settings. Refused when the file was there but couldn't be read: writing these
     /// (empty) settings over it would lose every app, port, folder and client it holds.
     pub fn save(&self) -> Result<(), String> {
-        if let Some(why) = &self.unreadable {
-            return Err(format!("{why}. Fix it, or move it away to start afresh: nothing was saved, so what it holds isn't lost."));
-        }
+        self.writable()?;
         let file = paths::config_file();
         let text = toml::to_string_pretty(self).map_err(|e| e.to_string())?;
         files::write_atomic(&file, text.as_bytes()).map_err(|e| format!("cannot write {}: {e}", file.display()))
@@ -287,8 +295,27 @@ mod tests {
         let config = Config { unreadable: Some("config.toml can't be read: port out of range".into()), ..Config::default() };
         let refused = config.save().unwrap_err();
         assert!(refused.contains("nothing was saved"), "{refused}");
+        // What changes the settings asks first, and hears the same.
+        assert_eq!(config.writable().unwrap_err(), refused);
+        assert!(Config::default().writable().is_ok());
         // A byte order mark, as Notepad writes, is no reason to refuse it.
         assert_eq!(Config::parse("\u{feff}[apps.photocraft]\nport = 7801\n").unwrap().apps["photocraft"].port, 7801);
+    }
+
+    #[test]
+    fn a_lock_left_by_a_program_that_ended_is_taken_over() {
+        let dir = std::env::temp_dir().join(format!("crafthub-stale-lock-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("config.toml.lock");
+        let stale = fs::File::create(&file).unwrap();
+        stale.set_modified(std::time::SystemTime::now() - Duration::from_secs(60)).unwrap();
+        drop(stale);
+        let began = std::time::Instant::now();
+        let lock = lock_file(&file).unwrap();
+        assert!(began.elapsed() < Duration::from_secs(2), "taken over at once, not after the wait");
+        drop(lock);
+        assert!(!file.exists(), "let go of when done");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -82,11 +82,11 @@ Ask your assistant as you would ask a person, and name the app: *"In PhotoCraft,
 
 At the top it says what is happening in words, for example *"3 assistants are working in 4 apps"*, and what needs you, if anything.
 
-**Overview** shows who is using what. Your assistants are on the left, each in a colour of its own, and the apps they work in are on the right, with one line for each chat: thick while it works, thin when idle, dashed when the app has a problem. Each app shows how busy it was in the last hour. An app with a problem is tinted, and its one button fixes it, for example **Restart** or **Add to Codex**. The apps nobody is using wait below; **Add** or **Turn on** one there.
+**Overview** shows who is using what. Your assistants are on the left, each in a colour of its own, and the apps they work in are on the right, with one line for each chat: thick while it works (a request under way or in the last two minutes), thin when it used the app in the last half hour, dashed when the app has a problem. Each app shows how busy it was in the last hour. An app with a problem is tinted, and its one button fixes it, for example **Restart** or **Add to Codex**. The apps nobody is using wait below, grouped by what they wait for, in alphabetical order: **Turn off** the ready ones you don't need, **Turn on** or **Add** the others.
 
 **+ Add an assistant** adds the apps to another assistant; click an assistant to take them out of it.
 
-**Details** shows what runs for each app, who uses it, for how long and how much memory it takes, with every program the hub started for it. Each app's **···** menu has the rest: **Turn off**, **Restart**, **Diagnose**, **Also with the app open**, **Remove**. Click an app in Overview to open it there.
+**Details** shows what runs for each app, who uses it, for how long and how much memory it takes, with every program the hub started for it. Search for an app at the top, or show only the apps in some states (in use, needing you, on, off, not added yet) or used by some assistants. Each app's **···** menu has the rest: **Turn off**, **Restart**, **Diagnose**, **Also with the app open**, **Remove**. Click an app in Overview to open it there.
 
 The **···** at the top right acts on every app at once, and holds the language, the theme (light, dark, or as your system) and **Uninstall…**. Closing the panel stops nothing.
 

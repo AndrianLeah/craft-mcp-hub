@@ -59,3 +59,27 @@ impl Logger {
 pub fn server_log(app: &str) -> PathBuf {
     paths::log_dir().join(format!("{app}.log"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_log_that_grows_too_big_is_set_aside_and_started_afresh() {
+        let dir = std::env::temp_dir().join(format!("crafthub-log-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (path, old) = (dir.join("fake.log"), dir.join("fake.old.log"));
+        // A log from an earlier run, already past the limit.
+        fs::write(&path, vec![b'x'; MAX_SIZE as usize + 10]).unwrap();
+        let log = Logger { path: path.clone(), old: old.clone(), open: Mutex::new(None) };
+        log.write("first line");
+        log.write("second line");
+        // Opened, found too big at the next line, set aside.
+        assert!(old.exists(), "the full log is kept as fake.old.log");
+        assert!(fs::metadata(&old).unwrap().len() > MAX_SIZE);
+        let fresh = fs::read_to_string(&path).unwrap();
+        assert!(fresh.contains("second line") && fresh.len() < 1000, "{fresh}");
+        drop(log);
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

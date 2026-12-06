@@ -1650,6 +1650,17 @@ impl Workspace {
                     path.pop();
                 }
                 let path = trim_path(&path.to_string_lossy()).to_string();
+                // An engine kept to some folders keeps its libraries there too.
+                let roots = &self.common.spec.roots;
+                if !roots.is_empty() && !roots.iter().any(|root| inside(&path, root)) {
+                    return tool_result(
+                        true,
+                        &format!(
+                            "{path} is outside the folders this app may use ({}). Choose a library in one of them, or let the app use that folder in the hub's panel (Change… next to its folders).",
+                            roots.join(", ")
+                        ),
+                    );
+                }
                 if !create && !Path::new(&path).is_dir() {
                     return tool_result(true, &format!("This folder does not exist: {path}"));
                 }
@@ -1720,8 +1731,9 @@ impl Server {
         let Ok(read_half) = stream.try_clone() else { return };
         let mut reader = BufReader::new(read_half);
 
-        // The first line must be the hub token: it keeps other programs (and web pages) out.
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+        // The first line must be the hub token: it keeps other programs (and web pages) out. The
+        // wait is set on the handle that reads: on Windows a copy of a socket has a wait of its own.
+        let _ = reader.get_ref().set_read_timeout(Some(Duration::from_secs(5)));
         // Read with a size limit: whoever hasn't shown the token yet can't make us buffer more than this.
         let hello = read_line(&mut (&mut reader).take(HELLO_LIMIT)).and_then(|line| serde_json::from_str::<Value>(&line).ok());
         let allowed = hello.is_some_and(|h| h.get("hub") == Some(&json!("hello")) && h.get("token").and_then(Value::as_str).is_some_and(token::matches));
@@ -1736,10 +1748,14 @@ impl Server {
             let _ = std::io::copy(&mut (&mut reader).take(HELLO_LIMIT), &mut std::io::sink());
             return;
         }
-        let _ = stream.set_read_timeout(None);
+        // From now on the read wakes every second, to see whether the session was let go for not
+        // reading: on Windows, ending the connection through another handle doesn't wake it.
+        let _ = reader.get_ref().set_read_timeout(Some(SESSION_WAKE));
 
         let (out, lines) = mpsc::sync_channel::<Vec<u8>>(SESSION_QUEUE);
         let Ok(mut write_half) = stream.try_clone() else { return };
+        // A write nobody takes ends the writer, rather than holding its thread for good.
+        let _ = write_half.set_write_timeout(Some(SESSION_WRITE_LIMIT));
         let Ok(conn) = stream.try_clone() else { return };
         thread::spawn(move || {
             for line in lines {
@@ -1764,7 +1780,7 @@ impl Server {
         });
         lock(&self.common.clients).push(client.clone());
 
-        while let Some(line) = read_line(&mut reader) {
+        while let Some(line) = session_line(&mut reader, &client) {
             if line.trim().is_empty() {
                 continue;
             }
@@ -2849,6 +2865,35 @@ fn workspace_tool_defs(idle: Duration) -> Vec<Value> {
     ]
 }
 
+/// How often a session's read wakes to see whether it was let go.
+const SESSION_WAKE: Duration = Duration::from_secs(1);
+
+/// How long a write to a session may wait for it to take what it is sent.
+const SESSION_WRITE_LIMIT: Duration = Duration::from_secs(30);
+
+/// A session's next line; `None` when it closed, or was let go for not reading what it was sent.
+/// A wake with nothing to read keeps what came of the line so far.
+fn session_line(reader: &mut BufReader<TcpStream>, client: &Client) -> Option<String> {
+    use std::io::BufRead;
+    let mut buf = Vec::new();
+    loop {
+        match reader.read_until(b'\n', &mut buf) {
+            Ok(0) if buf.is_empty() => return None,
+            Ok(_) => break,
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted) => {
+                if client.overflowed.load(Ordering::SeqCst) {
+                    return None;
+                }
+            }
+            Err(_) => return None,
+        }
+    }
+    while matches!(buf.last(), Some(b'\n' | b'\r')) {
+        buf.pop();
+    }
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
 fn trim_path(path: &str) -> &str {
     let trimmed = path.trim_end_matches(['\\', '/']);
     // Keep a bare root such as `/` or `C:\`.
@@ -2861,6 +2906,39 @@ fn trim_path(path: &str) -> &str {
 
 /// Whether two paths are the same folder: by what the system resolves them to (case, `..`, links)
 /// when both exist, else by their text.
+/// Whether `path` is the folder `root` or in it, as the system finds them: links resolved, and on
+/// Windows whatever the case. A folder still to be made is placed by those before it that exist.
+fn inside(path: &str, root: &str) -> bool {
+    // One part at a time, from the start: each folder that exists is taken as the system finds it
+    // (its links resolved, so that a `..` after it climbs from where it really is), and a `..`
+    // after a folder still to be made steps back over its name.
+    fn resolve(path: &str) -> PathBuf {
+        let mut resolved = PathBuf::new();
+        for part in Path::new(path).components() {
+            match part {
+                std::path::Component::CurDir => {}
+                std::path::Component::ParentDir => {
+                    resolved.pop();
+                }
+                part => {
+                    resolved.push(part);
+                    if let Ok(real) = std::fs::canonicalize(&resolved) {
+                        resolved = real;
+                    }
+                }
+            }
+        }
+        resolved
+    }
+    let (path, root) = (resolve(path), resolve(root));
+    if cfg!(windows) {
+        let lower = |path: &Path| path.components().map(|part| part.as_os_str().to_string_lossy().to_lowercase()).collect::<Vec<_>>();
+        lower(&path).starts_with(&lower(&root))
+    } else {
+        path.starts_with(&root)
+    }
+}
+
 fn same_place(a: &str, b: &str) -> bool {
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
         (Ok(a), Ok(b)) => a == b,
@@ -2907,6 +2985,29 @@ fn collect_library_paths(value: &Value, out: &mut Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_library_is_inside_a_folder_only_when_it_is_in_it() {
+        let base = std::env::temp_dir().join(format!("crafthub-inside-test-{}", std::process::id()));
+        let photos = base.join("Photos");
+        std::fs::create_dir_all(photos.join("Holidays")).unwrap();
+        let text = |path: &Path| path.to_string_lossy().into_owned();
+        assert!(inside(&text(&photos.join("Holidays")), &text(&photos)));
+        assert!(inside(&text(&photos), &text(&photos)), "the folder itself");
+        // One still to be made, in it or not.
+        assert!(inside(&text(&photos.join("New").join("Library")), &text(&photos)));
+        assert!(!inside(&text(&base.join("Elsewhere")), &text(&photos)));
+        // A name that only starts the same isn't in it.
+        assert!(!inside(&text(&base.join("Photos2")), &text(&photos)));
+        // Climbing out with `..` doesn't count, also after a folder still to be made.
+        assert!(!inside(&text(&photos.join("..").join("Secrets")), &text(&photos)));
+        assert!(!inside(&text(&photos.join("not yet").join("..").join("..").join("Elsewhere").join("Lib")), &text(&photos)));
+        assert!(inside(&text(&photos.join("not yet").join("..").join("Lib")), &text(&photos)));
+        if cfg!(windows) {
+            assert!(inside(&text(&photos.join("Holidays")).to_uppercase(), &text(&photos)), "on Windows, whatever the case");
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn finds_library_paths_in_settings() {
