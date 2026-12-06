@@ -104,14 +104,21 @@ pub fn reserved_ports() -> Vec<u16> {
     all().values().filter_map(|p| p.port).collect()
 }
 
-/// Works out how to start a tool we have no profile for, from what its help says.
-pub fn probe(cli: &[String]) -> Profile {
-    let Some((program, prefix)) = cli.split_first() else { return Profile::default() };
+/// Works out how to start a tool we have no profile for, from what its help says. Refused when
+/// its help names no `mcp` command (a program that isn't such a tool, one that won't start, or
+/// one that hangs): it couldn't run as an engine, and a profile made from nothing would be kept.
+pub fn probe(cli: &[String]) -> Result<Profile, String> {
+    let Some((program, prefix)) = cli.split_first() else { return Err("no program to start".to_string()) };
     let help = |extra: &[&str]| {
         let args: Vec<String> = prefix.iter().cloned().chain(extra.iter().map(|s| s.to_string())).collect();
-        proc::run(Path::new(program), &args).text
+        proc::run_for(Path::new(program), &args, std::time::Duration::from_secs(20)).text
     };
-    from_help(&format!("{}\n{}", help(&["--help"]), help(&["mcp", "--help"])))
+    let general = help(&["--help"]);
+    if !lists_mcp(&general) {
+        let name = Path::new(program).file_name().map_or_else(|| program.clone(), |name| name.to_string_lossy().into_owned());
+        return Err(format!("{name}'s help lists no `mcp` command, so it can't run as an MCP engine. Is it the app's command-line tool?"));
+    }
+    Ok(from_help(&format!("{general}\n{}", help(&["mcp", "--help"]))))
 }
 
 /// Whether a tool has an `mcp` command, which the hub needs to run it: its help lists one.
@@ -178,6 +185,17 @@ fn live_from_help(help: &str) -> Option<LiveProfile> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_without_an_mcp_command_is_refused() {
+        let cli: Vec<String> = if cfg!(windows) {
+            vec!["cmd".into(), "/C".into(), "echo".into(), "usage: tool [--verbose]".into()]
+        } else {
+            vec!["sh".into(), "-c".into(), "echo usage: tool --verbose".into()]
+        };
+        let refused = probe(&cli).unwrap_err();
+        assert!(refused.contains("lists no `mcp` command"), "{refused}");
+    }
 
     #[test]
     fn builtin_profiles_parse() {

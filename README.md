@@ -174,8 +174,8 @@ desktop app with `crafthub add <id> --cli <tool> --app <app>` when it isn't next
 Sessions share an app's engine: its open documents, its selection and its undo history. When two
 AIs should work on separate things at once, ask one of them to work apart: it calls
 `workspace_open` and moves onto a private engine of its own, a workspace named `w1`, `w2` and so
-on. Only the shared engine runs until a session asks, and there can be as many as there are
-sessions.
+on. Only the shared engine runs until a session asks, and there is no limit: each private
+workspace in use has its engine, and one left with no session runs on until it ends.
 
 - **Another session can join** a private workspace by its name, to work on the same documents.
   `workspace_leave` goes back to the shared engine, and `workspace_list` shows them all.

@@ -246,17 +246,18 @@ fn done(outcome: Result<(), String>, message: &str) -> bool {
     }
 }
 
-/// The ids `which` stands for: one app, or with `all` every app that has been added.
-fn targets(which: &str) -> Vec<String> {
+/// The ids `which` stands for: one app, or with `all` every app that has been added (that can
+/// still be started, unless `even_gone`: turning off reaches an app whose tool is gone too).
+fn targets(which: &str, even_gone: bool) -> Vec<String> {
     if which == "all" {
-        Hub::load().apps().into_iter().filter(|a| a.configured && a.available()).map(|a| a.id).collect()
+        Hub::load().apps().into_iter().filter(|a| a.configured && (even_gone || a.available())).map(|a| a.id).collect()
     } else {
         vec![which.to_string()]
     }
 }
 
 fn each(which: &str, word: &str, action: fn(&str) -> Result<(), String>) -> bool {
-    let ids = targets(which);
+    let ids = targets(which, word == "off");
     if ids.is_empty() {
         println!("No apps have been added yet: `crafthub setup` adds every installed one.");
     }
@@ -298,6 +299,9 @@ fn origin(app: &App) -> &'static str {
 
 fn list(only: Option<&str>, as_json: bool) -> bool {
     let hub = Hub::load();
+    if let Some(why) = &hub.config.unreadable {
+        eprintln!("Warning: {why}. Until it is fixed the hub shows no settings, and saves none.");
+    }
     let apps: Vec<App> = hub.apps().into_iter().filter(|a| only.is_none_or(|id| a.id == id)).collect();
     if apps.is_empty() {
         eprintln!("No such app. `crafthub list` shows every app the hub knows.");

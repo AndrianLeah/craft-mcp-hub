@@ -89,9 +89,22 @@ impl Catalog {
     }
 }
 
+/// An entry the hub can use safely: an id that is a plain name (and not a live server's), and a
+/// program name that is a file name, not a path.
+fn usable(app: &CatalogApp) -> bool {
+    let plain = |text: &str| text.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    !app.id.is_empty()
+        && app.id.len() <= 40
+        && plain(&app.id)
+        && !app.id.starts_with('-')
+        && !app.id.ends_with(crate::config::LIVE_SUFFIX)
+        && !app.binary.contains(['/', '\\'])
+        && app.binary != ".."
+}
+
 fn parse(toml_text: &str) -> Option<Vec<CatalogApp>> {
     let file: CatalogFile = toml::from_str(toml_text).ok()?;
-    let apps: Vec<CatalogApp> = file.apps.into_iter().filter(|a| !a.id.is_empty()).collect();
+    let apps: Vec<CatalogApp> = file.apps.into_iter().filter(usable).collect();
     (!apps.is_empty()).then_some(apps)
 }
 
@@ -291,6 +304,32 @@ pub fn update() -> Result<usize, String> {
 mod tests {
     use super::*;
     use ed25519_dalek::{Signer, SigningKey};
+
+    #[test]
+    fn entries_the_hub_cant_use_safely_are_left_out() {
+        let catalog = r#"
+[[apps]]
+id = "photocraft"
+name = "PhotoCraft"
+binary = "photocraft"
+
+[[apps]]
+id = "figcraft-live"
+name = "Not an app"
+
+[[apps]]
+id = "Evil"
+name = "Capitals"
+
+[[apps]]
+id = "sneaky"
+name = "A path for a program"
+binary = "../../bin/sh"
+"#;
+        let apps = parse(catalog).expect("one entry is usable");
+        let ids: Vec<&str> = apps.iter().map(|app| app.id.as_str()).collect();
+        assert_eq!(ids, ["photocraft"]);
+    }
 
     /// A key for the tests: the launcher's private key is ArtCraft's alone.
     fn test_key() -> SigningKey {

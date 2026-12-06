@@ -18,6 +18,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{BufReader, Write};
 use std::net::TcpStream;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -32,6 +33,10 @@ struct Shim {
     pending: Mutex<HashMap<String, Value>>,
     /// The client's `initialize`, to repeat after a reconnect.
     init_line: Mutex<Option<String>>,
+    /// Its id, as text.
+    init_id: Mutex<Option<String>>,
+    /// The client has had the answer to its `initialize`.
+    initialized: AtomicBool,
     /// The private workspace the session is in, as the server last said; `None` on the shared
     /// engine.
     workspace: Mutex<Option<String>>,
@@ -66,16 +71,18 @@ pub fn run(app_id: &str) -> i32 {
     };
     let log = Logger::new(&format!("{app_id}-client"));
     // A server that nothing used may be exiting just as this session arrives: then it is started
-    // again.
+    // again. What can't change by trying again (another program on the port, a server that
+    // doesn't start) is said at once.
     let mut tries = 0;
     let conn = loop {
-        let conn = control::ensure_server(&app.id, app.port, Duration::from_secs(20))
-            .and_then(|_| Conn::open(app.port, Duration::from_secs(2)).ok_or_else(|| format!("the server on port {} does not answer", app.port)));
         tries += 1;
-        if conn.is_ok() || tries == 3 {
-            break conn;
+        let conn = control::ensure_server(&app.id, app.port, Duration::from_secs(20))
+            .map(|_| Conn::open(app.port, Duration::from_secs(2)).ok_or_else(|| format!("the server on port {} does not answer", app.port)));
+        match conn {
+            Ok(Err(_)) if tries < 3 => thread::sleep(Duration::from_millis(500)),
+            Ok(conn) => break conn,
+            Err(why) => break Err(why),
         }
-        thread::sleep(Duration::from_millis(500));
     };
     let conn = match conn {
         Ok(conn) => conn,
@@ -93,6 +100,8 @@ pub fn run(app_id: &str) -> i32 {
         server: Mutex::new(conn.writer()),
         pending: Mutex::new(HashMap::new()),
         init_line: Mutex::new(None),
+        init_id: Mutex::new(None),
+        initialized: AtomicBool::new(false),
         workspace: Mutex::new(None),
         out: Mutex::new(std::io::stdout()),
     });
@@ -128,6 +137,13 @@ impl Shim {
         if let Some(id) = &request_id {
             if method == Some("initialize") {
                 *lock(&self.init_line) = Some(line.to_string());
+                *lock(&self.init_id) = Some(id.to_string());
+            }
+            // A request the client gives up on won't be answered: not one to answer on a reconnect.
+            if method == Some("notifications/cancelled") {
+                if let Some(cancelled) = serde_json::from_str::<Value>(line).ok().and_then(|said| said.pointer("/params/requestId").cloned()) {
+                    lock(&self.pending).remove(&cancelled.to_string());
+                }
             }
             lock(&self.pending).insert(id.to_string(), id.clone());
         }
@@ -136,8 +152,9 @@ impl Shim {
         data.push(b'\n');
         let sent = lock(&self.server).as_mut().is_some_and(|server| server.write_all(&data).is_ok());
         if !sent {
-            if let Some(id) = &request_id {
-                self.answer_error(id, &format!("the {} server is restarting: try again in a few seconds", self.app));
+            // The `initialize` is sent again on the reconnect, and its answer comes from there.
+            if let Some(id) = request_id.filter(|_| method != Some("initialize")) {
+                self.answer_error(&id, &format!("the {} server is restarting: try again in a few seconds", self.app));
             }
         }
     }
@@ -153,7 +170,11 @@ impl Shim {
                     continue;
                 }
                 if let Head { id: Some(id), method: None } = head {
-                    lock(&self.pending).remove(&id.to_string());
+                    let id = id.to_string();
+                    if lock(&self.init_id).as_deref() == Some(id.as_str()) {
+                        self.initialized.store(true, Ordering::SeqCst);
+                    }
+                    lock(&self.pending).remove(&id);
                 }
                 if !self.to_client(&line) {
                     std::process::exit(0);
@@ -161,7 +182,10 @@ impl Shim {
             }
 
             *lock(&self.server) = None;
-            let lost: Vec<Value> = lock(&self.pending).values().cloned().collect();
+            // The client's `initialize`, if it hasn't been answered yet, waits for the new server's
+            // answer instead (the server it reached was exiting as it arrived).
+            let waiting_init = (!self.initialized.load(Ordering::SeqCst)).then(|| lock(&self.init_id).clone()).flatten();
+            let lost: Vec<Value> = lock(&self.pending).values().filter(|id| Some(id.to_string()) != waiting_init).cloned().collect();
             for id in lost {
                 self.answer_error(&id, &format!("the {} server restarted during the request", self.app));
             }
@@ -228,6 +252,15 @@ impl Shim {
                 continue;
             }
             let Some(mut conn) = Conn::open(port, Duration::from_millis(500)) else { continue };
+            // A client still waiting for the answer to its `initialize` gets the new server's.
+            if !self.initialized.load(Ordering::SeqCst) {
+                if let Some(line) = lock(&self.init_line).clone() {
+                    if !conn.send_line(&line) {
+                        continue;
+                    }
+                }
+                return Some(conn);
+            }
             let init = lock(&self.init_line).clone().and_then(|line| serde_json::from_str::<Value>(&line).ok());
             if let Some(init) = init {
                 let answer = conn.call("hub-reinit", "initialize", init.get("params").cloned(), Duration::from_secs(30));

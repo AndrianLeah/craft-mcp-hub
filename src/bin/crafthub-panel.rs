@@ -954,9 +954,12 @@ fn run(job: Job, shared: &Mutex<Shared>, ctx: &egui::Context) {
             (Ok(Some(note)), String::new())
         }
         Job::SetLanguage(code) => {
-            let mut config = Config::load();
-            config.language = Some(code);
-            (config.save().map(|()| None), tr!("The language couldn't be kept for next time."))
+            let saved = crafthub::config::lock().and_then(|_lock| {
+                let mut config = Config::load();
+                config.language = Some(code);
+                config.save()
+            });
+            (saved.map(|()| None), tr!("The language couldn't be kept for next time."))
         }
         Job::Uninstall => unreachable!("handled above"),
         Job::SetClient(id, on) => {

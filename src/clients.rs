@@ -128,7 +128,8 @@ static BUILT_IN: [Client; 12] = [
     Client {
         id: "vscode",
         name: "VS Code",
-        kind: Kind::Json { key: "servers", entry: Entry::Typed, comments: false },
+        // VS Code reads mcp.json as JSON with comments (extensions/configuration-editing).
+        kind: Kind::Json { key: "servers", entry: Entry::Typed, comments: true },
         file: Location::Known(vscode_file),
         found: Found::Folder,
         needs_restart: false,
@@ -159,7 +160,8 @@ static BUILT_IN: [Client; 12] = [
     Client {
         id: "gemini-cli",
         name: "Gemini CLI",
-        kind: Kind::Json { key: "mcpServers", entry: Entry::Plain, comments: false },
+        // Gemini CLI strips comments from settings.json (packages/cli/src/config/settings.ts).
+        kind: Kind::Json { key: "mcpServers", entry: Entry::Plain, comments: true },
         file: Location::Known(gemini_file),
         found: Found::File,
         needs_restart: false,
@@ -420,6 +422,17 @@ fn same_file(a: &str, b: &Path) -> bool {
     same_text || matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
 }
 
+/// An entry of a hub that has since moved (reinstalled elsewhere, or a copy that is gone): its
+/// program is called `crafthub` and it connects to the app.
+fn hub_entry_elsewhere(server: &Value, app: &str) -> bool {
+    let command = server.get("command").and_then(Value::as_str).unwrap_or("");
+    let args: Vec<&str> = server.get("args").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+    // The program's name, after the last separator of either kind: a path is split the same way
+    // whatever system reads it (a backslash is no separator to `Path` on macOS and Linux).
+    let name = command.rsplit(['/', '\\']).next().unwrap_or(command).to_ascii_lowercase();
+    matches!(name.as_str(), "crafthub" | "crafthub.exe") && args == ["connect", app]
+}
+
 pub fn registration(servers: &Map<String, Value>, app: &str) -> Registration {
     registration_for(servers, app, &paths::hub_exe())
 }
@@ -502,7 +515,12 @@ impl Client {
     /// Removes the app from the client, if this hub registered it there. Someone else's server
     /// under the same name is left alone.
     pub fn unregister(&self, app: &str) -> Result<(), String> {
-        if self.registration(app) != Some(Registration::Ours) {
+        let Some(servers) = self.registered() else {
+            return Err(format!("could not read {}: the {app} entry may still be in it", self.settings_file().display()));
+        };
+        // The hub's own entry, also when it names the hub where it was before it moved.
+        let ours = registration(&servers, app) == Registration::Ours || servers.get(app).is_some_and(|server| hub_entry_elsewhere(server, app));
+        if !ours {
             return Ok(());
         }
         match self.kind {
@@ -554,13 +572,19 @@ impl Client {
             .flatten()
             .flatten()
             .map(|e| e.path())
-            .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&prefix)))
+            .filter(|p| p.file_name().is_some_and(|n| backup_of(&n.to_string_lossy(), &prefix)))
             .collect();
         copies.sort();
         for old in copies.iter().rev().skip(5) {
             let _ = fs::remove_file(old);
         }
     }
+}
+
+/// Whether a file in the backup folder is one of a client's copies: its id, a dash, then the
+/// time it was made.
+fn backup_of(file: &str, prefix: &str) -> bool {
+    file.strip_prefix(prefix).is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
 }
 
 // ---------------------------------------------------------------- Claude Code
@@ -737,7 +761,7 @@ fn remove_from_jsonc(text: &str, key: &str, app: &str) -> Result<String, String>
 // ---------------------------------------------------------------- TOML settings (Codex)
 
 fn toml_servers(text: &str, key: &str) -> Option<Map<String, Value>> {
-    let doc = text.parse::<toml_edit::DocumentMut>().ok()?;
+    let doc = without_bom(text).parse::<toml_edit::DocumentMut>().ok()?;
     let mut servers = Map::new();
     if let Some(table) = doc.get(key).and_then(|item| item.as_table_like()) {
         for (name, server) in table.iter() {
@@ -751,7 +775,8 @@ fn toml_servers(text: &str, key: &str) -> Option<Map<String, Value>> {
 
 /// Applies `change` to the table of servers under `key`; comments and layout of the rest are kept.
 fn edit_toml(text: &str, key: &str, change: impl FnOnce(&mut toml_edit::Table)) -> Result<String, String> {
-    let mut doc = text.parse::<toml_edit::DocumentMut>().map_err(|e| format!("is not valid TOML ({})", e.to_string().lines().next().unwrap_or("")))?;
+    let mut doc =
+        without_bom(text).parse::<toml_edit::DocumentMut>().map_err(|e| format!("is not valid TOML ({})", e.to_string().lines().next().unwrap_or("")))?;
     let servers = doc.entry(key).or_insert_with(|| {
         // Implicit: only the `[<key>.<name>]` tables are written, no empty `[<key>]`.
         let mut table = toml_edit::Table::new();
@@ -919,6 +944,34 @@ mod tests {
         assert!(matches!(registration_for(&servers, "web", Path::new(HUB)), Registration::Other(_)));
     }
 
+    #[test]
+    fn an_entry_of_the_hub_from_where_it_was_before_is_still_ours_to_remove() {
+        let moved = json!({ "command": "C:\\Old place\\crafthub.exe", "args": ["connect", "figcraft"] });
+        assert!(hub_entry_elsewhere(&moved, "figcraft"));
+        assert!(hub_entry_elsewhere(&json!({ "command": "/opt/old/crafthub", "args": ["connect", "figcraft"] }), "figcraft"));
+        // Not for another app, another program, or other arguments.
+        assert!(!hub_entry_elsewhere(&moved, "vectorcraft"));
+        assert!(!hub_entry_elsewhere(&json!({ "command": "/usr/local/bin/figcraft-cli", "args": ["connect", "figcraft"] }), "figcraft"));
+        assert!(!hub_entry_elsewhere(&json!({ "command": "/opt/old/crafthub", "args": ["serve", "figcraft"] }), "figcraft"));
+    }
+
+    #[test]
+    fn a_clients_backups_are_its_own_only() {
+        assert!(backup_of("claude-code-20261206-101500-figcraft.json", "claude-code-"));
+        assert!(backup_of("claude-20261206-101500-settings.json", "claude-"));
+        // A custom client called `claude` doesn't prune Claude Code's or Claude Desktop's copies.
+        assert!(!backup_of("claude-code-20261206-101500-figcraft.json", "claude-"));
+        assert!(!backup_of("claude-desktop-20261206-101500-claude_desktop_config.json", "claude-"));
+    }
+
+    #[test]
+    fn a_toml_file_with_a_byte_order_mark_is_read_and_edited() {
+        let text = "\u{feff}model = \"o3\"\n";
+        assert!(toml_servers(text, "mcp_servers").is_some_and(|servers| servers.is_empty()));
+        let edited = add_to_toml(text, "mcp_servers", "figcraft", HUB).unwrap();
+        assert!(edited.contains("[mcp_servers.figcraft]") && edited.contains("model = \"o3\""), "{edited}");
+    }
+
     fn json_shape(id: &str) -> (&'static str, Entry, bool) {
         match BUILT_IN.iter().find(|client| client.id == id).map(|client| &client.kind) {
             Some(Kind::Json { key, entry, comments }) => (key, *entry, *comments),
@@ -930,9 +983,10 @@ mod tests {
     fn each_client_gets_the_entry_its_docs_show() {
         assert_eq!(json_shape("claude-desktop"), ("mcpServers", Entry::Plain, false));
         assert_eq!(json_shape("cursor"), ("mcpServers", Entry::Typed, false));
-        assert_eq!(json_shape("vscode"), ("servers", Entry::Typed, false));
+        // VS Code and Gemini CLI read their files with comments, and keep them.
+        assert_eq!(json_shape("vscode"), ("servers", Entry::Typed, true));
         assert_eq!(json_shape("devin"), ("mcpServers", Entry::Plain, false));
-        assert_eq!(json_shape("gemini-cli"), ("mcpServers", Entry::Plain, false));
+        assert_eq!(json_shape("gemini-cli"), ("mcpServers", Entry::Plain, true));
         assert_eq!(json_shape("antigravity"), ("mcpServers", Entry::Plain, false));
         assert_eq!(json_shape("copilot-cli"), ("mcpServers", Entry::Copilot, false));
         assert_eq!(json_shape("kiro"), ("mcpServers", Entry::Plain, false));
