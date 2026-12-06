@@ -38,6 +38,8 @@ pub struct App {
     pub configured: bool,
     /// How long its engine may sit with no session before the server stops it; `None` never.
     pub idle_stop: Option<Duration>,
+    /// How long its engine may go without a request while sessions stay connected.
+    pub quiet_stop: Option<Duration>,
     /// The folders chosen for the engine; `None` or an empty list for any file.
     roots: Option<Vec<String>>,
     /// For an engine that saves into one folder only: the one chosen, if any.
@@ -351,6 +353,7 @@ impl Hub {
             profile,
             configured: saved.is_some(),
             idle_stop: self.config.idle_stop(id),
+            quiet_stop: self.config.quiet_stop(id),
             // `root` is how one folder was saved before an engine could have several.
             roots: saved.and_then(|s| s.roots.clone().or_else(|| s.root.clone().map(|root| vec![root]))),
             save_root: saved.and_then(|s| s.save_root.clone()),
@@ -589,16 +592,23 @@ fn running_state(app: &App, probe: Probe) -> AppState {
 pub fn stale(app: &App, status: &Status) -> bool {
     let expected = proc::display_command(&app.engine_command().unwrap_or_default());
     let idle_stop = app.idle_stop.map_or(0, |limit| limit.as_secs());
+    let quiet_stop = app.quiet_stop.map_or(0, |limit| limit.as_secs());
     // A live server also opens the desktop app the way it was told when it started.
     let opens = app.live.is_some().then(|| proc::display_command(&app.desktop_command().unwrap_or_default()));
     let opened = status.live.as_ref().map(|live| live.open.clone());
-    status.version != VERSION || status.engine.command != expected || status.engine.idle_stop != idle_stop || opens != opened
+    status.version != VERSION
+        || status.engine.command != expected
+        || status.engine.idle_stop != idle_stop
+        || status.engine.quiet_stop != quiet_stop
+        || opens != opened
 }
 
-/// What an idle engine is, in a sentence.
+/// What an idle engine is, in a sentence. A server whose engine stopped with no session connected
+/// exits, so the sessions that stopped sending requests are the ones it stopped for.
 pub fn idle_tip(status: &Status) -> String {
-    let after = timefmt::span(Duration::from_secs(status.engine.idle_stop));
-    format!("The server is running; its engine was stopped after {after} with no session, to free its memory. The next request starts it again.")
+    let limit = if status.sessions > 0 { status.engine.quiet_stop } else { status.engine.idle_stop };
+    let after = timefmt::span(Duration::from_secs(limit));
+    format!("The server is running; its engine was stopped after {after} with no request, to free its memory. The next request starts it again.")
 }
 
 // ---------------------------------------------------------------- actions
@@ -1306,6 +1316,7 @@ mod tests {
             port: 7801,
             configured: true,
             idle_stop: None,
+            quiet_stop: None,
             roots,
             save_root: None,
             live: None,
@@ -1461,6 +1472,7 @@ custom = true
             port: 7905,
             configured: true,
             idle_stop: None,
+            quiet_stop: None,
             roots,
             save_root: None,
             live: Some(Live { base: "figcraft".into(), control: 7705, desktop: Some(vec!["/apps/figcraft".into()]), attach: profile.live.clone().unwrap() }),
@@ -1547,6 +1559,7 @@ custom = true
             port: 7803,
             configured: true,
             idle_stop: Some(Duration::from_secs(600)),
+            quiet_stop: Some(Duration::from_secs(1800)),
             roots: None,
             save_root: None,
             live: None,
@@ -1555,6 +1568,7 @@ custom = true
             state: "idle".into(),
             command: proc::display_command(&app.engine_command().unwrap()),
             idle_stop: 600,
+            quiet_stop: 1800,
             ..Default::default()
         };
         let status = Status { app: app.id.clone(), version: VERSION.into(), engine, ..Default::default() };
@@ -1588,6 +1602,7 @@ custom = true
             port: 7802,
             configured: true,
             idle_stop: Some(Duration::from_secs(600)),
+            quiet_stop: Some(Duration::from_secs(1800)),
             roots: None,
             save_root: None,
             live: None,
@@ -1597,7 +1612,7 @@ custom = true
         let status = |state: &str, sessions: usize, workspaces: Vec<control::WorkspaceStatus>| Status {
             app: app.id.clone(),
             version: VERSION.into(),
-            engine: control::EngineStatus { state: state.into(), command: command.clone(), idle_stop: 600, ..Default::default() },
+            engine: control::EngineStatus { state: state.into(), command: command.clone(), idle_stop: 600, quiet_stop: 1800, ..Default::default() },
             sessions,
             workspaces,
             ..Default::default()

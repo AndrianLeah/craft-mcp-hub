@@ -769,6 +769,7 @@ fn serve(id: &str) -> i32 {
         update: Some(update),
         update_timing: Default::default(),
         idle_stop: app.idle_stop,
+        quiet_stop: app.quiet_stop,
         live,
         note,
     })

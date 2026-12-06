@@ -119,6 +119,21 @@ pub fn free_port() -> u16 {
     panic!("no free port between {} and {}", PORTS.start, PORTS.end);
 }
 
+/// Whether a process is running.
+pub fn alive(pid: u64) -> bool {
+    crafthub::proc::alive(pid as u32)
+}
+
+/// Waits until none of these processes runs. Fails the test at the deadline.
+pub fn wait_gone(what: &str, pids: &[u64]) {
+    wait_for(what, || pids.iter().all(|pid| !alive(*pid)).then_some(()));
+}
+
+/// Ends a process at once, giving it no chance to clean up: the way a crash ends it.
+pub fn kill_hard(pid: u64) {
+    kill(pid);
+}
+
 fn kill(pid: u64) {
     let pid = pid.to_string();
     let mut command = if cfg!(windows) {
@@ -212,6 +227,24 @@ impl TestHub {
         command
     }
 
+    /// Has the engines started from now on start a program of their own, which sleeps until it is
+    /// ended.
+    pub fn engines_start_a_child(&self) {
+        fs::write(self.record.with_extension("child"), "").expect("the stand-in engine can be told to start a child");
+    }
+
+    /// Has the engines started from now on stay when their input closes.
+    pub fn engines_ignore_closed_input(&self) {
+        fs::write(self.record.with_extension("deaf"), "").expect("the stand-in engine can be told to stay");
+    }
+
+    /// The program the engine with this process id started (see `engines_start_a_child`), once it
+    /// has.
+    pub fn child_of(&self, engine: &Value) -> u64 {
+        let engine = engine.as_u64().unwrap_or_else(|| panic!("not a process id: {engine}"));
+        wait_for("the engine to start its child", || self.starts().into_iter().find(|start| start["of"] == engine).and_then(|start| start["child"].as_u64()))
+    }
+
     /// Has the engine refuse to start from now on: it exits at once, saying why.
     pub fn refuse_engine_starts(&self) {
         fs::write(self.record.with_extension("refuse"), "").expect("the stand-in engine can be told not to start");
@@ -278,12 +311,23 @@ impl TestHub {
     }
 
     /// Has the servers started from now on stop their engine after this many minutes with no
-    /// session, instead of 10 (`idle_stop_minutes` in the hub's settings).
+    /// session, and exit after as long with nothing connected, instead of 10
+    /// (`idle_stop_minutes` in the hub's settings).
     pub fn stop_idle_engines_after(&self, minutes: f64) {
+        self.set_top("idle_stop_minutes", minutes);
+    }
+
+    /// Has the servers started from now on stop their engine after this many minutes without a
+    /// request while sessions stay connected, instead of 30 (`quiet_stop_minutes`).
+    pub fn stop_quiet_engines_after(&self, minutes: f64) {
+        self.set_top("quiet_stop_minutes", minutes);
+    }
+
+    fn set_top(&self, key: &str, minutes: f64) {
         let file = self.home.join("config.toml");
         let settings = fs::read_to_string(&file).unwrap_or_default();
         // At the top: a setting for every app goes before the apps' tables.
-        fs::write(&file, format!("idle_stop_minutes = {minutes}\n{settings}")).expect("the hub's settings can be written");
+        fs::write(&file, format!("{key} = {minutes}\n{settings}")).expect("the hub's settings can be written");
     }
 
     /// Moves the app's server to another free port (`crafthub port`). Returns the new port.
@@ -364,7 +408,7 @@ impl TestHub {
 
     /// Every start of the engine so far, oldest first, each with its process id and arguments.
     pub fn engine_starts(&self) -> Vec<Value> {
-        self.starts().into_iter().filter(|start: &Value| start.get("app").is_none()).collect()
+        self.starts().into_iter().filter(|start: &Value| start.get("app").is_none() && start.get("child").is_none()).collect()
     }
 
     /// Every start of the stand-in desktop app so far, oldest first.

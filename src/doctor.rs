@@ -443,9 +443,12 @@ fn server(
         // Stopped to free its memory, which is as it should be: the next request starts it. The
         // round trip above started it, and says whether it answers.
         "idle" => {
+            // A server whose engine stopped with nobody connected exits: the sessions connected
+            // are the ones that stopped sending requests.
+            let limit = if status.sessions > 0 { engine.quiet_stop } else { engine.idle_stop };
             out.push(format!(
-                "[OK]  Engine    idle: starts on the next request (stopped after {} with no session, to free its memory; the MCP test below starts it)",
-                timefmt::span(Duration::from_secs(engine.idle_stop))
+                "[OK]  Engine    idle: starts on the next request (stopped after {} with no request, to free its memory; the MCP test below starts it)",
+                timefmt::span(Duration::from_secs(limit))
             ));
             match &test {
                 Ok(_) => checks.push(Check::new(Topic::Engine, "Engine", Mark::Ok, "idle: starts on the next request")),

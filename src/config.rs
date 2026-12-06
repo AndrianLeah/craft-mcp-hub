@@ -8,8 +8,12 @@ use std::fs;
 use std::time::Duration;
 
 /// How many minutes an engine may sit with no session before its server stops it, unless the
-/// settings say otherwise.
+/// settings say otherwise. Also how long a server with nothing connected waits before it exits.
 pub const IDLE_STOP_MINUTES: f64 = 10.0;
+
+/// How many minutes an engine may go without a request while sessions stay connected before its
+/// server stops it, unless the settings say otherwise.
+pub const QUIET_STOP_MINUTES: f64 = 30.0;
 
 /// What an app's live server is called, after the app's id: `figcraft-live`.
 pub const LIVE_SUFFIX: &str = "-live";
@@ -25,6 +29,11 @@ pub struct Config {
     /// (`0.5`) is fine. Not set: [`IDLE_STOP_MINUTES`]. 0: engines keep running.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_stop_minutes: Option<f64>,
+    /// Minutes an engine may go without a request while sessions stay connected (an AI client
+    /// keeps them open for as long as it runs) before its server stops it; the sessions' next tool
+    /// call says so. Not set: [`QUIET_STOP_MINUTES`]. 0: engines with sessions keep running.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_stop_minutes: Option<f64>,
     /// AI clients the hub doesn't know by itself, as the user (or their AI) described them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub custom_clients: BTreeMap<String, CustomClient>,
@@ -105,6 +114,10 @@ pub struct AppConfig {
     /// hub-wide setting. 0: it keeps running.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_stop_minutes: Option<f64>,
+    /// Minutes this app's engine may go without a request while sessions stay connected, instead
+    /// of the hub-wide setting. 0: it keeps running while they are connected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_stop_minutes: Option<f64>,
     /// The desktop app's program, for an app whose desktop app isn't next to its command-line tool.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub desktop: Option<String>,
@@ -156,14 +169,25 @@ impl Config {
     /// setting, else the hub-wide one, else [`IDLE_STOP_MINUTES`]. `None` when it keeps running.
     pub fn idle_stop(&self, app: &str) -> Option<Duration> {
         let own = self.apps.get(app).and_then(|saved| saved.idle_stop_minutes);
-        let minutes = own.or(self.idle_stop_minutes).unwrap_or(IDLE_STOP_MINUTES);
-        // 0 (or anything that isn't a positive number) keeps it running, and so does a wait too
-        // long to count.
-        if minutes.is_nan() || minutes <= 0.0 {
-            return None;
-        }
-        Duration::try_from_secs_f64(minutes * 60.0).ok()
+        minutes(own.or(self.idle_stop_minutes).unwrap_or(IDLE_STOP_MINUTES))
     }
+
+    /// How long the app's engine may go without a request while sessions stay connected: the app's
+    /// own setting, else the hub-wide one, else [`QUIET_STOP_MINUTES`]. `None` when it keeps
+    /// running.
+    pub fn quiet_stop(&self, app: &str) -> Option<Duration> {
+        let own = self.apps.get(app).and_then(|saved| saved.quiet_stop_minutes);
+        minutes(own.or(self.quiet_stop_minutes).unwrap_or(QUIET_STOP_MINUTES))
+    }
+}
+
+/// A wait in minutes, as a duration. 0 (or anything that isn't a positive number) is never, and so
+/// is a wait too long to count.
+fn minutes(minutes: f64) -> Option<Duration> {
+    if minutes.is_nan() || minutes <= 0.0 {
+        return None;
+    }
+    Duration::try_from_secs_f64(minutes * 60.0).ok()
 }
 
 #[cfg(test)]
@@ -188,6 +212,17 @@ mod tests {
         config.idle_stop_minutes = None;
         assert_eq!(config.idle_stop("figcraft"), None);
         assert_eq!(config.idle_stop("photocraft"), Some(Duration::from_secs(10 * 60)));
+    }
+
+    #[test]
+    fn quiet_stop_is_the_apps_own_then_the_hubs_then_thirty_minutes() {
+        let mut config: Config = toml::from_str("[apps.photocraft]\nport = 7801\n").unwrap();
+        assert_eq!(config.quiet_stop("photocraft"), Some(Duration::from_secs(30 * 60)));
+        config = toml::from_str("quiet_stop_minutes = 60\n[apps.photocraft]\nport = 7801\n[apps.figcraft]\nport = 7802\nquiet_stop_minutes = 0\n").unwrap();
+        assert_eq!(config.quiet_stop("photocraft"), Some(Duration::from_secs(60 * 60)));
+        assert_eq!(config.quiet_stop("figcraft"), None);
+        // Apart from the stop with no session.
+        assert_eq!(config.idle_stop("figcraft"), Some(Duration::from_secs(10 * 60)));
     }
 
     #[test]

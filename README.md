@@ -37,7 +37,7 @@ The ArtCraft apps (PhotoCraft, VectorCraft, LightCraft, PdfCraft, FigCraft, Word
 - [Quick start](#quick-start)
 - [Install](#install): [update](#update), [uninstall](#uninstall)
 - [Use](#use): [the control panel](#the-control-panel), [command line](#command-line), [with the app open](#with-the-app-open), [working apart](#working-apart), [let your AI set it up](#let-your-ai-set-it-up), [adding apps](#adding-apps)
-- [Settings](#settings): [AI clients](#ai-clients), [files the engines may use](#files-the-engines-may-use), [ports](#ports), [idle engines](#idle-engines), [photo libraries](#photo-libraries), [language](#language)
+- [Settings](#settings): [AI clients](#ai-clients), [files the engines may use](#files-the-engines-may-use), [ports](#ports), [when nothing uses an app](#when-nothing-uses-an-app), [photo libraries](#photo-libraries), [language](#language)
 - [How it works](#how-it-works)
 - [Troubleshooting](#troubleshooting)
 - [Security](#security)
@@ -100,7 +100,7 @@ Or **Uninstall…** in the panel. It shows what it will do and asks first, then 
 
 ### The control panel
 
-One row per app, with the folders it may use, its port and its state, and **Turn on/off** and **Diagnose**. When something is wrong, the fix is a click away under the state: *Use free port 7811*, *Restart it*, *Add it to Codex too*. The AI clients the apps are registered with are at the top, as many as fit, then *+N* for the rest; **+ Add more** lists the others, those on this computer first. Closing the panel stops nothing: servers run until you turn their app off.
+One row per app, with the folders it may use, its port and its state, and **Turn on/off** and **Diagnose**. When something is wrong, the fix is a click away under the state: *Use free port 7811*, *Restart it*, *Add it to Codex too*. The AI clients the apps are registered with are at the top, as many as fit, then *+N* for the rest; **+ Add more** lists the others, those on this computer first. Closing the panel stops nothing: a server runs while AI sessions use its app, and stops by itself once none does ([when nothing uses an app](#when-nothing-uses-an-app)).
 
 ### Command line
 
@@ -181,7 +181,7 @@ sessions.
   `workspace_leave` goes back to the shared engine, and `workspace_list` shows them all.
 - **Documents don't move with a session:** save one to a file and open it in the other workspace.
   The same file open in two workspaces is two copies, and the last save wins.
-- **A private workspace with no session ends** after the [idle](#idle-engines) time (10 minutes),
+- **A private workspace with no session ends** after the [idle](#when-nothing-uses-an-app) time (10 minutes),
   with its unsaved documents.
 - **What can't be done is refused, saying why.** A [photo library](#photo-libraries) can be open in
   one engine at a time, so opening it in another names where it is open. A live server drives one
@@ -284,14 +284,28 @@ The restriction is the engine's own: `--automation-read-root` and `--automation-
 
 Each app has a default port, 7801 and up ([`assets/profiles.toml`](assets/profiles.toml)). Change it in the panel or with `crafthub port`; open sessions follow the server to its new port.
 
-### Idle engines
+### When nothing uses an app
 
-Engines can hold a lot of memory, and some use the GPU. After 10 minutes with no session connected and no request under way, a server stops its engine; the next request starts it again, and a photo app reopens its library. The server, its port and its registrations stay, and the app shows as **Ready**. Requests that arrive while the engine starts wait for it.
+Engines can hold a lot of memory, some use the GPU, and on macOS a running engine keeps the
+ArtCraft launcher from updating its app. So nothing of the hub runs longer than it is used:
 
-Set the minutes in `~/.crafthub/config.toml`, for every app or for one (a fraction is fine; 0 keeps the engine running). A running server applies it when restarted:
+- **No session for 10 minutes:** the server stops its engine and exits, and nothing is left
+  running. The next AI session starts it again, and the app shows as **Ready** meanwhile. A photo
+  library the engine had open is not reopened: the AI opens it again with `library_open`.
+- **Sessions connected, but no request for 30 minutes:** AI clients such as Claude Desktop keep
+  their sessions connected for as long as they run, so the engine is stopped anyway, with the
+  documents it had open. Each session's next tool call says so, and the one after starts a new
+  engine, on the library it had open. Pings and other notifications are not requests.
+- Requests that arrive while an engine starts wait for it.
+
+Set the minutes in `~/.crafthub/config.toml`, for every app or for one: `idle_stop_minutes` with
+no session (also how long a server with nothing connected waits before it exits) and
+`quiet_stop_minutes` with sessions connected but silent. A fraction is fine; 0 never stops. A
+running server applies them when restarted:
 
 ```toml
 idle_stop_minutes = 30
+quiet_stop_minutes = 60
 
 [apps.photocraft]
 idle_stop_minutes = 0
@@ -316,7 +330,8 @@ control panel / crafthub ──────────────────�
 ```
 
 - **`crafthub connect <app>`** is what the AI client launches. It starts the app's server if none is running, so nothing has to be open beforehand, and reconnects by itself when the server restarts, back into its private workspace if it was in one.
-- **`crafthub serve <app>`** is the shared server: it runs the engine, forwards each session's requests, returns each answer to whoever asked, and stops the engine when it is [idle](#idle-engines). A session that [works apart](#working-apart) gets an engine of its own from the same server, and its requests go there.
+- **`crafthub serve <app>`** is the shared server: it runs the engine, forwards each session's requests, returns each answer to whoever asked, and stops the engine, then itself, when [nothing uses them](#when-nothing-uses-an-app). A session that [works apart](#working-apart) gets an engine of its own from the same server, and its requests go there.
+- **Every program the hub starts ends with it.** An engine runs with every program it starts as one group: a job on Windows, a process group on macOS and Linux. Whatever stops an engine (nothing using it, a library change, a private workspace ending, a crash, an update, turning the app off) ends the whole group, and an engine that doesn't exit when its input closes is ended after 5 seconds. A server ended hard takes its engines along on Windows; on macOS and Linux the next server for the app ends what it left. A server stops its engines on SIGTERM, SIGINT and SIGHUP before it goes. The programs the hub runs to look at things (an app's help, a download, a signature check) are ended if they hang.
 - **Questions from the engine** (a model's answer through sampling, or a question for you through elicitation) go to the session whose request the engine is working on, and are refused rather than sent to the wrong one. When the engine asks which folders it may use (`roots/list`), the server answers with the app's [folders](#files-the-engines-may-use).
 - **`crafthub serve <app>-live`** is a [live server](#with-the-app-open): its engine is the app's tool attached to the desktop app's control port, started when a request needs it, after opening the app. It keeps what the engine listed last time in `~/.crafthub/live`, to answer while the app is closed.
 - **The list of apps** comes from the ArtCraft launcher's signed catalog, so a new app shows up as soon as the launcher knows it, plus the hub's own [extra apps](#adding-apps).

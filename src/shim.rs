@@ -7,6 +7,7 @@
 //! was in a private workspace is put back in it (the server says which one each time the session
 //! moves), so it doesn't carry on on the shared engine unknowingly.
 
+use crate::clients;
 use crate::config::Config;
 use crate::control::{self, Conn};
 use crate::hub::Hub;
@@ -64,8 +65,18 @@ pub fn run(app_id: &str) -> i32 {
         return 1;
     };
     let log = Logger::new(&format!("{app_id}-client"));
-    let conn = control::ensure_server(&app.id, app.port, Duration::from_secs(20))
-        .and_then(|_| Conn::open(app.port, Duration::from_secs(2)).ok_or_else(|| format!("the server on port {} does not answer", app.port)));
+    // A server that nothing used may be exiting just as this session arrives: then it is started
+    // again.
+    let mut tries = 0;
+    let conn = loop {
+        let conn = control::ensure_server(&app.id, app.port, Duration::from_secs(20))
+            .and_then(|_| Conn::open(app.port, Duration::from_secs(2)).ok_or_else(|| format!("the server on port {} does not answer", app.port)));
+        tries += 1;
+        if conn.is_ok() || tries == 3 {
+            break conn;
+        }
+        thread::sleep(Duration::from_millis(500));
+    };
     let conn = match conn {
         Ok(conn) => conn,
         Err(why) => {
@@ -194,15 +205,26 @@ impl Shim {
         }
     }
 
-    /// Waits for the server to come back. It is not restarted from here: when the app was turned
-    /// off, an open session must not turn it on again.
+    /// Waits for the server to come back. When it doesn't (it crashed, or exited as nothing used
+    /// it while this session was arriving), it is started again, but only while the app is on: an
+    /// app turned off is taken out of the AI clients first, and an open session must not turn it
+    /// on again.
     fn reconnect(&self) -> Option<Conn> {
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let began = Instant::now();
+        let deadline = began + Duration::from_secs(20);
+        let mut started = false;
         while Instant::now() < deadline {
             thread::sleep(Duration::from_millis(500));
             // The server may have come back on another port: the user can move it at any time.
             let port = Config::load().port_of(&self.app).unwrap_or(self.port);
             if !control::port_in_use(port) {
+                if !started && began.elapsed() > Duration::from_secs(2) && clients::registered_anywhere(&self.app) {
+                    started = true;
+                    self.log.write("The server has not come back, and the app is on: starting it");
+                    if let Err(why) = control::ensure_server(&self.app, port, Duration::from_secs(15)) {
+                        self.log.write(&format!("Could not start the server: {why}"));
+                    }
+                }
                 continue;
             }
             let Some(mut conn) = Conn::open(port, Duration::from_millis(500)) else { continue };

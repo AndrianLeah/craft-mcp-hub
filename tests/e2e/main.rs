@@ -19,6 +19,9 @@ use std::thread;
 use std::time::Instant;
 
 fn main() -> ExitCode {
+    if std::env::var_os(engine::SLEEP_VAR).is_some() {
+        engine::sleep_forever();
+    }
     if let Some(record) = std::env::var_os(engine::RECORD_VAR) {
         return engine::run(record.into());
     }

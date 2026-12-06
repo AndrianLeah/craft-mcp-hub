@@ -28,14 +28,14 @@ use crate::control::{self, Probe};
 use crate::logger::Logger;
 use crate::route;
 use crate::rpc::{self, clip, read_line};
-use crate::{proc, timefmt, token, VERSION};
+use crate::{orphans, proc, timefmt, token, VERSION};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{BufReader, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
@@ -58,8 +58,11 @@ pub struct ServerSpec {
     pub update: Option<ToolUpdate>,
     pub update_timing: UpdateTiming,
     /// How long the engine may sit with no session and no request before it is stopped; `None`
-    /// keeps it running.
+    /// keeps it running. Also how long the server waits, with nothing connected, before it exits.
     pub idle_stop: Option<Duration>,
+    /// How long the engine may go without a request while sessions stay connected (an AI client
+    /// keeps them open for as long as it runs) before it is stopped; `None` keeps it running.
+    pub quiet_stop: Option<Duration>,
     /// For a live server: the desktop app it drives.
     pub live: Option<LiveSpec>,
     /// More for every session to know, after the engine's own instructions. Asked as each session
@@ -130,6 +133,10 @@ const START_TIMEOUT: Duration = Duration::from_secs(25);
 
 /// How long an engine asked to exit (its input closed) has before it is ended.
 const EXIT_GRACE: Duration = Duration::from_secs(5);
+
+/// How long engines asked to exit have when the server itself stops (turned off, restarted, a
+/// signal): shorter, as someone is waiting.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 
 /// The workspace every session starts in: the engine they all share.
 const SHARED: &str = "shared";
@@ -307,7 +314,8 @@ struct Workspace {
     retired: AtomicBool,
     engine: Mutex<Engine>,
     engine_changed: Condvar,
-    child: Mutex<Option<Child>>,
+    /// The running engine, with every program it started.
+    child: Mutex<Option<proc::Owned>>,
     /// Lines for the engine, written by one thread so nobody else ever blocks on its pipe.
     engine_in: Mutex<Option<Sender<Vec<u8>>>>,
     /// Why the engine was ended on purpose, to report instead of its exit code.
@@ -338,6 +346,8 @@ struct Server {
     library_gate: Mutex<()>,
     requests: AtomicU64,
     next_client: AtomicU64,
+    /// The connections open now: sessions, and the panel or a command asking the status.
+    connections: AtomicUsize,
     started_at: u64,
     /// Held while a live server opens the desktop app, so that it is opened once.
     app_gate: Mutex<()>,
@@ -345,6 +355,23 @@ struct Server {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Blocks the signals that ask a server to stop, in this thread and every thread it starts after,
+/// so that one thread waits for them (`Server::stop_on_signals`). Programs it starts begin with no
+/// signal blocked.
+#[cfg(unix)]
+fn block_stop_signals() -> libc::sigset_t {
+    // SAFETY: plain calls on a set of our own.
+    unsafe {
+        let mut signals: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut signals);
+        for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+            libc::sigaddset(&mut signals, signal);
+        }
+        libc::pthread_sigmask(libc::SIG_BLOCK, &signals, std::ptr::null_mut());
+        signals
+    }
 }
 
 /// Runs the server until it is told to shut down. Returns the process exit code.
@@ -379,6 +406,14 @@ pub fn run(spec: ServerSpec) -> i32 {
         return 2;
     };
     log.write(&format!("Server {VERSION} started on 127.0.0.1:{} (pid {})", spec.port, std::process::id()));
+    // Held for the thread that waits for them, before any other thread starts: they all inherit it.
+    #[cfg(unix)]
+    let signals = block_stop_signals();
+    // What a server before this one left running, if it ended without stopping its engines.
+    let left = orphans::end_left(&spec.app);
+    if !left.is_empty() {
+        log.write(&format!("Ended what a previous server left running: the engine process groups {left:?}"));
+    }
 
     let cache = spec.live.as_ref().map(|live| Cache::load(&live.cache)).unwrap_or_default();
     // A live server's engine waits for a request that needs it (see `engine_loop`).
@@ -400,19 +435,32 @@ pub fn run(spec: ServerSpec) -> i32 {
         library_gate: Mutex::new(()),
         requests: AtomicU64::new(0),
         next_client: AtomicU64::new(0),
+        connections: AtomicUsize::new(0),
         started_at: timefmt::now_secs(),
         app_gate: Mutex::new(()),
     });
 
+    #[cfg(unix)]
+    {
+        let stopper = server.clone();
+        thread::spawn(move || stopper.stop_on_signals(signals));
+    }
     let engine = server.shared.clone();
     thread::spawn(move || engine.engine_loop());
     if common.spec.update.is_some() {
         let updater = server.clone();
         thread::spawn(move || updater.update_loop());
     }
-    if let Some(limit) = common.spec.idle_stop {
+    let limits = IdleLimits { alone: common.spec.idle_stop, quiet: common.spec.quiet_stop };
+    if limits.any() {
         let watcher = server.shared.clone();
-        thread::spawn(move || watcher.idle_loop(limit));
+        thread::spawn(move || watcher.idle_loop(limits));
+    }
+    // A server nothing uses goes, so nothing of the hub stays in the background; the next session
+    // starts it again.
+    if let Some(limit) = common.spec.idle_stop {
+        let ender = server.clone();
+        thread::spawn(move || ender.exit_loop(limit));
     }
     // A live server drives one window: it has no private workspaces to end.
     if common.spec.live.is_none() {
@@ -425,6 +473,7 @@ pub fn run(spec: ServerSpec) -> i32 {
         }
         if let Ok(stream) = stream {
             let server = server.clone();
+            server.connections.fetch_add(1, Ordering::SeqCst);
             thread::spawn(move || server.serve_client(stream));
         }
     }
@@ -575,18 +624,15 @@ impl Workspace {
         lock(&self.engine).last_activity = Instant::now();
     }
 
-    /// Stops the engine once nobody has used it for `limit`.
-    fn idle_loop(self: Arc<Self>, limit: Duration) {
-        let tick = idle_tick(limit);
-        while !self.common.stopping.load(Ordering::Relaxed) {
-            let pause = match self.idle_now(limit) {
-                Idle::InUse => {
-                    self.touch();
-                    tick
-                }
+    /// Stops the engine once nobody has used it for long enough (see [`IdleLimits`]).
+    fn idle_loop(self: Arc<Self>, limits: IdleLimits) {
+        let tick = idle_tick(limits.shortest());
+        while !self.ended() {
+            let pause = match self.idle_now(limits).0 {
+                Idle::InUse => tick,
                 Idle::NotYet(left) => left.min(tick),
                 Idle::Stop => {
-                    self.stop_idle_engine(limit);
+                    self.stop_idle_engine(limits);
                     tick
                 }
             };
@@ -594,24 +640,32 @@ impl Workspace {
         }
     }
 
-    fn idle_now(&self, limit: Duration) -> Idle {
-        let (sessions, in_flight) = (self.sessions(), self.in_flight());
+    /// Whether to stop the engine now, with the limit that applies and the sessions connected.
+    fn idle_now(&self, limits: IdleLimits) -> (Idle, Option<Duration>, Vec<Arc<Client>>) {
+        let members = self.members();
+        let in_flight = self.in_flight();
+        // A private workspace nobody is in ends instead (`Server::retire_loop`).
+        if self.is_private() && members.is_empty() {
+            return (Idle::InUse, None, members);
+        }
+        let limit = if members.is_empty() { limits.alone } else { limits.quiet };
         let switching = self.switching.load(Ordering::Relaxed);
         let engine = lock(&self.engine);
-        idle_decision(limit, engine.state, sessions, in_flight, switching, engine.last_activity.elapsed())
+        (idle_decision(limit, engine.state, in_flight, switching, engine.last_activity.elapsed()), limit, members)
     }
 
     /// Asks the engine to exit, the way an MCP client does (by closing its input), and ends it if
-    /// it doesn't. The engine loop then waits for a request to start it again.
-    fn stop_idle_engine(&self, limit: Duration) {
+    /// it doesn't, with what it started. The engine loop then waits for a request to start it
+    /// again. Sessions still connected are told on their next tool call.
+    fn stop_idle_engine(&self, limits: IdleLimits) {
         // Not while a library change or an update restarts it.
         let _one_at_a_time = lock(&self.switch_gate);
+        // Decided again: a session may have arrived meanwhile.
+        let (decision, limit, members) = self.idle_now(limits);
+        let (Idle::Stop, Some(limit)) = (decision, limit) else { return };
         let generation = {
-            // Decided again with the engine held: a session may have arrived meanwhile.
-            let (sessions, in_flight) = (self.sessions(), self.in_flight());
-            let switching = self.switching.load(Ordering::Relaxed);
             let mut engine = lock(&self.engine);
-            if idle_decision(limit, engine.state, sessions, in_flight, switching, engine.last_activity.elapsed()) != Idle::Stop {
+            if engine.state != EngineState::Ready {
                 return;
             }
             // From here on a request finds the engine idle and wakes it, so nothing is sent to the
@@ -623,7 +677,21 @@ impl Workspace {
             engine.generation
         };
         self.engine_changed.notify_all();
-        self.log(&format!("No session for {}: stopping the engine to free its memory. The next request starts it again.", timefmt::span(limit)));
+        let span = timefmt::span(limit);
+        if members.is_empty() {
+            self.log(&format!("No session for {span}: stopping the engine to free its memory. The next request starts it again."));
+        } else {
+            self.log(&format!(
+                "No request for {span} from the {} session(s) connected: stopping the engine to free its memory and let the app be updated. The next request starts it again.",
+                members.len()
+            ));
+            let app = &self.common.spec.app;
+            for member in members {
+                *lock(&member.owed) = Some(format!(
+                    "The {app} engine was stopped after {span} with no request, to free its memory and let the app be updated: documents that were open in it are gone. Send the call again to start a new one."
+                ));
+            }
+        }
         *lock(&self.engine_in) = None;
         let deadline = Instant::now() + EXIT_GRACE;
         loop {
@@ -735,17 +803,22 @@ impl Workspace {
         if let Some(dir) = Path::new(program).parent().filter(|d| d.is_dir()) {
             command.current_dir(dir);
         }
-        let mut child = match proc::quiet(&mut command).spawn() {
+        let mut child = match proc::Owned::spawn(proc::quiet(&mut command)) {
             Ok(child) => child,
             Err(e) => return format!("Could not start the engine {program}: {e}"),
         };
-        let (Some(mut stdin), Some(stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else {
-            let _ = child.kill();
+        let pid = child.id();
+        let (Some(mut stdin), Some(stdout), Some(stderr)) = (child.child.stdin.take(), child.child.stdout.take(), child.child.stderr.take()) else {
+            child.finish(Duration::ZERO);
             return "Could not open the engine's pipes".to_string();
         };
-        lock(&self.engine).pid = child.id();
-        self.log(&format!("Engine started (pid {}): {}", child.id(), proc::display_command(&command_line)));
+        // So that the next server ends it if this one dies without doing so (Unix).
+        orphans::note(&self.common.spec.app, pid, program);
+        lock(&self.engine).pid = pid;
+        self.log(&format!("Engine started (pid {pid}): {}", proc::display_command(&command_line)));
         *lock(&self.child) = Some(child);
+        let watched = self.clone();
+        thread::spawn(move || watched.watch_exit(pid));
 
         let (to_engine, lines) = mpsc::channel::<Vec<u8>>();
         *lock(&self.engine_in) = Some(to_engine);
@@ -798,8 +871,8 @@ impl Workspace {
 
         // The engine closed its output: it has exited, or is about to.
         *lock(&self.engine_in) = None;
-        thread::sleep(Duration::from_millis(50));
-        let code = lock(&self.child).take().and_then(|mut child| child.wait().ok()).and_then(|status| status.code());
+        let code = self.finish_engine(EXIT_GRACE);
+        orphans::forget(&self.common.spec.app, pid);
         if let Some(note) = lock(&self.exit_note).take() {
             return note;
         }
@@ -819,9 +892,51 @@ impl Workspace {
         lock(&self.engine_in).as_ref().is_some_and(|to_engine| to_engine.send(data).is_ok())
     }
 
+    /// Gives the engine `grace` to exit, then ends it if it hasn't, and in every case what it
+    /// started. It stays in `child` until all of that is done, so whoever ends it meanwhile (an idle
+    /// stop, a shutdown) reaches it, and `child` empty means its whole tree has ended. Returns its
+    /// exit code.
+    fn finish_engine(&self, grace: Duration) -> Option<i32> {
+        let deadline = Instant::now() + grace;
+        let code = loop {
+            let exited = lock(&self.child).as_mut().map(|child| child.exited());
+            match exited {
+                Some(Some(code)) => break code,
+                Some(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
+                _ => break None,
+            }
+        };
+        let mut guard = lock(&self.child);
+        let Some(mut child) = guard.take() else { return code };
+        child.end_tree();
+        drop(guard);
+        code.or_else(|| child.finish(Duration::ZERO))
+    }
+
+    /// Notices the engine ending even while a program it started holds its output open (on
+    /// Windows a program inherits the handles of the one that started it), so that a crash isn't
+    /// taken for silence: what it left running is ended, which closes its output.
+    fn watch_exit(&self, pid: u32) {
+        loop {
+            thread::sleep(Duration::from_millis(100));
+            let mut child = lock(&self.child);
+            match child.as_mut() {
+                Some(child) if child.id() == pid => {
+                    if child.exited().is_some() {
+                        child.end_tree();
+                        return;
+                    }
+                }
+                // Finished with already, or another engine by now.
+                _ => return,
+            }
+        }
+    }
+
+    /// Ends the engine at once, with every program it started.
     fn kill_engine(&self) {
         if let Some(child) = lock(&self.child).as_mut() {
-            let _ = child.kill();
+            child.end_tree();
         }
     }
 
@@ -1380,6 +1495,8 @@ impl Server {
     // ------------------------------------------------------------ sessions
 
     fn serve_client(self: Arc<Self>, stream: TcpStream) {
+        // Counted from its acceptance (in `run`) until it closes, whatever way this returns.
+        let _counted = Counted(&self.connections);
         let _ = stream.set_nodelay(true);
         let Ok(read_half) = stream.try_clone() else { return };
         let mut reader = BufReader::new(read_half);
@@ -1468,12 +1585,18 @@ impl Server {
             self.handle_own(client, id, own, message.get("params"));
             return;
         }
-        workspace.touch();
+        // Only work counts as use, for the engine's idle stop: a session connecting, its requests,
+        // its answers and its cancellations; not its pings nor its other notifications, which an AI
+        // client may send for as long as it runs.
         match method.as_str() {
-            "initialize" => return self.initialize_client(client, id, &message),
+            "initialize" => {
+                workspace.touch();
+                return self.initialize_client(client, id, &message);
+            }
             // The engine's roots are the hub's, not any one session's.
             "notifications/initialized" | "notifications/roots/list_changed" => return,
             "notifications/cancelled" => {
+                workspace.touch();
                 let _ = self.workspaces().iter().any(|workspace| workspace.cancel(client, &message));
                 return;
             }
@@ -1487,6 +1610,7 @@ impl Server {
             client.send_value(&rpc::result(&id, json!({})));
             return;
         }
+        workspace.touch();
         if method == "tools/call" {
             if let Some(owed) = lock(&client.owed).take() {
                 client.send_value(&rpc::result(&id, tool_result(true, &owed)));
@@ -1591,6 +1715,44 @@ impl Server {
         self.common.log.write(&format!("Session {} connected ({})", client.id, lock(&client.name)));
     }
 
+    /// Stops every engine for good, with everything each started: asked to exit (their input
+    /// closed), then ended after `grace`. The server is stopping.
+    fn stop_engines(&self, grace: Duration) {
+        self.common.stopping.store(true, Ordering::Relaxed);
+        let workspaces = self.workspaces();
+        for workspace in &workspaces {
+            lock(&workspace.engine).state = EngineState::Stopped;
+            *lock(&workspace.engine_in) = None;
+            workspace.engine_changed.notify_all();
+        }
+        let deadline = Instant::now() + grace;
+        while workspaces.iter().any(|workspace| lock(&workspace.child).is_some()) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        for workspace in &workspaces {
+            workspace.kill_engine();
+        }
+        // Until each tree has ended: an engine loop may be ending one right now.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while workspaces.iter().any(|workspace| lock(&workspace.child).is_some()) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Waits for SIGTERM, SIGINT or SIGHUP (the system logging out, `kill`, a terminal closing),
+    /// then stops the engines and ends the server, so none of them is left running.
+    #[cfg(unix)]
+    fn stop_on_signals(self: Arc<Self>, signals: libc::sigset_t) {
+        let mut signal = 0;
+        // SAFETY: waits on a set blocked in every thread of the server.
+        unsafe {
+            libc::sigwait(&signals, &mut signal);
+        }
+        self.common.log.write(&format!("Signal {signal}: stopping the engines, then the server"));
+        self.stop_engines(SHUTDOWN_GRACE);
+        std::process::exit(0);
+    }
+
     /// The shared workspace, then the private ones.
     fn workspaces(&self) -> Vec<Arc<Workspace>> {
         let mut all = vec![self.shared.clone()];
@@ -1677,6 +1839,11 @@ impl Server {
             workspace.log(&format!("Private workspace opened for session {} ({})", by.id, lock(&by.name)));
             let engine = workspace.clone();
             thread::spawn(move || engine.engine_loop());
+            let limits = IdleLimits { alone: None, quiet: self.common.spec.quiet_stop };
+            if limits.any() {
+                let watcher = workspace.clone();
+                thread::spawn(move || watcher.idle_loop(limits));
+            }
         }
         if workspace.wait_ready(START_TIMEOUT).is_ok() {
             return Ok(workspace);
@@ -1820,6 +1987,33 @@ impl Server {
         tool_result(false, &text)
     }
 
+    /// Ends the server once nothing has used it for `limit`: no connection at all, no private
+    /// workspace, nothing in flight, and the engine untouched for that long. Its engine is stopped
+    /// first, with what it started.
+    fn exit_loop(self: Arc<Self>, limit: Duration) {
+        let tick = idle_tick(limit);
+        while !self.common.stopping.load(Ordering::Relaxed) {
+            thread::sleep(tick);
+            if self.unused_for(limit) {
+                self.common.log.write(&format!("Nothing has used this server for {}: it stops. The next AI session starts it again.", timefmt::span(limit)));
+                self.stop_engines(SHUTDOWN_GRACE);
+                std::process::exit(0);
+            }
+        }
+    }
+
+    fn unused_for(&self, limit: Duration) -> bool {
+        if self.connections.load(Ordering::SeqCst) > 0 || !lock(&self.private).is_empty() {
+            return false;
+        }
+        let shared = &self.shared;
+        if shared.in_flight() > 0 || shared.switching.load(Ordering::Relaxed) {
+            return false;
+        }
+        let engine = lock(&shared.engine);
+        engine.state != EngineState::Starting && engine.last_activity.elapsed() >= limit
+    }
+
     /// Ends the private workspaces nobody has used for a while.
     fn retire_loop(self: Arc<Self>) {
         let limit = self.common.private_idle();
@@ -1874,11 +2068,7 @@ impl Server {
             "shutdown" => {
                 client.send_value(&rpc::result(&id, json!({ "stopping": true })));
                 self.common.log.write("Shutdown requested");
-                self.common.stopping.store(true, Ordering::Relaxed);
-                for workspace in self.workspaces() {
-                    lock(&workspace.engine).state = EngineState::Stopped;
-                    workspace.kill_engine();
-                }
+                self.stop_engines(SHUTDOWN_GRACE);
                 thread::spawn(|| {
                     thread::sleep(Duration::from_millis(300));
                     std::process::exit(0);
@@ -1912,6 +2102,7 @@ impl Server {
                 "server": engine.init.as_ref().map(rpc::server_label).unwrap_or_default(),
                 "command": proc::display_command(&self.common.spec.engine),
                 "idleStop": self.common.spec.idle_stop.map_or(0, |limit| limit.as_secs()),
+                "quietStop": self.common.spec.quiet_stop.map_or(0, |limit| limit.as_secs()),
             },
             "library": engine.library,
             "sessions": sessions.len(),
@@ -2108,6 +2299,33 @@ fn first_asked_id() -> u64 {
     u64::from(u32::from_le_bytes(bytes)) << 20
 }
 
+/// How long an engine may go unused before its server stops it: with no session connected
+/// (`alone`), and with sessions connected that send no request (`quiet`). `None`: never.
+#[derive(Clone, Copy, Debug)]
+struct IdleLimits {
+    alone: Option<Duration>,
+    quiet: Option<Duration>,
+}
+
+impl IdleLimits {
+    fn any(self) -> bool {
+        self.alone.is_some() || self.quiet.is_some()
+    }
+
+    fn shortest(self) -> Duration {
+        [self.alone, self.quiet].into_iter().flatten().min().unwrap_or(Duration::from_secs(60))
+    }
+}
+
+/// Takes one off a count when it goes.
+struct Counted<'a>(&'a AtomicUsize);
+
+impl Drop for Counted<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// What to do about an engine nobody may be using.
 #[derive(Debug, PartialEq, Eq)]
 enum Idle {
@@ -2119,13 +2337,15 @@ enum Idle {
     Stop,
 }
 
-/// Whether to stop the engine: only a ready one, after `limit` with no session, no request in
-/// flight (a session's to the engine, or the engine's waiting on a session's answer) and no restart
-/// under way. One that is starting, failing or already stopped is left to the engine loop.
-fn idle_decision(limit: Duration, state: EngineState, sessions: usize, in_flight: usize, switching: bool, quiet: Duration) -> Idle {
-    if sessions > 0 || in_flight > 0 {
+/// Whether to stop the engine: only a ready one, after `limit` (the one for the sessions connected,
+/// see [`IdleLimits`]; `None`: never) with no request in flight (a session's to the engine, or the
+/// engine's waiting on a session's answer) and no restart under way. One that is starting, failing
+/// or already stopped is left to the engine loop.
+fn idle_decision(limit: Option<Duration>, state: EngineState, in_flight: usize, switching: bool, quiet: Duration) -> Idle {
+    if in_flight > 0 {
         return Idle::InUse;
     }
+    let Some(limit) = limit else { return Idle::InUse };
     if state != EngineState::Ready || switching {
         return Idle::NotYet(limit);
     }
@@ -2304,34 +2524,48 @@ mod tests {
         Duration::from_secs(secs)
     }
 
+    const LIMIT: Option<Duration> = Some(TEN_MINUTES);
+
     #[test]
     fn a_ready_engine_nobody_used_for_the_limit_is_stopped() {
-        assert_eq!(idle_decision(TEN_MINUTES, EngineState::Ready, 0, 0, false, quiet_for(600)), Idle::Stop);
-        assert_eq!(idle_decision(TEN_MINUTES, EngineState::Ready, 0, 0, false, quiet_for(4000)), Idle::Stop);
+        assert_eq!(idle_decision(LIMIT, EngineState::Ready, 0, false, quiet_for(600)), Idle::Stop);
+        assert_eq!(idle_decision(LIMIT, EngineState::Ready, 0, false, quiet_for(4000)), Idle::Stop);
     }
 
     #[test]
     fn a_quiet_engine_is_left_running_until_the_limit() {
-        assert_eq!(idle_decision(TEN_MINUTES, EngineState::Ready, 0, 0, false, quiet_for(0)), Idle::NotYet(TEN_MINUTES));
-        assert_eq!(idle_decision(TEN_MINUTES, EngineState::Ready, 0, 0, false, quiet_for(599)), Idle::NotYet(quiet_for(1)));
+        assert_eq!(idle_decision(LIMIT, EngineState::Ready, 0, false, quiet_for(0)), Idle::NotYet(TEN_MINUTES));
+        assert_eq!(idle_decision(LIMIT, EngineState::Ready, 0, false, quiet_for(599)), Idle::NotYet(quiet_for(1)));
     }
 
     #[test]
-    fn a_session_or_a_request_in_flight_keeps_it_running() {
-        // However long ago anyone said anything: a connected session is using it.
-        assert_eq!(idle_decision(TEN_MINUTES, EngineState::Ready, 1, 0, false, quiet_for(4000)), Idle::InUse);
-        // A long request, from a connection that never initialized, or one of the engine's waiting
-        // on a session's answer (a question to the person, say), which counts the same.
-        assert_eq!(idle_decision(TEN_MINUTES, EngineState::Ready, 0, 1, false, quiet_for(4000)), Idle::InUse);
+    fn a_request_in_flight_or_no_limit_keeps_it_running() {
+        // A long request, or one of the engine's waiting on a session's answer (a question to the
+        // person, say), which counts the same.
+        assert_eq!(idle_decision(LIMIT, EngineState::Ready, 1, false, quiet_for(4000)), Idle::InUse);
+        // Set to never.
+        assert_eq!(idle_decision(None, EngineState::Ready, 0, false, quiet_for(4000)), Idle::InUse);
+    }
+
+    #[test]
+    fn the_limit_follows_whether_sessions_are_connected() {
+        let limits = IdleLimits { alone: Some(TEN_MINUTES), quiet: Some(Duration::from_secs(1800)) };
+        assert_eq!(limits.shortest(), TEN_MINUTES);
+        assert!(limits.any());
+        assert!(!IdleLimits { alone: None, quiet: None }.any());
+        // 20 minutes without a request stop an engine nobody is connected to, not one whose
+        // sessions are still connected.
+        assert_eq!(idle_decision(limits.alone, EngineState::Ready, 0, false, quiet_for(1200)), Idle::Stop);
+        assert_eq!(idle_decision(limits.quiet, EngineState::Ready, 0, false, quiet_for(1200)), Idle::NotYet(quiet_for(600)));
     }
 
     #[test]
     fn only_a_ready_engine_is_stopped() {
         for state in [EngineState::Starting, EngineState::Failed, EngineState::Idle, EngineState::Stopped] {
-            assert_eq!(idle_decision(TEN_MINUTES, state, 0, 0, false, quiet_for(4000)), Idle::NotYet(TEN_MINUTES), "{state:?}");
+            assert_eq!(idle_decision(LIMIT, state, 0, false, quiet_for(4000)), Idle::NotYet(TEN_MINUTES), "{state:?}");
         }
         // Nor one a library change or an update is restarting.
-        assert_eq!(idle_decision(TEN_MINUTES, EngineState::Ready, 0, 0, true, quiet_for(4000)), Idle::NotYet(TEN_MINUTES));
+        assert_eq!(idle_decision(LIMIT, EngineState::Ready, 0, true, quiet_for(4000)), Idle::NotYet(TEN_MINUTES));
     }
 
     #[test]
