@@ -109,8 +109,9 @@ live = { args = ["mcp", "--connect", "127.0.0.1:{port}"] }
 # No folder option in its command-line tool.
 [filmcraft]
 port = 7811
-# The tool starts without the app and reaches it on each call.
-live = { args = ["mcp", "--bridge", "127.0.0.1:{port}"] }
+# The tool starts without the app and reaches it on each call. The app starts its control server
+# only with a token in FILMCRAFT_CONTROL_TOKEN, and the tool must bring the same one.
+live = { args = ["mcp", "--bridge", "127.0.0.1:{port}"], token_env = "FILMCRAFT_CONTROL_TOKEN" }
 
 [effectcraft]
 port = 7812

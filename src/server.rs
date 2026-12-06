@@ -65,6 +65,9 @@ pub struct ServerSpec {
     pub quiet_stop: Option<Duration>,
     /// For a live server: the desktop app it drives.
     pub live: Option<LiveSpec>,
+    /// Environment variables for the engine, and for the desktop app a live server opens: the
+    /// control token of an app that takes it so.
+    pub env: Vec<(String, String)>,
     /// More for every session to know, after the engine's own instructions. Asked as each session
     /// connects, so it follows the hub's settings without a restart.
     pub note: Option<Note>,
@@ -872,6 +875,7 @@ impl Workspace {
         let Some((program, args)) = command_line.split_first() else { return "No engine command".to_string() };
         let mut command = Command::new(program);
         command.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        command.envs(self.common.spec.env.iter().map(|(name, value)| (name, value)));
         if let Some(dir) = Path::new(program).parent().filter(|d| d.is_dir()) {
             command.current_dir(dir);
         }
@@ -2589,7 +2593,7 @@ impl Server {
             ));
         };
         self.common.log.write(&format!("Opening {}: {}", live.name, proc::display_command(&live.open)));
-        proc::open_app(Path::new(program), args).map_err(|e| format!("Could not open {}: {e}", live.name))?;
+        proc::open_app(Path::new(program), args, &self.common.spec.env).map_err(|e| format!("Could not open {}: {e}", live.name))?;
         let deadline = Instant::now() + live.open_timeout;
         while Instant::now() < deadline {
             thread::sleep(Duration::from_millis(250));

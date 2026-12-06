@@ -59,6 +59,10 @@ pub struct LiveProfile {
     /// The flag that takes a file holding the control token, given to both the app and the tool.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_file: Option<String>,
+    /// The environment variable that holds the control token (64 hex characters the hub makes),
+    /// given to both the app and the tool: an app whose control server starts only with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_env: Option<String>,
 }
 
 impl LiveProfile {
@@ -179,7 +183,7 @@ fn live_from_help(help: &str) -> Option<LiveProfile> {
         return None;
     };
     let token_file = takes("--control-token-file").then(|| "--control-token-file".to_string());
-    Some(LiveProfile { args: args.into_iter().map(String::from).collect(), roots: false, token_file })
+    Some(LiveProfile { args: args.into_iter().map(String::from).collect(), roots: false, token_file, token_env: None })
 }
 
 #[cfg(test)]
@@ -319,6 +323,10 @@ Commands:
         let photocraft = builtin("photocraft").unwrap().live.clone().unwrap();
         assert_eq!(photocraft.args_for(7701), ["mcp", "--bridge", "127.0.0.1:7701"]);
         assert_eq!(photocraft.token_file.as_deref(), Some("--control-token-file"));
+        // FilmCraft starts its control server only with a token in its environment, and its tool
+        // brings the same one (checked against FilmCraft 0.21.0).
+        let filmcraft = builtin("filmcraft").unwrap().live.clone().unwrap();
+        assert_eq!(filmcraft.token_env.as_deref(), Some("FILMCRAFT_CONTROL_TOKEN"));
         let apps = [
             "deckcraft",
             "wordcraft",
