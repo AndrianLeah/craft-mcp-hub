@@ -1,7 +1,7 @@
 //! The tests: what an AI client and the person using the hub see, through `crafthub serve` and
 //! `crafthub connect` as clients use them.
 
-use crate::support::{arg, port_in_use, wait_for, Raw, Session, TestHub};
+use crate::support::{alive, arg, kill_hard, port_in_use, wait_for, wait_gone, Raw, Session, TestHub};
 use serde_json::{json, Value};
 use std::fs;
 use std::thread;
@@ -22,8 +22,14 @@ pub const ALL: &[Test] = &[
     ("the_engine_gets_the_folders_it_may_use", the_engine_gets_the_folders_it_may_use),
     ("turning_an_app_off_stops_its_server", turning_an_app_off_stops_its_server),
     ("zed_settings_keep_their_comments", zed_settings_keep_their_comments),
-    ("an_idle_engine_stops_and_the_next_session_starts_it", an_idle_engine_stops_and_the_next_session_starts_it),
-    ("requests_wake_an_idle_engine_on_its_library", requests_wake_an_idle_engine_on_its_library),
+    ("a_server_nothing_uses_stops_and_the_next_session_starts_it", a_server_nothing_uses_stops_and_the_next_session_starts_it),
+    ("a_quiet_session_does_not_keep_the_engine_running", a_quiet_session_does_not_keep_the_engine_running),
+    ("requests_wake_a_quiet_engine_on_its_library", requests_wake_a_quiet_engine_on_its_library),
+    ("everything_an_engine_started_ends_with_it", everything_an_engine_started_ends_with_it),
+    ("an_engine_that_ignores_its_closed_input_is_ended", an_engine_that_ignores_its_closed_input_is_ended),
+    ("a_server_ended_hard_leaves_nothing_running", a_server_ended_hard_leaves_nothing_running),
+    ("a_signal_stops_the_server_and_its_engines", a_signal_stops_the_server_and_its_engines),
+    ("turning_an_app_off_ends_every_engine_and_what_they_started", turning_an_app_off_ends_every_engine_and_what_they_started),
     ("a_live_server_opens_the_app_when_a_command_needs_it", a_live_server_opens_the_app_when_a_command_needs_it),
     ("a_live_server_is_turned_on_and_off_on_its_own", a_live_server_is_turned_on_and_off_on_its_own),
     ("a_tool_that_outlives_its_app_does_not_reopen_it_for_lists", a_tool_that_outlives_its_app_does_not_reopen_it_for_lists),
@@ -32,6 +38,7 @@ pub const ALL: &[Test] = &[
     ("a_library_is_open_in_one_engine_at_a_time", a_library_is_open_in_one_engine_at_a_time),
     ("a_private_engine_that_does_not_start_leaves_the_session_where_it_was", a_private_engine_that_does_not_start_leaves_the_session_where_it_was),
     ("a_live_server_has_no_private_engines", a_live_server_has_no_private_engines),
+    ("a_session_goes_back_to_its_workspace_when_the_server_restarts", a_session_goes_back_to_its_workspace_when_the_server_restarts),
 ];
 
 /// FigCraft's tool keeps running when FigCraft is closed, and reaches it again on each call.
@@ -582,114 +589,12 @@ fn use_test_client(hub: &TestHub) -> std::path::PathBuf {
     client_file
 }
 
-fn an_idle_engine_stops_and_the_next_session_starts_it() {
-    let hub = TestHub::new("an_idle_engine_stops_and_the_next_session_starts_it");
-    let port = hub.add_app("fake");
-    // 1.2 seconds with no session, instead of 10 minutes.
-    hub.stop_idle_engines_after(0.02);
-    use_test_client(&hub);
-    hub.run(&["on", "fake"]);
-    let mut a = hub.connect("fake");
-    a.initialize("client-a");
-    let first = content(&a.tool("echo", json!({ "text": "hello" })))["pid"].clone();
-
-    // While a session is connected the engine keeps running, however quiet the session is.
-    thread::sleep(Duration::from_secs(3));
-    let status = hub.status(port).expect("the server answers");
-    assert_eq!(status["engine"]["state"], "ready", "{status}");
-    assert_eq!(content(&a.tool("echo", json!({ "text": "still you?" })))["pid"], first);
-
-    // Once it has left, the engine is stopped: it exits by itself when its input is closed. The
-    // server stays, on its port. Its status, asked all along as the panel does, doesn't count as
-    // using the engine.
-    drop(a);
-    let idle = hub.wait_for_server(port, "the engine to stop", |status| status["engine"]["state"] == "idle" && status["engine"]["pid"] == 0);
-    assert_eq!(idle["lastError"], "", "{idle}");
-    assert_eq!(idle["engine"]["idleStop"], 1, "{idle}");
-    // `crafthub list` says it plainly; the app is as ready for the next session as ever.
-    let listed: Value = serde_json::from_str(&hub.run(&["list", "fake", "--json"])).unwrap();
-    assert_eq!(listed[0]["state"], "Ready", "{listed}");
-    assert_eq!(listed[0]["detail"], "idle: starts on the next request", "{listed}");
-
-    // The next session's initialize starts it again, and waits for it. (Only the starts as an MCP
-    // engine count: `doctor` below also runs the program for its version.)
-    let engine_starts = || hub.engine_starts().into_iter().filter(|start| start["args"][0] == "mcp").count();
-    let starts = engine_starts();
-    let mut b = hub.connect("fake");
-    let init = b.initialize("client-b");
-    assert_eq!(init["serverInfo"]["name"], "fake-engine", "{init}");
-    let second = content(&b.tool("echo", json!({ "text": "awake" })))["pid"].clone();
-    assert_ne!(first, second);
-    assert_eq!(engine_starts(), starts + 1);
-    // Starting again is not a restart.
-    let status = hub.status(port).expect("the server answers");
-    assert_eq!(status["engine"]["restarts"], 0, "{status}");
-
-    // `crafthub doctor` says it too, and its round trip starts the engine.
-    drop(b);
-    hub.wait_for_server(port, "the engine to stop again", |status| status["engine"]["state"] == "idle" && status["engine"]["pid"] == 0);
-    let report = hub.run(&["doctor", "fake"]);
-    assert!(report.contains("Engine    idle: starts on the next request"), "{report}");
-    assert!(report.contains("[OK]  MCP test"), "{report}");
-    assert_eq!(engine_starts(), starts + 2);
-}
-
 /// A request over a connection of its own, without the bridge and without initializing.
 fn raw_request(port: u16, token: &str, request: Value) -> Value {
     let mut raw = Raw::open(port).expect("the server takes connections");
     raw.send(&json!({ "hub": "hello", "token": token, "v": 1 }));
     raw.send(&request);
     raw.answer(&request["id"]).expect("an answer")
-}
-
-fn requests_wake_an_idle_engine_on_its_library() {
-    let hub = TestHub::new("requests_wake_an_idle_engine_on_its_library");
-    let port = hub.add_app("fake");
-    hub.stop_idle_engines_after(0.02);
-    let library = hub.user.join("Photos").join("Spain");
-    fs::create_dir_all(&library).unwrap();
-    fs::write(library.join("catalog.snap"), "").unwrap();
-    let library = arg(&library).to_string();
-
-    // A session opens a library, then leaves: the engine is stopped, the library remembered.
-    let mut a = hub.connect("fake");
-    a.initialize("client-a");
-    let opened = a.tool("library_open", json!({ "path": library }));
-    assert_eq!(opened["isError"], false, "{opened}");
-    drop(a);
-    let idle = hub.wait_for_server(port, "the engine to stop", |status| status["engine"]["state"] == "idle" && status["engine"]["pid"] == 0);
-    assert_eq!(idle["library"], library, "{idle}");
-    let starts = hub.engine_starts().len();
-
-    // Any request wakes it, also one that never initialized. Requests that arrive while it starts
-    // all wait for it instead of being refused, and it opens the library again.
-    let token = hub.token().expect("the hub has a token");
-    let callers: Vec<_> = (0..3)
-        .map(|n| {
-            let token = token.clone();
-            let echo = json!({ "jsonrpc": "2.0", "id": n, "method": "tools/call", "params": { "name": "echo", "arguments": { "text": "wake up" } } });
-            thread::spawn(move || raw_request(port, &token, echo))
-        })
-        .collect();
-    let answers: Vec<Value> = callers.into_iter().map(|caller| caller.join().expect("the request is answered")).collect();
-    for answer in &answers {
-        let seen = content(&answer["result"]);
-        assert_eq!(seen["library"], library, "{answer}");
-        assert_eq!(seen["pid"], content(&answers[0]["result"])["pid"], "one engine for them all: {answers:?}");
-    }
-    assert_eq!(hub.engine_starts().len(), starts + 1);
-    assert!(hub.engine_args().ends_with(&["--library".to_string(), library.clone()]), "{:?}", hub.engine_args());
-
-    // A crash is still a crash: the engine is restarted after the usual pause, and stopped again
-    // since nobody uses it. Only the library change and the crash were restarts, however many
-    // times the engine was woken.
-    let crash = json!({ "jsonrpc": "2.0", "id": "crash", "method": "tools/call", "params": { "name": "crash", "arguments": {} } });
-    let crashed = raw_request(port, &token, crash);
-    assert_eq!(crashed["error"]["code"], -32000, "{crashed}");
-    let idle = hub.wait_for_server(port, "the crashed engine to restart and stop again", |status| {
-        status["engine"]["restarts"] == 2 && status["engine"]["state"] == "idle" && status["engine"]["pid"] == 0
-    });
-    assert_eq!(idle["library"], library, "{idle}");
 }
 
 /// The text of a tool's answer.
@@ -873,4 +778,311 @@ fn a_live_server_has_no_private_engines() {
         "{said}"
     );
     assert!(hub.app_starts().is_empty());
+}
+
+fn a_session_goes_back_to_its_workspace_when_the_server_restarts() {
+    let hub = TestHub::new("a_session_goes_back_to_its_workspace_when_the_server_restarts");
+    let port = hub.add_app("fake");
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    let mut b = hub.connect("fake");
+    b.initialize("client-b");
+    a.tool("workspace_open", json!({}));
+    let before = content(&a.tool("echo", json!({ "text": "apart" })))["pid"].clone();
+    // The server tells the bridge which workspace its session is in; the client never sees it.
+    assert_eq!(a.notifications("hub/workspace"), Vec::<Value>::new());
+
+    // Both bridges reconnect, and the one that was in w1 puts its session back in it, on a new
+    // engine.
+    hub.run(&["restart", "fake"]);
+    let after = hub.wait_for_server(port, "both sessions back, one of them in w1", |status| {
+        status["sessions"] == 2 && status["workspaces"][0]["name"] == "w1" && status["workspaces"][0]["sessions"] == 1
+    });
+
+    // Its next tool call is told, once, that the workspace came back empty.
+    let told =
+        wait_for("the session to work again", || a.call("tools/call", json!({ "name": "echo", "arguments": { "text": "again" } })).get("result").cloned());
+    assert_eq!(told["isError"], true, "{told}");
+    assert_eq!(text(&told), "The fake server restarted, and workspace `w1` came back empty: the documents open in it are gone. Send the call again to go on.");
+    let again = content(&a.tool("echo", json!({ "text": "again" })))["pid"].clone();
+    assert_ne!(again, before);
+    assert_eq!(again, after["workspaces"][0]["pid"]);
+
+    // The other session is on the shared engine, as before, and is owed nothing.
+    let shared = wait_for("the other session to work again", || {
+        b.call("tools/call", json!({ "name": "echo", "arguments": { "text": "shared" } })).get("result").cloned()
+    });
+    assert_eq!(content(&shared)["pid"], after["engine"]["pid"], "{shared}");
+    // A new workspace doesn't take the name of the one put back.
+    assert!(text(&b.tool("workspace_open", json!({}))).starts_with("This session is in workspace `w2` now"));
+}
+
+/// The pid of the server and of its shared engine, from its status.
+fn pids(hub: &TestHub, port: u16) -> (Value, Value) {
+    let status = hub.wait_for_server(port, "the engine to be ready", |status| status["engine"]["state"] == "ready");
+    (status["pid"].clone(), status["engine"]["pid"].clone())
+}
+
+fn pid(value: &Value) -> u64 {
+    value.as_u64().unwrap_or_else(|| panic!("not a process id: {value}"))
+}
+
+fn a_server_nothing_uses_stops_and_the_next_session_starts_it() {
+    let hub = TestHub::new("a_server_nothing_uses_stops_and_the_next_session_starts_it");
+    let port = hub.add_app("fake");
+    // 1.2 seconds instead of 10 minutes.
+    hub.stop_idle_engines_after(0.02);
+    use_test_client(&hub);
+    hub.run(&["on", "fake"]);
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    let first = content(&a.tool("echo", json!({ "text": "hello" })))["pid"].clone();
+
+    // While a session is connected the server and its engine stay, however quiet the session is
+    // (for 30 minutes, see a_quiet_session_does_not_keep_the_engine_running).
+    thread::sleep(Duration::from_secs(3));
+    let status = hub.status(port).expect("the server answers");
+    assert_eq!(status["engine"]["state"], "ready", "{status}");
+    assert_eq!(content(&a.tool("echo", json!({ "text": "still you?" })))["pid"], first);
+
+    // Once it has left, nothing is left running: the server stops its engine and exits. Its
+    // status, asked all along as the panel does, doesn't count as using it.
+    let server = pid(&status["pid"]);
+    drop(a);
+    wait_for("the server to exit", || hub.status(port).is_none().then_some(()));
+    wait_gone("the server and its engine", &[server, pid(&first)]);
+    assert!(!port_in_use(port));
+    let log = fs::read_to_string(hub.home.join("logs").join("fake.log")).unwrap_or_default();
+    assert!(log.contains("Nothing has used this server for 1 second: it stops."), "{log}");
+    // `crafthub list` says it plainly; the app is as ready for the next session as ever.
+    let listed: Value = serde_json::from_str(&hub.run(&["list", "fake", "--json"])).unwrap();
+    assert_eq!(listed[0]["state"], "Ready", "{listed}");
+    assert_eq!(listed[0]["detail"], "starts with the next session", "{listed}");
+
+    // The next session starts a new server, and its engine.
+    let mut b = hub.connect("fake");
+    let init = b.initialize("client-b");
+    assert_eq!(init["serverInfo"]["name"], "fake-engine", "{init}");
+    let second = content(&b.tool("echo", json!({ "text": "awake" })))["pid"].clone();
+    assert_ne!(first, second);
+    assert_ne!(hub.status(port).expect("the server answers")["pid"], json!(server));
+}
+
+fn a_quiet_session_does_not_keep_the_engine_running() {
+    let hub = TestHub::new("a_quiet_session_does_not_keep_the_engine_running");
+    let port = hub.add_app("fake");
+    // 1.2 seconds without a request, instead of 30 minutes.
+    hub.stop_quiet_engines_after(0.02);
+    use_test_client(&hub);
+    hub.run(&["on", "fake"]);
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    let first = content(&a.tool("echo", json!({ "text": "hello" })))["pid"].clone();
+
+    // The session stays connected and pings, as an AI client does for as long as it runs; pings
+    // aren't requests, so the engine is stopped all the same. The server stays, for the session.
+    let began = std::time::Instant::now();
+    while began.elapsed() < Duration::from_secs(3) {
+        assert!(a.call("ping", json!({})).get("result").is_some());
+        thread::sleep(Duration::from_millis(200));
+    }
+    let idle = hub.wait_for_server(port, "the engine to stop", |status| status["engine"]["state"] == "idle" && status["engine"]["pid"] == 0);
+    assert_eq!(idle["sessions"], 1, "{idle}");
+    assert_eq!(idle["engine"]["quietStop"], 1, "{idle}");
+    wait_gone("the quiet engine", &[pid(&first)]);
+    let listed: Value = serde_json::from_str(&hub.run(&["list", "fake", "--json"])).unwrap();
+    assert_eq!(listed[0]["detail"], "idle: starts on the next request", "{listed}");
+
+    // The session's next tool call is told, once, that its documents are gone; the one after
+    // starts a new engine.
+    let told = a.tool("echo", json!({ "text": "where was I?" }));
+    assert_eq!(told["isError"], true, "{told}");
+    assert_eq!(
+        text(&told),
+        "The fake engine was stopped after 1 second with no request, to free its memory and let the app be updated: documents that were open in it are \
+         gone. Send the call again to start a new one."
+    );
+    let again = content(&a.tool("echo", json!({ "text": "again" })))["pid"].clone();
+    assert_ne!(again, first);
+}
+
+/// A library open in an engine stopped for its quiet sessions is opened again by the request
+/// that wakes it.
+fn requests_wake_a_quiet_engine_on_its_library() {
+    let hub = TestHub::new("requests_wake_a_quiet_engine_on_its_library");
+    let port = hub.add_app("fake");
+    hub.stop_quiet_engines_after(0.02);
+    let library = hub.user.join("Photos").join("Spain");
+    fs::create_dir_all(&library).unwrap();
+    fs::write(library.join("catalog.snap"), "").unwrap();
+    let library = arg(&library).to_string();
+
+    // A session opens a library, then sends nothing: the engine is stopped, the library kept.
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    let opened = a.tool("library_open", json!({ "path": library }));
+    assert_eq!(opened["isError"], false, "{opened}");
+    let idle = hub.wait_for_server(port, "the engine to stop", |status| status["engine"]["state"] == "idle" && status["engine"]["pid"] == 0);
+    assert_eq!(idle["library"], library, "{idle}");
+    let starts = hub.engine_starts().len();
+
+    // Any request wakes it, also one that never initialized. Requests that arrive while it starts
+    // all wait for it instead of being refused, and it opens the library again.
+    let token = hub.token().expect("the hub has a token");
+    let callers: Vec<_> = (0..3)
+        .map(|n| {
+            let token = token.clone();
+            let echo = json!({ "jsonrpc": "2.0", "id": n, "method": "tools/call", "params": { "name": "echo", "arguments": { "text": "wake up" } } });
+            thread::spawn(move || raw_request(port, &token, echo))
+        })
+        .collect();
+    let answers: Vec<Value> = callers.into_iter().map(|caller| caller.join().expect("the request is answered")).collect();
+    for answer in &answers {
+        let seen = content(&answer["result"]);
+        assert_eq!(seen["library"], library, "{answer}");
+        assert_eq!(seen["pid"], content(&answers[0]["result"])["pid"], "one engine for them all: {answers:?}");
+    }
+    assert_eq!(hub.engine_starts().len(), starts + 1);
+    assert!(hub.engine_args().ends_with(&["--library".to_string(), library.clone()]), "{:?}", hub.engine_args());
+
+    // A crash is still a crash: the engine is restarted after the usual pause, and stopped again
+    // since nobody uses it. Only the library change and the crash were restarts, however many
+    // times the engine was woken.
+    let crash = json!({ "jsonrpc": "2.0", "id": "crash", "method": "tools/call", "params": { "name": "crash", "arguments": {} } });
+    let crashed = raw_request(port, &token, crash);
+    assert_eq!(crashed["error"]["code"], -32000, "{crashed}");
+    let idle = hub.wait_for_server(port, "the crashed engine to restart and stop again", |status| {
+        status["engine"]["restarts"] == 2 && status["engine"]["state"] == "idle" && status["engine"]["pid"] == 0
+    });
+    assert_eq!(idle["library"], library, "{idle}");
+}
+
+/// Every way an engine stops ends the programs it started too: a library change, a private
+/// workspace ending, a crash, the server stopping.
+fn everything_an_engine_started_ends_with_it() {
+    let hub = TestHub::new("everything_an_engine_started_ends_with_it");
+    let port = hub.add_app("fake");
+    hub.stop_idle_engines_after(0.02);
+    hub.engines_start_a_child();
+    let library = hub.user.join("Photos").join("Spain");
+    fs::create_dir_all(&library).unwrap();
+    fs::write(library.join("catalog.snap"), "").unwrap();
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    let (server, engine) = pids(&hub, port);
+    let child = hub.child_of(&engine);
+    assert!(alive(child));
+
+    // A library change restarts the engine: the old one goes with its child.
+    assert_eq!(a.tool("library_open", json!({ "path": arg(&library) }))["isError"], false);
+    wait_gone("the engine before the library change, and its child", &[pid(&engine), child]);
+    let (_, engine) = pids(&hub, port);
+    let child = hub.child_of(&engine);
+
+    // A private workspace that ends takes its engine's child along.
+    a.tool("workspace_open", json!({}));
+    let private = hub.wait_for_server(port, "the private engine", |status| status["workspaces"][0]["state"] == "ready")["workspaces"][0]["pid"].clone();
+    let private_child = hub.child_of(&private);
+    a.tool("workspace_leave", json!({}));
+    wait_gone("the ended private engine and its child", &[pid(&private), private_child]);
+
+    // An engine that crashes is restarted; the child it left is ended.
+    let crashed = a.call("tools/call", json!({ "name": "crash", "arguments": {} }));
+    assert!(crashed.get("error").is_some(), "{crashed}");
+    wait_gone("the crashed engine and its child", &[pid(&engine), child]);
+    let (_, engine) = pids(&hub, port);
+    let child = hub.child_of(&engine);
+
+    // Once nobody uses the server, it exits, and nothing of it is left.
+    drop(a);
+    wait_gone("the server, its engine and the engine's child", &[pid(&server), pid(&engine), child]);
+}
+
+fn an_engine_that_ignores_its_closed_input_is_ended() {
+    let hub = TestHub::new("an_engine_that_ignores_its_closed_input_is_ended");
+    let port = hub.add_app("fake");
+    hub.stop_idle_engines_after(0.02);
+    hub.engines_start_a_child();
+    hub.engines_ignore_closed_input();
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    let (server, engine) = pids(&hub, port);
+    let child = hub.child_of(&engine);
+
+    // Its input closed, it would stay for good: it is ended after a moment, with its child.
+    drop(a);
+    wait_gone("the engine that stays, its child and the server", &[pid(&engine), child, pid(&server)]);
+    let log = fs::read_to_string(hub.home.join("logs").join("fake.log")).unwrap_or_default();
+    assert!(log.contains("input closed, staying anyway"), "{log}");
+}
+
+/// A server that is ended without a chance to stop its engines (a crash, `kill -9`, the task
+/// manager) leaves nothing behind for long: on Windows its engines go with it, on Unix the next
+/// server for the app ends them. Here the engine doesn't even exit when its input closes.
+fn a_server_ended_hard_leaves_nothing_running() {
+    let hub = TestHub::new("a_server_ended_hard_leaves_nothing_running");
+    let port = hub.add_app("fake");
+    hub.engines_start_a_child();
+    hub.engines_ignore_closed_input();
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    let (server, engine) = pids(&hub, port);
+    let child = hub.child_of(&engine);
+
+    kill_hard(pid(&server));
+    wait_for("the server to be gone", || (!port_in_use(port)).then_some(()));
+    if cfg!(windows) {
+        // They ran in a job the system ended with the server.
+        wait_gone("the engine and its child, with the server", &[pid(&engine), child]);
+    }
+    // The next server for the app ends whatever the last one left.
+    let mut b = hub.connect("fake");
+    b.initialize("client-b");
+    wait_gone("what the server ended hard left", &[pid(&engine), child]);
+    let (_, now) = pids(&hub, port);
+    assert!(alive(pid(&now)));
+    drop(a);
+}
+
+/// SIGTERM (a logout, `kill`) stops a server's engines before the server goes. Windows has no such
+/// signal for a server without a console: there its engines go with it however it ends.
+fn a_signal_stops_the_server_and_its_engines() {
+    if cfg!(windows) {
+        return;
+    }
+    let hub = TestHub::new("a_signal_stops_the_server_and_its_engines");
+    let port = hub.add_app("fake");
+    hub.engines_start_a_child();
+    hub.engines_ignore_closed_input();
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    let (server, engine) = pids(&hub, port);
+    let child = hub.child_of(&engine);
+
+    let _ = std::process::Command::new("kill").args(["-TERM", &pid(&server).to_string()]).status();
+    wait_gone("the server, its engine and the engine's child", &[pid(&server), pid(&engine), child]);
+    let log = fs::read_to_string(hub.home.join("logs").join("fake.log")).unwrap_or_default();
+    assert!(log.contains("stopping the engines, then the server"), "{log}");
+    drop(a);
+}
+
+fn turning_an_app_off_ends_every_engine_and_what_they_started() {
+    let hub = TestHub::new("turning_an_app_off_ends_every_engine_and_what_they_started");
+    let port = hub.add_app("fake");
+    hub.engines_start_a_child();
+    use_test_client(&hub);
+    hub.run(&["on", "fake"]);
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    let mut b = hub.connect("fake");
+    b.initialize("client-b");
+    b.tool("workspace_open", json!({}));
+    let (server, engine) = pids(&hub, port);
+    let private = hub.wait_for_server(port, "the private engine", |status| status["workspaces"][0]["state"] == "ready")["workspaces"][0]["pid"].clone();
+    let everything = [pid(&server), pid(&engine), hub.child_of(&engine), pid(&private), hub.child_of(&private)];
+
+    hub.run(&["off", "fake"]);
+    wait_gone("the server, both engines and their children", &everything);
+    assert!(!port_in_use(port));
+    drop((a, b));
 }

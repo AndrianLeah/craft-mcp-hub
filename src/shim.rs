@@ -3,8 +3,11 @@
 //!
 //! It starts the server when none is running. If the server restarts on the same port (a new
 //! version, a changed setting) it reconnects and repeats the handshake, so the client's session
-//! carries on; requests that were in flight get an error answer instead of hanging.
+//! carries on; requests that were in flight get an error answer instead of hanging. A session that
+//! was in a private workspace is put back in it (the server says which one each time the session
+//! moves), so it doesn't carry on on the shared engine unknowingly.
 
+use crate::clients;
 use crate::config::Config;
 use crate::control::{self, Conn};
 use crate::hub::Hub;
@@ -29,6 +32,9 @@ struct Shim {
     pending: Mutex<HashMap<String, Value>>,
     /// The client's `initialize`, to repeat after a reconnect.
     init_line: Mutex<Option<String>>,
+    /// The private workspace the session is in, as the server last said; `None` on the shared
+    /// engine.
+    workspace: Mutex<Option<String>>,
     out: Mutex<std::io::Stdout>,
 }
 
@@ -59,8 +65,18 @@ pub fn run(app_id: &str) -> i32 {
         return 1;
     };
     let log = Logger::new(&format!("{app_id}-client"));
-    let conn = control::ensure_server(&app.id, app.port, Duration::from_secs(20))
-        .and_then(|_| Conn::open(app.port, Duration::from_secs(2)).ok_or_else(|| format!("the server on port {} does not answer", app.port)));
+    // A server that nothing used may be exiting just as this session arrives: then it is started
+    // again.
+    let mut tries = 0;
+    let conn = loop {
+        let conn = control::ensure_server(&app.id, app.port, Duration::from_secs(20))
+            .and_then(|_| Conn::open(app.port, Duration::from_secs(2)).ok_or_else(|| format!("the server on port {} does not answer", app.port)));
+        tries += 1;
+        if conn.is_ok() || tries == 3 {
+            break conn;
+        }
+        thread::sleep(Duration::from_millis(500));
+    };
     let conn = match conn {
         Ok(conn) => conn,
         Err(why) => {
@@ -77,6 +93,7 @@ pub fn run(app_id: &str) -> i32 {
         server: Mutex::new(conn.writer()),
         pending: Mutex::new(HashMap::new()),
         init_line: Mutex::new(None),
+        workspace: Mutex::new(None),
         out: Mutex::new(std::io::stdout()),
     });
     let from_server = shim.clone();
@@ -129,7 +146,13 @@ impl Shim {
     fn relay_from_server(&self, mut conn: Conn) {
         loop {
             while let Some(line) = conn.read_line() {
-                if let Head { id: Some(id), method: None } = Head::of(&line) {
+                let head = Head::of(&line);
+                // The server saying which workspace the session is in now: for the bridge only.
+                if head.id.is_none() && head.method.as_deref() == Some("hub/workspace") {
+                    self.keep_workspace(&line);
+                    continue;
+                }
+                if let Head { id: Some(id), method: None } = head {
                     lock(&self.pending).remove(&id.to_string());
                 }
                 if !self.to_client(&line) {
@@ -157,15 +180,51 @@ impl Shim {
         }
     }
 
-    /// Waits for the server to come back. It is not restarted from here: when the app was turned
-    /// off, an open session must not turn it on again.
+    /// Keeps the workspace a `hub/workspace` notification names.
+    fn keep_workspace(&self, line: &str) {
+        let said = serde_json::from_str::<Value>(line).ok();
+        let name = said.as_ref().and_then(|said| said.get("params")).and_then(|params| params.get("name")).and_then(Value::as_str);
+        *lock(&self.workspace) = name.filter(|name| *name != "shared").map(str::to_owned);
+    }
+
+    /// Puts the session back in its private workspace on a server that has just restarted. The
+    /// workspace's engine starts again, empty, and the session's next tool call is told so.
+    fn rejoin(&self, conn: &mut Conn) {
+        let Some(name) = lock(&self.workspace).clone() else { return };
+        // As long as a private engine may take to start.
+        let answer = conn.call("hub-rejoin", "hub/workspace", Some(json!({ "name": name })), Duration::from_secs(60));
+        match answer.as_ref().and_then(|answer| answer.get("result")).and_then(|result| result.get("workspace")).and_then(Value::as_str) {
+            Some(now) => {
+                self.log.write(&format!("Back in workspace {now} (was in {name})"));
+                *lock(&self.workspace) = Some(now.to_string()).filter(|now| now != "shared");
+            }
+            None => {
+                self.log.write(&format!("Could not put the session back in workspace {name}: it is on the shared engine"));
+                *lock(&self.workspace) = None;
+            }
+        }
+    }
+
+    /// Waits for the server to come back. When it doesn't (it crashed, or exited as nothing used
+    /// it while this session was arriving), it is started again, but only while the app is on: an
+    /// app turned off is taken out of the AI clients first, and an open session must not turn it
+    /// on again.
     fn reconnect(&self) -> Option<Conn> {
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let began = Instant::now();
+        let deadline = began + Duration::from_secs(20);
+        let mut started = false;
         while Instant::now() < deadline {
             thread::sleep(Duration::from_millis(500));
             // The server may have come back on another port: the user can move it at any time.
             let port = Config::load().port_of(&self.app).unwrap_or(self.port);
             if !control::port_in_use(port) {
+                if !started && began.elapsed() > Duration::from_secs(2) && clients::registered_anywhere(&self.app) {
+                    started = true;
+                    self.log.write("The server has not come back, and the app is on: starting it");
+                    if let Err(why) = control::ensure_server(&self.app, port, Duration::from_secs(15)) {
+                        self.log.write(&format!("Could not start the server: {why}"));
+                    }
+                }
                 continue;
             }
             let Some(mut conn) = Conn::open(port, Duration::from_millis(500)) else { continue };
@@ -177,6 +236,7 @@ impl Shim {
                 }
                 conn.send_line(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }).to_string());
             }
+            self.rejoin(&mut conn);
             return Some(conn);
         }
         None

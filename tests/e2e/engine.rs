@@ -13,7 +13,10 @@
 //! Every answer says which id the engine saw, its process id and the library it has open.
 //!
 //! While a file named like its record with the extension `refuse` exists, it won't start: it says
-//! so and exits with code 3.
+//! so and exits with code 3. With one named `child`, it starts a program of its own that sleeps
+//! until it is ended (this test program again, with `SLEEP_VAR` set), as an engine may start
+//! helpers, and writes it down as `{"child": pid, "of": its own pid}`. With one named `deaf`, it
+//! doesn't exit when its input closes, as an engine that hangs wouldn't.
 //!
 //! Started with `mcp --attach PORT`, it is attached to a desktop app instead, as FigCraft's tool
 //! is: it ends at once when nothing listens on the port, and when the app goes away later. Started
@@ -40,6 +43,9 @@ Usage: fake-engine mcp [--library DIR] [--automation-read-root DIR]... [--automa
 
 Repeat either flag to grant access to more folders.
 ";
+
+/// Set, the test program sleeps until it is ended: a program an engine started.
+pub const SLEEP_VAR: &str = "CRAFTHUB_E2E_SLEEP";
 
 /// Set, an engine attached to a desktop app keeps running when the app goes away.
 pub const OUTLIVES_APP_VAR: &str = "CRAFTHUB_E2E_OUTLIVES_APP";
@@ -92,6 +98,9 @@ pub fn run(record: PathBuf) -> ExitCode {
         return ExitCode::FAILURE;
     }
     eprintln!("fake-engine: started with {}", args.join(" "));
+    if record.with_extension("child").exists() {
+        start_child(&record);
+    }
 
     let library = args.iter().position(|arg| arg == "--library").and_then(|i| args.get(i + 1)).cloned();
     let attached = value_of(&args, "--attach").and_then(|port| port.parse::<u16>().ok());
@@ -102,7 +111,33 @@ pub fn run(record: PathBuf) -> ExitCode {
             engine.handle(&message);
         }
     }
+    if record.with_extension("deaf").exists() {
+        eprintln!("fake-engine: input closed, staying anyway");
+        sleep_forever();
+    }
     ExitCode::SUCCESS
+}
+
+/// Starts a program that sleeps until it is ended, and writes it down.
+fn start_child(record: &std::path::Path) {
+    let Ok(program) = std::env::current_exe() else { return };
+    let started = std::process::Command::new(program)
+        .env_remove(RECORD_VAR)
+        .env(SLEEP_VAR, "1")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    if let Ok(child) = started {
+        let line = json!({ "child": child.id(), "of": std::process::id() });
+        let _ = OpenOptions::new().append(true).open(record).and_then(|mut file| file.write_all(format!("{line}\n").as_bytes()));
+    }
+}
+
+pub fn sleep_forever() -> ! {
+    loop {
+        thread::sleep(Duration::from_secs(3600));
+    }
 }
 
 /// The stand-in desktop app: its control server on the port, holding every connection open until

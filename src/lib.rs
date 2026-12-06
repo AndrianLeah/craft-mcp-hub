@@ -17,6 +17,7 @@ pub mod hub;
 pub mod linuxapp;
 pub mod logger;
 pub mod macapp;
+pub mod orphans;
 pub mod paths;
 pub mod proc;
 pub mod profiles;

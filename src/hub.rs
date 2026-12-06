@@ -38,6 +38,8 @@ pub struct App {
     pub configured: bool,
     /// How long its engine may sit with no session before the server stops it; `None` never.
     pub idle_stop: Option<Duration>,
+    /// How long its engine may go without a request while sessions stay connected.
+    pub quiet_stop: Option<Duration>,
     /// The folders chosen for the engine; `None` or an empty list for any file.
     roots: Option<Vec<String>>,
     /// For an engine that saves into one folder only: the one chosen, if any.
@@ -351,6 +353,7 @@ impl Hub {
             profile,
             configured: saved.is_some(),
             idle_stop: self.config.idle_stop(id),
+            quiet_stop: self.config.quiet_stop(id),
             // `root` is how one folder was saved before an engine could have several.
             roots: saved.and_then(|s| s.roots.clone().or_else(|| s.root.clone().map(|root| vec![root]))),
             save_root: saved.and_then(|s| s.save_root.clone()),
@@ -457,6 +460,26 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     }
 }
 
+/// The sessions, and the private engines when sessions opened some: `2 sessions · 1 private engine`.
+fn sessions_detail(status: &Status) -> String {
+    let sessions = plural(status.sessions, "session", "sessions");
+    match status.workspaces.len() {
+        0 => sessions,
+        1 => format!("{sessions} · 1 private engine"),
+        n => format!("{sessions} · {n} private engines"),
+    }
+}
+
+/// The private engines, after `lead`: `w1 (pid 4120), w2 (pid 4388)`; nothing when there are none.
+fn private_engines(status: &Status, lead: &str) -> String {
+    if status.workspaces.is_empty() {
+        return String::new();
+    }
+    let engines: Vec<String> = status.workspaces.iter().map(|workspace| format!("{} (pid {})", workspace.name, workspace.pid)).collect();
+    let label = if lead.is_empty() { "" } else { "private engines: " };
+    format!("{lead}{label}{}", engines.join(", "))
+}
+
 /// What an app is doing: its registration in the enabled clients plus what really answers on its port.
 pub fn state(app: &App, registered: &Snapshot) -> AppState {
     if !app.installed() && app.fetchable {
@@ -539,8 +562,14 @@ fn running_state(app: &App, probe: Probe) -> AppState {
                     AppState::new(StateKind::Ready, "Ready", detail, tip)
                 }
                 "ready" => {
-                    let tip = format!("Server pid {} · engine {} (pid {})", status.pid, status.engine.server, status.engine.pid);
-                    AppState::new(StateKind::On, "On", plural(status.sessions, "session", "sessions"), tip)
+                    let tip =
+                        format!("Server pid {} · engine {} (pid {}){}", status.pid, status.engine.server, status.engine.pid, private_engines(&status, " · "));
+                    AppState::new(StateKind::On, "On", sessions_detail(&status), tip)
+                }
+                // The shared engine was stopped for being idle, while sessions work on private ones.
+                "idle" if !status.workspaces.is_empty() => {
+                    let tip = format!("The shared engine is stopped while idle; the private engines run: {}.", private_engines(&status, ""));
+                    AppState::new(StateKind::On, "On", sessions_detail(&status), tip)
                 }
                 // Waiting for a session, like a server that isn't running: the server is, with its
                 // engine stopped to free its memory.
@@ -563,16 +592,23 @@ fn running_state(app: &App, probe: Probe) -> AppState {
 pub fn stale(app: &App, status: &Status) -> bool {
     let expected = proc::display_command(&app.engine_command().unwrap_or_default());
     let idle_stop = app.idle_stop.map_or(0, |limit| limit.as_secs());
+    let quiet_stop = app.quiet_stop.map_or(0, |limit| limit.as_secs());
     // A live server also opens the desktop app the way it was told when it started.
     let opens = app.live.is_some().then(|| proc::display_command(&app.desktop_command().unwrap_or_default()));
     let opened = status.live.as_ref().map(|live| live.open.clone());
-    status.version != VERSION || status.engine.command != expected || status.engine.idle_stop != idle_stop || opens != opened
+    status.version != VERSION
+        || status.engine.command != expected
+        || status.engine.idle_stop != idle_stop
+        || status.engine.quiet_stop != quiet_stop
+        || opens != opened
 }
 
-/// What an idle engine is, in a sentence.
+/// What an idle engine is, in a sentence. A server whose engine stopped with no session connected
+/// exits, so the sessions that stopped sending requests are the ones it stopped for.
 pub fn idle_tip(status: &Status) -> String {
-    let after = timefmt::span(Duration::from_secs(status.engine.idle_stop));
-    format!("The server is running; its engine was stopped after {after} with no session, to free its memory. The next request starts it again.")
+    let limit = if status.sessions > 0 { status.engine.quiet_stop } else { status.engine.idle_stop };
+    let after = timefmt::span(Duration::from_secs(limit));
+    format!("The server is running; its engine was stopped after {after} with no request, to free its memory. The next request starts it again.")
 }
 
 // ---------------------------------------------------------------- actions
@@ -1280,6 +1316,7 @@ mod tests {
             port: 7801,
             configured: true,
             idle_stop: None,
+            quiet_stop: None,
             roots,
             save_root: None,
             live: None,
@@ -1435,6 +1472,7 @@ custom = true
             port: 7905,
             configured: true,
             idle_stop: None,
+            quiet_stop: None,
             roots,
             save_root: None,
             live: Some(Live { base: "figcraft".into(), control: 7705, desktop: Some(vec!["/apps/figcraft".into()]), attach: profile.live.clone().unwrap() }),
@@ -1521,6 +1559,7 @@ custom = true
             port: 7803,
             configured: true,
             idle_stop: Some(Duration::from_secs(600)),
+            quiet_stop: Some(Duration::from_secs(1800)),
             roots: None,
             save_root: None,
             live: None,
@@ -1529,6 +1568,7 @@ custom = true
             state: "idle".into(),
             command: proc::display_command(&app.engine_command().unwrap()),
             idle_stop: 600,
+            quiet_stop: 1800,
             ..Default::default()
         };
         let status = Status { app: app.id.clone(), version: VERSION.into(), engine, ..Default::default() };
@@ -1546,5 +1586,48 @@ custom = true
         assert!(stale(&changed, &status));
         let never = App { idle_stop: None, ..app };
         assert!(stale(&never, &status));
+    }
+
+    #[test]
+    fn an_app_whose_sessions_work_on_private_engines_says_so() {
+        let app = App {
+            id: "vectorcraft".into(),
+            name: "VectorCraft".into(),
+            tagline: String::new(),
+            origin: Origin::Official,
+            color: [0, 0, 0],
+            cli: Some(vec!["vectorcraft-cli".into()]),
+            fetchable: false,
+            profile: profiles::builtin("vectorcraft").unwrap().clone(),
+            port: 7802,
+            configured: true,
+            idle_stop: Some(Duration::from_secs(600)),
+            quiet_stop: Some(Duration::from_secs(1800)),
+            roots: None,
+            save_root: None,
+            live: None,
+        };
+        let command = proc::display_command(&app.engine_command().unwrap());
+        let private = |name: &str, pid: u32| control::WorkspaceStatus { name: name.into(), state: "ready".into(), pid, sessions: 1, library: None };
+        let status = |state: &str, sessions: usize, workspaces: Vec<control::WorkspaceStatus>| Status {
+            app: app.id.clone(),
+            version: VERSION.into(),
+            engine: control::EngineStatus { state: state.into(), command: command.clone(), idle_stop: 600, quiet_stop: 1800, ..Default::default() },
+            sessions,
+            workspaces,
+            ..Default::default()
+        };
+
+        let ready = running_state(&app, Probe::Up(Box::new(status("ready", 3, vec![private("w1", 4120)]))));
+        assert_eq!((ready.kind, ready.detail.as_str()), (StateKind::On, "3 sessions · 1 private engine"));
+        assert!(ready.tip.ends_with(" · private engines: w1 (pid 4120)"), "{}", ready.tip);
+
+        // The shared engine stopped for being idle: the app is still on, for the private ones.
+        let idle = running_state(&app, Probe::Up(Box::new(status("idle", 2, vec![private("w1", 4120), private("w2", 4388)]))));
+        assert_eq!((idle.kind, idle.detail.as_str()), (StateKind::On, "2 sessions · 2 private engines"));
+        assert_eq!(idle.tip, "The shared engine is stopped while idle; the private engines run: w1 (pid 4120), w2 (pid 4388).");
+
+        let alone = running_state(&app, Probe::Up(Box::new(status("ready", 1, Vec::new()))));
+        assert_eq!(alone.detail, "1 session");
     }
 }

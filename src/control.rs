@@ -26,6 +26,8 @@ pub struct EngineStatus {
     pub command: String,
     /// The seconds with no session after which the server stops the engine; 0 never.
     pub idle_stop: u64,
+    /// The seconds without a request, with sessions connected, after which it stops it; 0 never.
+    pub quiet_stop: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

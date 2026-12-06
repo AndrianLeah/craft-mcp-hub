@@ -81,7 +81,8 @@ fn tool(name: &str) -> PathBuf {
 }
 
 fn download(url: &str, to: &Path) -> Result<(), String> {
-    let out = proc::run(
+    // curl gives up after its own 15 minutes; this is only in case it hangs past them.
+    let out = proc::run_for(
         &tool("curl"),
         &[
             OsStr::new("-fsSL"),
@@ -93,6 +94,7 @@ fn download(url: &str, to: &Path) -> Result<(), String> {
             to.as_os_str(),
             OsStr::new(url),
         ],
+        Duration::from_secs(16 * 60),
     );
     if out.ok {
         Ok(())
@@ -155,7 +157,8 @@ fn fetch_into(app: &CatalogApp, staging: &Path, base: &str, asset: &str, program
     }
 
     let unpacked = staging.join("unpacked");
-    let out = proc::run(Path::new("/usr/bin/ditto"), &[OsStr::new("-x"), OsStr::new("-k"), zip.as_os_str(), unpacked.as_os_str()]);
+    let out =
+        proc::run_for(Path::new("/usr/bin/ditto"), &[OsStr::new("-x"), OsStr::new("-k"), zip.as_os_str(), unpacked.as_os_str()], Duration::from_secs(5 * 60));
     if !out.ok {
         return Err(format!("could not unpack {asset}: {}", out.text));
     }
