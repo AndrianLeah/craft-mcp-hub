@@ -87,6 +87,12 @@ fn paint_activity(ui: &Ui, rect: Rect, minutes: &[u32], color: Color32) {
     }
 }
 
+/// A widget at a place of its own, leaving where the rest goes as it is.
+fn put_in(ui: &mut Ui, at: Rect, widget: impl egui::Widget, enabled: bool) -> egui::Response {
+    let mut place = ui.new_child(UiBuilder::new().max_rect(at));
+    place.add_enabled(enabled, widget)
+}
+
 /// ⋯, as three dots.
 fn paint_more(painter: &egui::Painter, center: Pos2, color: Color32) {
     for dx in [-5.0, 0.0, 5.0] {
@@ -385,14 +391,15 @@ impl Panel {
         } else {
             self.map(ui, overview, room, busy, checks);
         }
-        if !overview.not_in_use.is_empty() {
+        // The apps not in use, by what they wait for, each group in alphabetical order: only the
+        // ready ones start when a chat needs them.
+        let columns = if room == Room::Small { 1 } else { 3 };
+        for (heading, cards) in model::waiting_groups(overview, self.first_run) {
             ui.add_space(18.0);
-            let heading = if self.first_run { tr!("FOUND ON THIS COMPUTER") } else { tr!("NOT IN USE · EACH STARTS WHEN A CHAT NEEDS IT") };
             ui.label(caption(&heading));
             ui.add_space(4.0);
-            let columns = if room == Room::Small { 1 } else { 3 };
             let width = ((ui.available_width() - (columns - 1) as f32 * 12.0) / columns as f32).floor();
-            for line in overview.not_in_use.chunks(columns) {
+            for line in cards.chunks(columns) {
                 let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
                 for (i, card) in line.iter().enumerate() {
                     let place = Rect::from_min_size(pos2(row.left() + i as f32 * (width + 12.0), row.top()), vec2(width, 56.0));
@@ -450,16 +457,20 @@ impl Panel {
             .filter_map(|(c, chat)| shown.iter().position(|a| key(a.client, &a.name) == key(chat.client, &chat.name)).map(|a| (a, c, chat)))
             .collect();
         let total = strands.len();
+        // How far apart lines run where they meet: closer when there are many, so they stay on
+        // the card they leave or reach, and behind the hub.
+        let spread = |count: usize, room: f32, most: f32| if count > 1 { (room / (count - 1) as f32).min(most) } else { 0.0 };
+        let at_hub = spread(total, HUB_SIZE - 20.0, 3.5);
         for (k, (a, c, chat)) in strands.iter().enumerate() {
             let mine: Vec<_> = strands.iter().filter(|(other, _, _)| other == a).collect();
             let i = mine.iter().position(|(_, oc, och)| oc == c && std::ptr::eq(*och, *chat)).unwrap_or(0);
             let from = assistant_rect(*a);
-            let start = pos2(from.right(), from.center().y + (i as f32 - (mine.len() as f32 - 1.0) / 2.0) * 7.0);
+            let start = pos2(from.right(), from.center().y + (i as f32 - (mine.len() as f32 - 1.0) / 2.0) * spread(mine.len(), ASSISTANT_HEIGHT - 24.0, 7.0));
             let card = &cards[*c];
             let j = card.chats.iter().position(|other| std::ptr::eq(other, *chat)).unwrap_or(0);
             let to = card_rect(*c);
-            let end = pos2(to.left(), to.center().y + (j as f32 - (card.chats.len() as f32 - 1.0) / 2.0) * 7.0);
-            let hub_y = hub_center.y + (k as f32 - (total as f32 - 1.0) / 2.0) * 3.5;
+            let end = pos2(to.left(), to.center().y + (j as f32 - (card.chats.len() as f32 - 1.0) / 2.0) * spread(card.chats.len(), CARD_HEIGHT - 24.0, 7.0));
+            let hub_y = hub_center.y + (k as f32 - (total as f32 - 1.0) / 2.0) * at_hub;
             let (h1, h2) = (hub_center.x - HUB_SIZE / 2.0 + 6.0, hub_center.x + HUB_SIZE / 2.0 - 6.0);
             let (b1, b2) = ((h1 - start.x) * 0.55, (end.x - h2) * 0.55);
             let color = theme::client_color(chat.client);
@@ -660,7 +671,7 @@ impl Panel {
                 let button = Flat::new(label, look);
                 let size = vec2(ui.painter().layout_no_wrap(button.text.clone(), FontId::proportional(BODY_SIZE), th().text).size().x + 24.0, 30.0);
                 let at = Rect::from_min_size(pos2(right - size.x, rect.center().y - 15.0), size);
-                if ui.put(at, button).clicked() {
+                if put_in(ui, at, button, true).clicked() {
                     self.fix(card);
                 }
                 right = at.left() - 10.0;
@@ -682,7 +693,7 @@ impl Panel {
             paint_text(ui, pos2(x + 17.0, line_y), &busy.doing, 12.5, th().muted, room_for_text - 17.0);
         } else if let Some(problem) = &card.problem {
             let color = if matches!(problem, Problem::Missing(_) | Problem::Older) { th().amber_text } else { th().red_text };
-            let said = paint_text(ui, pos2(x, line_y), &model::problem_words(problem), 12.5, color, room_for_text);
+            let said = paint_text(ui, pos2(x, line_y), &model::card_problem_words(card).unwrap_or_default(), 12.5, color, room_for_text);
             if let Problem::Failed(why) = problem {
                 if !why.is_empty() {
                     ui.interact(said, ui.id().with(("why", &card.id)), Sense::hover()).on_hover_text(why);
@@ -739,7 +750,7 @@ impl Panel {
             let button = Flat::new(label, look).height(28.0);
             let size = vec2(ui.painter().layout_no_wrap(button.text.clone(), FontId::proportional(BODY_SIZE), th().text).size().x + 24.0, 28.0);
             let at = Rect::from_min_size(pos2(right - size.x, rect.center().y - 14.0), size);
-            if ui.add_enabled_ui(busy.is_none(), |ui| ui.put(at, button)).inner.clicked() {
+            if put_in(ui, at, button, busy.is_none()).clicked() {
                 self.send(job);
             }
             right = at.left() - 8.0;
@@ -813,42 +824,62 @@ impl Panel {
 
     /// A newer version is out: what's new, the command that updates, or later.
     fn update_notice(&mut self, ui: &mut Ui, newer: &Newer) {
+        let narrow = ui.available_width() < 640.0;
         egui::Frame::new().fill(th().wash).corner_radius(12).inner_margin(Margin { left: 16, right: 12, top: 8, bottom: 8 }).show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
+            ui.set_width(ui.available_width());
+            let links = |panel: &mut Panel, ui: &mut Ui| {
+                if ui.add(egui::Label::new(words(tr!("See what's new"), 12.5, th().jade_text)).sense(Sense::click())).on_hover_text(&newer.url).clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(&newer.url));
+                }
+                let copy = ui.add(egui::Label::new(words(tr!("Copy the update command"), 12.5, th().jade_text)).sense(Sense::click()));
+                if copy.on_hover_text(update_check::how_to_update()).clicked() {
+                    ui.ctx().copy_text(update_check::how_to_update().to_string());
+                    lock(&panel.shared).note = Some(Note::done(tr!("Update command copied."), tr!("Paste it into a terminal, then come back here.")));
+                }
+                let later = ui.add(egui::Label::new(words(tr!("Later"), 12.5, th().muted)).sense(Sense::click()));
+                if later.on_hover_text(tr!("Hide this until the panel is opened again")).clicked() {
+                    panel.newer_dismissed = true;
+                }
+            };
+            ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;
                 dot(ui, th().jade, false);
                 ui.label(words(tr!("Craft MCP Hub {version} is available", version = newer.version), 13.5, th().strong));
                 ui.label(words(tr!("you have {version}", version = crafthub::VERSION), 12.0, th().muted));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui
-                        .add(egui::Label::new(words(tr!("Later"), 12.5, th().muted)).sense(Sense::click()))
-                        .on_hover_text(tr!("Hide this until the panel is opened again"))
-                        .clicked()
-                    {
-                        self.newer_dismissed = true;
-                    }
-                    let copy = ui.add(egui::Label::new(words(tr!("Copy the update command"), 12.5, th().jade_text)).sense(Sense::click()));
-                    if copy.on_hover_text(update_check::how_to_update()).clicked() {
-                        ui.ctx().copy_text(update_check::how_to_update().to_string());
-                        lock(&self.shared).note = Some(Note::done(tr!("Update command copied."), tr!("Paste it into a terminal, then come back here.")));
-                    }
-                    if ui.add(egui::Label::new(words(tr!("See what's new"), 12.5, th().jade_text)).sense(Sense::click())).on_hover_text(&newer.url).clicked() {
-                        ui.ctx().open_url(egui::OpenUrl::new_tab(&newer.url));
-                    }
-                });
+                if !narrow {
+                    // Measured, then placed against the right edge.
+                    let width: f32 = [tr!("See what's new"), tr!("Copy the update command"), tr!("Later")]
+                        .iter()
+                        .map(|text| galley(ui, text, 12.5, th().text).size().x)
+                        .sum::<f32>()
+                        + 2.0 * 12.0
+                        + 2.0;
+                    let row = ui.available_rect_before_wrap();
+                    let place = Rect::from_min_max(pos2(row.right() - width, row.top()), pos2(row.right(), row.top() + 20.0));
+                    let mut place = ui.new_child(UiBuilder::new().max_rect(place).layout(Layout::left_to_right(Align::Center)));
+                    place.spacing_mut().item_spacing.x = 12.0;
+                    links(self, &mut place);
+                }
             });
+            if narrow {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 14.0;
+                    ui.add_space(22.0);
+                    links(self, ui);
+                });
+            }
         });
     }
 
-    /// What a card's button does.
+    /// What a card's button does: on the app's server, or its window's.
     fn fix(&mut self, card: &Card) {
-        let id = card.id.clone();
+        let id = card.fix_id.clone();
         match &card.problem {
             Some(Problem::Failed(_) | Problem::Older) => self.send(Job::Restart(id)),
             Some(Problem::PortTaken { free: Some(port), .. }) => self.send(Job::SetPort(id, *port)),
             Some(Problem::PortTaken { free: None, .. }) => self.diagnose(&id),
             Some(Problem::Missing(_)) => self.send(Job::TurnOn(id)),
-            None if card.library.is_some() => self.send(Job::CloseLibrary(id)),
+            None if card.library.is_some() => self.send(Job::CloseLibrary(card.id.clone())),
             None => {}
         }
     }

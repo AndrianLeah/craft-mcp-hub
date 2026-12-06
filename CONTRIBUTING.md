@@ -34,7 +34,7 @@ export CLAUDE_CONFIG_DIR=/tmp/claude-test    # where Claude Code keeps its setti
 crafthub add figcraft --port 17805
 ```
 
-To work on the control panel's look, `CRAFTHUB_PANEL_DEMO=main crafthub-panel` fills it with made-up apps instead of yours, and runs and saves nothing; the other scenes are listed in [`src/bin/crafthub-panel.rs`](src/bin/crafthub-panel.rs) (`mod demo`). `CRAFTHUB_LANG=it` shows it in Italian, `CRAFTHUB_PANEL_THEME=light` or `dark` in a theme, and `CRAFTHUB_PANEL_SCREENSHOT=<file.png>` saves a picture of it and closes.
+To work on the control panel's look, `CRAFTHUB_PANEL_DEMO=main crafthub-panel` fills it with made-up apps instead of yours, and runs and saves nothing; the other scenes are listed in [`src/bin/crafthub-panel.rs`](src/bin/crafthub-panel.rs) (`mod demo`). `CRAFTHUB_LANG=it` shows it in Italian, `CRAFTHUB_PANEL_THEME=light` or `dark` in a theme, and `CRAFTHUB_PANEL_SCREENSHOT=<file.png>` saves a picture of it and closes. The panel's design is [`docs/mockups/panel-redesign.figcraft`](docs/mockups/panel-redesign.figcraft) (FigCraft, kept with Git LFS: install it before cloning), made by [`panel-redesign.py`](docs/mockups/panel-redesign.py), which says how; its pictures aren't kept.
 
 In a fresh `CRAFTHUB_HOME` only Claude Code is enabled, and the other clients' real settings files are left alone unless you enable them. Use ports away from the defaults if your own servers are running. On Windows, run test servers from a copy of the build: a running `crafthub.exe` can't be overwritten by the next `cargo build`.
 

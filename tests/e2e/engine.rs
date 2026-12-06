@@ -149,6 +149,13 @@ pub fn sleep_forever() -> ! {
 /// The stand-in desktop app: its control server on the port, holding every connection open until
 /// the app is ended.
 fn desktop_app(record: PathBuf, port: u16, args: &[String]) -> ExitCode {
+    // Its start is recorded before it listens: the hub takes the app for open once it listens,
+    // and a test may look for the record from then on.
+    let start = json!({ "app": true, "pid": std::process::id(), "args": args });
+    let written = OpenOptions::new().create(true).append(true).open(&record).and_then(|mut file| file.write_all(format!("{start}\n").as_bytes()));
+    if written.is_err() {
+        return ExitCode::FAILURE;
+    }
     let listener = match TcpListener::bind((Ipv4Addr::LOCALHOST, port)) {
         Ok(listener) => listener,
         Err(e) => {
@@ -156,11 +163,6 @@ fn desktop_app(record: PathBuf, port: u16, args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let start = json!({ "app": true, "pid": std::process::id(), "args": args });
-    let written = OpenOptions::new().create(true).append(true).open(&record).and_then(|mut file| file.write_all(format!("{start}\n").as_bytes()));
-    if written.is_err() {
-        return ExitCode::FAILURE;
-    }
     for mut connection in listener.incoming().flatten() {
         thread::spawn(move || {
             let mut buffer = [0u8; 64];
