@@ -86,7 +86,7 @@ At the top it says what is happening in words, for example *"3 assistants are wo
 
 **+ Add an assistant** adds the apps to another assistant; click an assistant to take them out of it.
 
-**Details** shows what runs for each app, who uses it and for how long. Each app's **···** menu has the rest: **Turn off**, **Restart**, **Diagnose**, **Also with the app open**, **Remove**. Click an app in Overview to open it there.
+**Details** shows what runs for each app, who uses it, for how long and how much memory it takes, with every program the hub started for it. Each app's **···** menu has the rest: **Turn off**, **Restart**, **Diagnose**, **Also with the app open**, **Remove**. Click an app in Overview to open it there.
 
 The **···** at the top right acts on every app at once, and holds the language, the theme (light, dark, or as your system) and **Uninstall…**. Closing the panel stops nothing.
 

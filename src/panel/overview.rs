@@ -987,7 +987,9 @@ impl Panel {
                     }
                     if let Some(status) = &state.status {
                         ui.label(words("·", 12.0, th().caption));
-                        ui.label(words(tr!("server running {time}", time = since(status.started_at)), 12.0, th().muted));
+                        let server = tr!("server running {time}", time = since(status.started_at));
+                        let server = if status.memory > 0 { format!("{server}, {}", bytes(status.memory)) } else { server };
+                        ui.label(words(server, 12.0, th().muted)).on_hover_text(tr!("The hub's server for this app, process {pid}", pid = status.pid));
                     }
                 });
             });
@@ -1005,34 +1007,58 @@ impl Panel {
         });
         let Some(status) = &state.status else { return };
         // What runs: the shared engine (or the window), each private one.
-        let mut engines: Vec<(String, String, Color32, Vec<crafthub::control::ChatStatus>, u32, u64)> = Vec::new();
         let label = if app.live.is_some() { tr!("In the window") } else { tr!("Shared") };
         let (word, color) = engine_state(&status.engine.state, status.chats.iter().any(|c| c.working));
-        engines.push((label, word, color, status.chats.clone(), status.engine.pid, status.engine.started_at));
+        let mut engines = vec![Engine {
+            label,
+            word,
+            color,
+            chats: status.chats.clone(),
+            pid: status.engine.pid,
+            started: status.engine.started_at,
+            memory: status.engine.memory,
+            programs: status.engine.programs.clone(),
+        }];
         for workspace in &status.workspaces {
             let (word, color) = engine_state(&workspace.state, workspace.chats.iter().any(|c| c.working));
-            engines.push((tr!("Private {name}", name = workspace.name), word, color, workspace.chats.clone(), workspace.pid, 0));
+            engines.push(Engine {
+                label: tr!("Private {name}", name = workspace.name),
+                word,
+                color,
+                chats: workspace.chats.clone(),
+                pid: workspace.pid,
+                started: workspace.started_at,
+                memory: workspace.memory,
+                programs: workspace.programs.clone(),
+            });
         }
         ui.add_space(8.0);
-        // RUNS AS, USED BY, RUNNING FOR, PROCESS: where each column starts, and how wide it is.
+        // RUNS AS, USED BY, RUNNING FOR, MEMORY, PROCESS: where each column starts, how wide it is.
         let total = ui.available_width();
-        let columns = [(10.0, 200.0), (222.0, (total - 222.0 - 250.0).max(200.0)), (total - 240.0, 130.0), (total - 100.0, 90.0)];
+        let columns = [(10.0, 200.0), (222.0, (total - 222.0 - 340.0).max(180.0)), (total - 330.0, 120.0), (total - 200.0, 100.0), (total - 90.0, 80.0)];
         let (heading, _) = ui.allocate_exact_size(vec2(total, 16.0), Sense::hover());
-        for (text, (x, width)) in [tr!("RUNS AS"), tr!("USED BY"), tr!("RUNNING FOR"), tr!("PROCESS")].iter().zip(columns) {
+        for (text, (x, width)) in [tr!("RUNS AS"), tr!("USED BY"), tr!("RUNNING FOR"), tr!("MEMORY"), tr!("PROCESS")].iter().zip(columns) {
             cell(ui, heading, x, width, 14.0, Layout::left_to_right(Align::Center)).label(caption(text));
         }
-        for (label, word, color, chats, pid, started) in engines {
+        let figures = |ui: &mut Ui, line: Rect, running: String, memory: u64, pid: u32, color: Color32| {
+            cell(ui, line, columns[2].0, columns[2].1, 22.0, Layout::left_to_right(Align::Center)).label(words(running, 12.5, color));
+            cell(ui, line, columns[3].0, columns[3].1, 22.0, Layout::left_to_right(Align::Center)).label(words(bytes(memory), 12.5, color));
+            let process = if pid != 0 { pid.to_string() } else { "—".to_string() };
+            cell(ui, line, columns[4].0, columns[4].1, 22.0, Layout::left_to_right(Align::Center))
+                .label(RichText::new(process).font(FontId::monospace(11.5)).color(color));
+        };
+        for engine in engines {
             let (line, _) = ui.allocate_exact_size(vec2(total, 30.0), Sense::hover());
             let mut runs = cell(ui, line, columns[0].0, columns[0].1, 22.0, Layout::left_to_right(Align::Center));
             runs.spacing_mut().item_spacing.x = 8.0;
-            runs.label(words(label, 13.0, th().text));
-            runs.label(words(word, 12.5, color));
+            runs.label(words(engine.label, 13.0, th().text));
+            runs.label(words(engine.word, 12.5, engine.color));
             let mut used = cell(ui, line, columns[1].0, columns[1].1, 22.0, Layout::left_to_right(Align::Center));
             used.spacing_mut().item_spacing.x = 12.0;
-            if chats.is_empty() {
+            if engine.chats.is_empty() {
                 used.label(words("—", 12.5, th().caption));
             }
-            for chat in &chats {
+            for chat in &engine.chats {
                 let client = clients::identify(&chat.client);
                 let name =
                     client.and_then(clients::get).map_or_else(|| chat.client.split_whitespace().next().unwrap_or("?").to_string(), |c| c.name.to_string());
@@ -1046,11 +1072,20 @@ impl Panel {
                     }
                 });
             }
-            let running = if pid != 0 && started != 0 { since(started) } else { "—".to_string() };
-            cell(ui, line, columns[2].0, columns[2].1, 22.0, Layout::left_to_right(Align::Center)).label(words(running, 12.5, th().muted));
-            let process = if pid != 0 { pid.to_string() } else { "—".to_string() };
-            cell(ui, line, columns[3].0, columns[3].1, 22.0, Layout::left_to_right(Align::Center))
-                .label(RichText::new(process).font(FontId::monospace(11.5)).color(th().muted));
+            let running = if engine.pid != 0 && engine.started != 0 { since(engine.started) } else { "—".to_string() };
+            figures(ui, line, running, engine.memory, engine.pid, th().muted);
+            // The programs it started, under it: they end with it.
+            for program in &engine.programs {
+                let (line, _) = ui.allocate_exact_size(vec2(total, 24.0), Sense::hover());
+                let mut name = cell(ui, line, columns[0].0 + 14.0, columns[0].1 + columns[1].1, 20.0, Layout::left_to_right(Align::Center));
+                name.spacing_mut().item_spacing.x = 8.0;
+                let (tick, _) = name.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+                name.painter().line_segment([pos2(tick.left(), tick.center().y), pos2(tick.right(), tick.center().y)], Stroke::new(1.0_f32, th().caption));
+                name.label(RichText::new(&program.name).font(FontId::monospace(11.5)).color(th().caption))
+                    .on_hover_text(tr!("Started by this engine: it ends with it"));
+                let running = if program.started_at != 0 { since(program.started_at) } else { "—".to_string() };
+                figures(ui, line, running, program.memory, program.pid, th().caption);
+            }
         }
     }
 
@@ -1166,6 +1201,29 @@ fn figures_row(ui: &mut Ui, overview: &Overview, small: bool, right_aligned: boo
     }
     if !right_aligned {
         ui.allocate_rect(rect, Sense::hover());
+    }
+}
+
+/// An engine in the Details: what it is, what it is doing, who uses it, and what it runs.
+struct Engine {
+    label: String,
+    word: String,
+    color: Color32,
+    chats: Vec<crafthub::control::ChatStatus>,
+    pid: u32,
+    started: u64,
+    memory: u64,
+    programs: Vec<crafthub::control::ProgramStatus>,
+}
+
+/// "412 MB", "1.2 GB"; a dash for none.
+fn bytes(count: u64) -> String {
+    const MB: f64 = 1024.0 * 1024.0;
+    match count as f64 / MB {
+        0.0 => "—".to_string(),
+        mb if mb < 1.0 => "1 MB".to_string(),
+        mb if mb < 1024.0 => format!("{} MB", mb.round()),
+        mb => format!("{:.1} GB", mb / 1024.0),
     }
 }
 

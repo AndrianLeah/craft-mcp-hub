@@ -2382,7 +2382,7 @@ mod demo {
 
     /// What a made-up app's server says about itself.
     fn status(id: &str, made: &Made) -> Status {
-        use crafthub::control::{ChatStatus, EngineStatus, WorkspaceStatus};
+        use crafthub::control::{ChatStatus, EngineStatus, ProgramStatus, WorkspaceStatus};
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let chats = |list: &[(&str, bool, u64)]| {
             list.iter().map(|(client, working, idle)| ChatStatus { client: client.to_string(), working: *working, idle_for: Some(*idle) }).collect::<Vec<_>>()
@@ -2392,9 +2392,25 @@ mod demo {
             Vec::new()
         } else {
             let chats = chats(made.private);
-            vec![WorkspaceStatus { name: "w1".to_string(), state: "ready".to_string(), pid: pid + 1096, sessions: chats.len(), library: None, chats }]
+            vec![WorkspaceStatus {
+                name: "w1".to_string(),
+                state: "ready".to_string(),
+                pid: pid + 1096,
+                sessions: chats.len(),
+                chats,
+                memory: 236 << 20,
+                started_at: now.saturating_sub(8 * 60),
+                ..WorkspaceStatus::default()
+            }]
         };
         let failed = made.kind == StateKind::Error;
+        // Memory as the apps hold it, roughly; SolidCraft's engine starts a modelling kernel.
+        let memory = if failed { 0 } else { (180 + u64::from(made.port % 9) * 37) << 20 };
+        let programs = if id == "solidcraft" {
+            vec![ProgramStatus { pid: pid + 128, name: "solidcraft-kernel".to_string(), memory: 88 << 20, started_at: now.saturating_sub(made.minutes * 60) }]
+        } else {
+            Vec::new()
+        };
         Status {
             app: id.to_string(),
             port: made.port,
@@ -2404,8 +2420,11 @@ mod demo {
                 state: if failed { "failed" } else { "ready" }.to_string(),
                 pid: if failed { 0 } else { pid + 120 },
                 started_at: now.saturating_sub(made.minutes * 60),
+                memory,
+                programs,
                 ..EngineStatus::default()
             },
+            memory: 6 << 20,
             sessions: made.sessions,
             chats: chats(made.chats),
             activity: activity(made.activity, u64::from(made.port)),

@@ -1305,6 +1305,23 @@ impl Workspace {
         }
     }
 
+    /// Its engine as a running program, for the status: the memory it holds, and the programs it
+    /// started (the console host Windows gives a program is no program of its).
+    fn processes(&self) -> (u64, Value) {
+        // The ids under the lock, what they are after it: asking the system takes a moment.
+        let Some((pid, started)) = lock(&self.child).as_ref().map(|engine| (engine.id(), engine.started())) else {
+            return (0, json!([]));
+        };
+        let memory = proc::running(pid).map_or(0, |engine| engine.memory);
+        let programs: Vec<Value> = started
+            .into_iter()
+            .filter_map(proc::running)
+            .filter(|program| !program.name.eq_ignore_ascii_case("conhost.exe"))
+            .map(|program| json!({ "pid": program.pid, "name": program.name, "memory": program.memory, "startedAt": program.started_at }))
+            .collect();
+        (memory, Value::Array(programs))
+    }
+
     /// The sessions using its engine, for the status: each one's client, whether it has a request
     /// under way in it, and how long since it last asked for work.
     fn chats(&self) -> Value {
@@ -1325,7 +1342,7 @@ impl Workspace {
     fn summary(&self) -> Value {
         let sessions = self.sessions();
         let engine = lock(&self.engine);
-        json!({ "name": self.name, "state": engine.state.as_str(), "pid": engine.pid, "sessions": sessions, "library": engine.library })
+        json!({ "name": self.name, "state": engine.state.as_str(), "pid": engine.pid, "startedAt": engine.started_at, "sessions": sessions, "library": engine.library })
     }
 
     /// The other sessions using this engine that are working in it: with a request under way, or
@@ -2429,14 +2446,20 @@ impl Server {
             .map(|workspace| {
                 let mut summary = workspace.summary();
                 summary["chats"] = workspace.chats();
+                let (memory, programs) = workspace.processes();
+                summary["memory"] = json!(memory);
+                summary["programs"] = programs;
                 summary
             })
             .collect();
+        let (engine_memory, engine_programs) = self.shared.processes();
+        let memory = proc::running(std::process::id()).map_or(0, |server| server.memory);
         let engine = lock(&self.shared.engine);
         json!({
             "app": self.common.spec.app,
             "port": self.common.spec.port,
             "pid": std::process::id(),
+            "memory": memory,
             "version": VERSION,
             "startedAt": self.started_at,
             "engine": {
@@ -2450,6 +2473,8 @@ impl Server {
                 "command": proc::display_command(&self.common.spec.engine),
                 "idleStop": self.common.spec.idle_stop.map_or(0, |limit| limit.as_secs()),
                 "quietStop": self.common.spec.quiet_stop.map_or(0, |limit| limit.as_secs()),
+                "memory": engine_memory,
+                "programs": engine_programs,
             },
             "library": engine.library,
             "sessions": sessions.len(),

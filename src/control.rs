@@ -28,6 +28,23 @@ pub struct EngineStatus {
     pub idle_stop: u64,
     /// The seconds without a request, with sessions connected, after which it stops it; 0 never.
     pub quiet_stop: u64,
+    /// The memory the engine holds, in bytes; 0 while it isn't running.
+    pub memory: u64,
+    /// The programs the engine started, still running.
+    pub programs: Vec<ProgramStatus>,
+}
+
+/// A program an engine started, as the status shows it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProgramStatus {
+    pub pid: u32,
+    /// Its file name.
+    pub name: String,
+    /// The memory it holds, in bytes.
+    pub memory: u64,
+    /// When it started, in seconds since the epoch; 0 when the system doesn't say.
+    pub started_at: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -36,6 +53,8 @@ pub struct Status {
     pub app: String,
     pub port: u16,
     pub pid: u32,
+    /// The memory the server itself holds, in bytes.
+    pub memory: u64,
     pub version: String,
     pub started_at: u64,
     pub engine: EngineStatus,
@@ -65,9 +84,14 @@ pub struct WorkspaceStatus {
     /// As the shared engine's: `starting`, `ready`, `failed` or `stopped`.
     pub state: String,
     pub pid: u32,
+    /// When its engine started, in seconds since the epoch.
+    pub started_at: u64,
     pub sessions: usize,
     pub library: Option<String>,
     pub chats: Vec<ChatStatus>,
+    /// As the shared engine's: what it holds, and the programs it started.
+    pub memory: u64,
+    pub programs: Vec<ProgramStatus>,
 }
 
 /// A session, as the status shows it: its AI client (the name and version it gave), whether it
