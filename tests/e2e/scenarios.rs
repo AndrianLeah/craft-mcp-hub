@@ -252,10 +252,13 @@ fn two_sessions_share_one_engine() {
         ]
     );
 
-    // b starts working once a has: it is told so once, then goes on. (A call of a's that is only
-    // sent may not have reached the server yet, so a's work is a finished call.)
+    // b starts working once a has: it is told so once, then goes on. Then a, whose next call comes
+    // while b works, is told too. (Finished calls, so each one's work has reached the server; and
+    // both told before the requests below, which would otherwise be answered with the notice.)
     a.tool("echo", json!({ "text": "working" }));
     told_another_is_working(&mut b);
+    assert_eq!(b.tool("echo", json!({ "text": "working too" }))["isError"], false);
+    told_another_is_working(&mut a);
 
     // The same id from both sessions at once. The engine sees two different ids, and each answer
     // goes back to the session that asked, under the id it asked with. (The engine keeps both
