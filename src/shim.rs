@@ -71,8 +71,9 @@ pub fn run(app_id: &str) -> i32 {
     };
     let log = Logger::new(&format!("{app_id}-client"));
     // A server that nothing used may be exiting just as this session arrives: then it is started
-    // again. What can't change by trying again (another program on the port, a server that
-    // doesn't start) is said at once.
+    // again (`ensure_server` waits a moment for a port such a server still holds). What can't
+    // change by trying again (another program on the port, a server that doesn't start) is said
+    // then.
     let mut tries = 0;
     let conn = loop {
         tries += 1;

@@ -218,6 +218,20 @@ pub fn status(port: u16) -> Probe {
     }
 }
 
+/// What is on the port, looking again for a few seconds while it is held by something that does
+/// not answer as a hub server: a server that has just stopped keeps its port for an instant after
+/// it no longer answers.
+fn settled_status(port: u16) -> Probe {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let probe = status(port);
+        if !matches!(probe, Probe::Foreign(_)) || Instant::now() >= deadline {
+            return probe;
+        }
+        thread::sleep(Duration::from_millis(150));
+    }
+}
+
 /// Starts the app's server unless it is already up, and waits until it answers.
 pub fn ensure_server(app: &str, port: u16, wait: Duration) -> Result<Status, String> {
     let check = |probe: Probe| match probe {
@@ -226,7 +240,7 @@ pub fn ensure_server(app: &str, port: u16, wait: Duration) -> Result<Status, Str
         Probe::Foreign(who) => Err(format!("port {port} is already used by {who}")),
         Probe::Down => Ok(None),
     };
-    if let Some(status) = check(status(port))? {
+    if let Some(status) = check(settled_status(port))? {
         return Ok(status);
     }
     let exe = paths::hub_exe();

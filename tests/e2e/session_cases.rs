@@ -22,6 +22,7 @@ pub const ALL: &[Test] = &[
     ("an_engines_answer_to_a_cancelled_request_reaches_nobody", an_engines_answer_to_a_cancelled_request_reaches_nobody),
     ("a_session_open_when_the_app_is_turned_off_doesnt_turn_it_on_again", a_session_open_when_the_app_is_turned_off_doesnt_turn_it_on_again),
     ("a_server_that_dies_while_the_app_is_on_is_started_again_by_its_session", a_server_that_dies_while_the_app_is_on_is_started_again_by_its_session),
+    ("a_session_that_arrives_as_its_server_stops_starts_a_new_one", a_session_that_arrives_as_its_server_stops_starts_a_new_one),
     ("a_session_that_leaves_mid_request_leaves_nothing_pending", a_session_that_leaves_mid_request_leaves_nothing_pending),
     ("a_session_that_stops_reading_is_disconnected_and_the_others_carry_on", a_session_that_stops_reading_is_disconnected_and_the_others_carry_on),
     ("lines_that_are_not_json_get_a_parse_error_and_the_connection_goes_on", lines_that_are_not_json_get_a_parse_error_and_the_connection_goes_on),
@@ -338,6 +339,37 @@ fn a_server_that_dies_while_the_app_is_on_is_started_again_by_its_session() {
     assert_eq!(hub.engine_starts().len(), 2, "a new engine, with the new server");
     let said = log(&hub, "fake-client");
     assert!(said.contains("The server has not come back, and the app is on: starting it"), "{said}");
+}
+
+/// A session that arrives just as the app's idle server stops finds the port still held, for an
+/// instant, by something that no longer answers: it waits for the port and starts a new server.
+fn a_session_that_arrives_as_its_server_stops_starts_a_new_one() {
+    let hub = TestHub::new("a_session_that_arrives_as_its_server_stops_starts_a_new_one");
+    use_test_client(&hub);
+    let port = hub.add_app("fake");
+    // 1.2 seconds instead of 10 minutes: the server `on` starts has stopped before the session.
+    hub.stop_idle_engines_after(0.02);
+    hub.run(&["on", "fake"]);
+    wait_for("the unused server to stop", || (hub.status(port).is_none() && !port_in_use(port)).then_some(()));
+
+    // A server on its way out: its port is still held, and connections are let go unanswered.
+    let held = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).expect("the port is free once the server stopped");
+    held.set_nonblocking(true).expect("the port can be watched without waiting");
+    let stopping = thread::spawn(move || {
+        let until = Instant::now() + Duration::from_millis(1500);
+        while Instant::now() < until {
+            match held.accept() {
+                Ok((conn, _)) => drop(conn),
+                Err(_) => thread::sleep(Duration::from_millis(10)),
+            }
+        }
+    });
+    let mut a = hub.connect("fake");
+    let init = a.initialize("client-a");
+    assert_eq!(init["serverInfo"]["name"], "fake-engine", "{init}");
+    let _ = stopping.join();
+    assert_eq!(content(&a.tool("echo", json!({ "text": "hello" })))["text"], "hello");
+    assert_eq!(server_starts(&hub), 2, "{}", log(&hub, "fake"));
 }
 
 // ------------------------------------------------------------ sessions that misbehave
