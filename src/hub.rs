@@ -229,6 +229,15 @@ impl App {
         Some(command)
     }
 
+    /// What the engine and the desktop app are given in their environment: for an app whose
+    /// control server starts only with a token there, the token, made the first time.
+    pub fn control_env(&self) -> Vec<(String, String)> {
+        match self.live.as_ref().and_then(|live| live.attach.token_env.as_ref()) {
+            Some(name) => live_token(self.base_id()).map(|token| vec![(name.clone(), token)]).unwrap_or_default(),
+            None => Vec::new(),
+        }
+    }
+
     /// The control token's file, given to both the desktop app and the tool, for apps whose
     /// control server wants one.
     fn token_args(&self) -> Vec<String> {
@@ -243,6 +252,25 @@ impl App {
         let base = paths::app_config_dir();
         self.profile.settings.iter().flat_map(|folder| ["ui.json", "recent-catalogs.json"].map(|file| base.join(folder).join(file))).collect()
     }
+}
+
+/// The control token a live server gives its desktop app and the tool in their environment: the
+/// one in its file, or a new one, 64 hex characters, kept there (private) for the next time.
+pub fn live_token(base: &str) -> Option<String> {
+    token_in(&live_token_file(base))
+}
+
+/// The token in `file`, or a new one written there when it holds none.
+fn token_in(file: &Path) -> Option<String> {
+    let valid = |text: &str| text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit());
+    if let Some(token) = std::fs::read_to_string(file).ok().map(|text| text.trim().to_string()).filter(|text| valid(text)) {
+        return Some(token);
+    }
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).ok()?;
+    let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    crate::files::write_atomic(file, token.as_bytes()).ok()?;
+    Some(token)
 }
 
 /// Where a live server keeps the control token of its desktop app (the app makes it when missing).
@@ -1367,6 +1395,21 @@ pub fn setup() -> Vec<(App, Result<(), String>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_live_token_is_made_once_and_kept() {
+        let dir = std::env::temp_dir().join(format!("crafthub-live-token-test-{}", std::process::id()));
+        let file = dir.join("filmcraft.token");
+        let first = token_in(&file).expect("a token is made");
+        assert!(first.len() == 64 && first.bytes().all(|b| b.is_ascii_hexdigit()), "{first}");
+        assert_eq!(token_in(&file).as_deref(), Some(first.as_str()), "the same one the next time");
+        // One cut short is replaced.
+        std::fs::write(&file, "abc").unwrap();
+        let again = token_in(&file).expect("a token is made");
+        assert_ne!(again, first);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), again);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn app_ids_are_plain() {

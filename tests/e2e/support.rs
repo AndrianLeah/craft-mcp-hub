@@ -475,7 +475,10 @@ impl TestHub {
         while port_in_use(port) && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(20));
         }
-        if let (true, Some(pid)) = (port_in_use(port), status["pid"].as_u64()) {
+        // Still there: ended, but only if it is still this test's server, which answers this
+        // test's token with the same process id. The port may be another test's by now, and the
+        // process id another program's, as Windows gives them out again quickly.
+        if let Some(pid) = self.status(port).filter(|now| port_in_use(port) && now["pid"] == status["pid"]).and_then(|now| now["pid"].as_u64()) {
             kill(pid);
         }
     }

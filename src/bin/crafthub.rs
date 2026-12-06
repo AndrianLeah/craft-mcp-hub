@@ -782,6 +782,7 @@ fn serve(id: &str) -> i32 {
         idle_stop: app.idle_stop,
         quiet_stop: app.quiet_stop,
         live,
+        env: app.control_env(),
         note,
     })
 }

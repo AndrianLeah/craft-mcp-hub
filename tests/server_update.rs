@@ -57,6 +57,7 @@ fn the_engine_restarts_on_an_updated_program_when_no_session_is_connected() {
         idle_stop: None,
         quiet_stop: None,
         live: None,
+        env: Vec::new(),
         note: None,
     };
     thread::spawn(move || server::run(spec));

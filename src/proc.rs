@@ -509,18 +509,19 @@ pub fn display_command(args: &[String]) -> String {
 /// Starts a program that outlives us and shares nothing with us: no console, no stdio, its own
 /// process group.
 pub fn spawn_detached(program: &Path, args: &[String]) -> io::Result<()> {
-    spawn_detached_in(program, args, &crate::paths::hub_home())
+    spawn_detached_in(program, args, &[], &crate::paths::hub_home())
 }
 
 /// Opens a desktop app the way [`spawn_detached`] starts a program, in the app's own folder.
-pub fn open_app(program: &Path, args: &[String]) -> io::Result<()> {
+pub fn open_app(program: &Path, args: &[String], env: &[(String, String)]) -> io::Result<()> {
     let folder = program.parent().filter(|dir| dir.is_dir()).map_or_else(crate::paths::hub_home, Path::to_path_buf);
-    spawn_detached_in(program, args, &folder)
+    spawn_detached_in(program, args, env, &folder)
 }
 
-fn spawn_detached_in(program: &Path, args: &[String], dir: &Path) -> io::Result<()> {
+fn spawn_detached_in(program: &Path, args: &[String], env: &[(String, String)], dir: &Path) -> io::Result<()> {
     let mut command = Command::new(program);
     command.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    command.envs(env.iter().map(|(name, value)| (name, value)));
     if dir.is_dir() {
         command.current_dir(dir);
     }
