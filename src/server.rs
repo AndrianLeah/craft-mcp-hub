@@ -2907,27 +2907,25 @@ fn trim_path(path: &str) -> &str {
 /// Whether two paths are the same folder: by what the system resolves them to (case, `..`, links)
 /// when both exist, else by their text.
 /// Whether `path` is the folder `root` or in it, as the system finds them: links resolved, and on
-/// Windows whatever the case. A folder still to be made is placed by the nearest one that exists.
+/// Windows whatever the case. A folder still to be made is placed by those before it that exist.
 fn inside(path: &str, root: &str) -> bool {
+    // One part at a time, from the start: each folder that exists is taken as the system finds it
+    // (its links resolved, so that a `..` after it climbs from where it really is), and a `..`
+    // after a folder still to be made steps back over its name.
     fn resolve(path: &str) -> PathBuf {
-        let mut existing = Path::new(path);
-        let mut rest = Vec::new();
-        while !existing.exists() {
-            match (existing.parent(), existing.file_name()) {
-                (Some(parent), Some(name)) => {
-                    rest.push(name.to_owned());
-                    existing = parent;
+        let mut resolved = PathBuf::new();
+        for part in Path::new(path).components() {
+            match part {
+                std::path::Component::CurDir => {}
+                std::path::Component::ParentDir => {
+                    resolved.pop();
                 }
-                _ => break,
-            }
-        }
-        let mut resolved = std::fs::canonicalize(existing).unwrap_or_else(|_| existing.to_path_buf());
-        // What follows, `..` and `.` resolved too: `not yet/../../Elsewhere` climbs out.
-        for name in rest.iter().rev() {
-            match name.to_str() {
-                Some("..") => drop(resolved.pop()),
-                Some(".") => {}
-                _ => resolved.push(name),
+                part => {
+                    resolved.push(part);
+                    if let Ok(real) = std::fs::canonicalize(&resolved) {
+                        resolved = real;
+                    }
+                }
             }
         }
         resolved
