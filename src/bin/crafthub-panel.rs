@@ -2911,6 +2911,32 @@ mod tests {
     }
 
     #[test]
+    fn the_apps_not_in_use_are_grouped_by_what_they_wait_for_in_alphabetical_order() {
+        let shared = demo::shared("quiet");
+        let overview = model::overview(&shared.rows, &shared.clients);
+        let groups: Vec<(String, Vec<&str>)> = model::waiting_groups(&overview, false)
+            .into_iter()
+            .map(|(heading, cards)| (heading, cards.iter().map(|card| card.name.as_str()).collect()))
+            .collect();
+        assert_eq!(
+            groups,
+            [
+                ("READY · EACH STARTS WHEN A CHAT NEEDS IT".to_string(), vec!["FigCraft", "PhotoCraft", "VectorCraft", "WordCraft"]),
+                ("OFF · TURN ONE ON TO USE IT".to_string(), vec!["LightCraft"]),
+            ]
+        );
+        // The first run: every app found, in one group.
+        let shared = demo::shared("first-run-found");
+        let overview = model::overview(&shared.rows, &shared.clients);
+        let groups = model::waiting_groups(&overview, true);
+        assert_eq!(groups.len(), 1);
+        let names: Vec<&str> = groups[0].1.iter().map(|card| card.name.as_str()).collect();
+        let mut sorted = names.clone();
+        sorted.sort_by_key(|name| name.to_lowercase());
+        assert_eq!(names, sorted);
+    }
+
+    #[test]
     fn a_client_the_hub_does_not_know_is_shown_by_the_name_it_gives() {
         let mut shared = demo::shared("quiet");
         let status = shared.rows.iter_mut().find(|row| row.app.id == "wordcraft").and_then(|row| row.state.status.as_mut()).expect("WordCraft runs");

@@ -391,14 +391,15 @@ impl Panel {
         } else {
             self.map(ui, overview, room, busy, checks);
         }
-        if !overview.not_in_use.is_empty() {
+        // The apps not in use, by what they wait for, each group in alphabetical order: only the
+        // ready ones start when a chat needs them.
+        let columns = if room == Room::Small { 1 } else { 3 };
+        for (heading, cards) in model::waiting_groups(overview, self.first_run) {
             ui.add_space(18.0);
-            let heading = if self.first_run { tr!("FOUND ON THIS COMPUTER") } else { tr!("NOT IN USE · EACH STARTS WHEN A CHAT NEEDS IT") };
             ui.label(caption(&heading));
             ui.add_space(4.0);
-            let columns = if room == Room::Small { 1 } else { 3 };
             let width = ((ui.available_width() - (columns - 1) as f32 * 12.0) / columns as f32).floor();
-            for line in overview.not_in_use.chunks(columns) {
+            for line in cards.chunks(columns) {
                 let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
                 for (i, card) in line.iter().enumerate() {
                     let place = Rect::from_min_size(pos2(row.left() + i as f32 * (width + 12.0), row.top()), vec2(width, 56.0));

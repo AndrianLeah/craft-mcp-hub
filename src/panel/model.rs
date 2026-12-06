@@ -218,6 +218,27 @@ pub fn overview(rows: &[Row], clients: &[ClientRow]) -> Overview {
     overview
 }
 
+/// The apps not in use, in groups by what they wait for, each with its heading and in alphabetical
+/// order: ready (they start when a chat needs them), off, and not added yet. On the first run
+/// every app is new: one group of the apps found.
+pub fn waiting_groups(overview: &Overview, first_run: bool) -> Vec<(String, Vec<&Card>)> {
+    fn sorted(mut cards: Vec<&Card>) -> Vec<&Card> {
+        cards.sort_by_key(|card| card.name.to_lowercase());
+        cards
+    }
+    let all: Vec<&Card> = overview.not_in_use.iter().collect();
+    if first_run {
+        return vec![(tr!("FOUND ON THIS COMPUTER"), sorted(all))];
+    }
+    let of = |states: &[CardState]| sorted(all.iter().copied().filter(|card| states.contains(&card.state)).collect());
+    let groups = vec![
+        (tr!("READY · EACH STARTS WHEN A CHAT NEEDS IT"), of(&[CardState::Ready, CardState::Starting])),
+        (tr!("OFF · TURN ONE ON TO USE IT"), of(&[CardState::Off, CardState::Elsewhere, CardState::Failed, CardState::Working, CardState::Idle])),
+        (tr!("NOT ADDED · INSTALLED, NOT IN THE HUB YET"), of(&[CardState::New])),
+    ];
+    groups.into_iter().filter(|(_, cards)| !cards.is_empty()).collect()
+}
+
 /// The headline over the overview: who is working in how many apps, in words.
 pub fn headline(overview: &Overview) -> String {
     let working = overview.assistants.iter().filter(|assistant| !assistant.apps.is_empty()).count();
