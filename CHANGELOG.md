@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.1
+
+- **Apps you uninstall leave the panel.** An app uninstalled after it was added to the hub stayed among the ready apps, with a *Turn off* button, as if nothing had changed. Now it waits with the apps not installed, on the overview and in Details, and comes back as it was if you install it again. One uninstalled while it was on, that an AI client still has, is shown as something to fix ("TextureCraft is uninstalled but still in Claude Desktop"), with *Turn off* to take it out of that client, as its chats there can't start it; `crafthub list` says so too, with the command to run. *Turn all on* no longer counts apps that are gone.
+
 ## 1.0.0
 
 The first stable version. The apps share one engine each, among every AI chat, and stop when nothing uses them; two chats can work apart on private engines; an assistant can drive an app in its window; and a new control panel shows who is using what, at a glance.
