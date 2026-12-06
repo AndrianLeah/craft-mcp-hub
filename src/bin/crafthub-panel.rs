@@ -752,7 +752,7 @@ fn run(job: Job, shared: &Mutex<Shared>, ctx: &egui::Context) {
             // The launcher's newest list first, in case an app joined it; offline, the one there is.
             let _ = catalog::update();
             refresh(shared);
-            let found = lock(shared).rows.iter().filter(|r| r.app.available() || r.app.configured).count();
+            let found = lock(shared).rows.iter().filter(|r| model::present(r)).count();
             let note = match found {
                 0 => Note::plain(tr!("No ArtCraft app found yet."), tr!("Install one with the ArtCraft launcher, then look again.")),
                 n => Note::done(tr!("Found {apps}.", apps = apps(n)), ""),
@@ -2358,13 +2358,12 @@ impl Panel {
             shared.checks.retain(|_, check| check.at.elapsed() < Duration::from_secs(90));
             (shared.rows.clone(), shared.loaded, shared.clients.clone(), shared.note.clone(), shared.busy.clone(), shared.checks.clone())
         };
-        let present: Vec<&Row> = rows.iter().filter(|r| r.app.available() || r.app.configured).collect();
-        let new_apps = present.iter().filter(|r| r.state.kind == StateKind::New).count();
-        // The first run: apps found, and none added yet.
-        self.first_run = loaded && new_apps >= 2 && present.iter().all(|row| !row.app.configured);
+        let new_apps = rows.iter().filter(|r| model::present(r) && r.state.kind == StateKind::New).count();
+        // The first run: apps found, and none added yet (not even one uninstalled since).
+        self.first_run = loaded && new_apps >= 2 && rows.iter().all(|row| !row.app.configured);
         let overview = model::overview(&rows, &client_rows);
         let newer = if self.newer_dismissed { None } else { lock(&self.shared).newer.clone() };
-        let has_apps = !present.is_empty();
+        let has_apps = rows.iter().any(model::present);
 
         let small = ctx.screen_rect().width() < 600.0;
         let (side, top) = if small { (16, 14) } else { (24, 16) };
@@ -2431,6 +2430,8 @@ mod demo {
         library: Option<&'static str>,
         stale: bool,
         missing_from: &'static [&'static str],
+        /// Uninstalled (`kind` NotInstalled) while it was on: the clients that still have it.
+        left_in: &'static [&'static str],
         free_port: Option<u16>,
         /// What a check found: whether it answered, in a few words.
         check: Option<(bool, &'static str)>,
@@ -2460,6 +2461,7 @@ mod demo {
         library: None,
         stale: false,
         missing_from: &[],
+        left_in: &[],
         free_port: None,
         check: None,
         live: None,
@@ -2480,6 +2482,22 @@ mod demo {
     const DESKTOP: Option<&[&str]> = Some(&["C:\\Users\\Public\\Desktop\\Designs"]);
     const MUSIC: Option<&[&str]> = Some(&["C:\\Users\\Public\\Music"]);
     const NEW: Made = Made { kind: StateKind::New, detail: "installed, not added yet", ..APP };
+
+    /// Two apps uninstalled after they were added: one no AI client has any more, one Claude
+    /// Desktop still has.
+    const UNINSTALLED: &[Made] = &[
+        Made { id: "photocraft", port: 7801, roots: PICTURES, sessions: 1, chats: &[(CLAUDE_CODE, true, 0)], activity: "busy", minutes: 12, ..APP },
+        Made { id: "vectorcraft", port: 7802, kind: StateKind::Off, ..APP },
+        Made { id: "cadcraft", port: 7816, kind: StateKind::NotInstalled, detail: "its command-line tool is gone", ..APP },
+        Made {
+            id: "texturecraft",
+            port: 7817,
+            kind: StateKind::NotInstalled,
+            detail: "its command-line tool is gone, but it is still in Claude Desktop: `crafthub off texturecraft` takes it out",
+            left_in: &["Claude Desktop"],
+            ..APP
+        },
+    ];
 
     /// A busy afternoon: three assistants in four apps, one app that failed and one that isn't in
     /// every assistant yet.
@@ -2691,6 +2709,7 @@ mod demo {
             stale: false,
             partial: None,
             missing_from: Vec::new(),
+            left_in: Vec::new(),
         }
     }
 
@@ -2804,6 +2823,10 @@ mod demo {
                 state.library = made.library.map(str::to_string);
                 state.stale = made.stale;
                 state.missing_from = made.missing_from.to_vec();
+                state.left_in = made.left_in.to_vec();
+                if made.kind == StateKind::NotInstalled {
+                    (app.cli, app.fetchable) = (None, false);
+                }
                 if made.kind == StateKind::On || made.live.is_some() || !made.chats.is_empty() {
                     state.status = Some(status(&app.id, made));
                 }
@@ -2833,6 +2856,7 @@ mod demo {
             "quiet" => (QUIET, ABSENT),
             "many" | "many-details" => (MANY, &[]),
             "crowded" => (CROWDED, &[]),
+            "uninstalled" => (UNINSTALLED, &["filmcraft", "anicraft"]),
             _ => (MAIN, ABSENT),
         };
         let checks = made
@@ -3148,6 +3172,25 @@ mod tests {
         cards.iter().map(|card| card.name.as_str()).collect()
     }
 
+    /// An app uninstalled after it was added waits with the apps not installed; one an AI client
+    /// still has is on the map with what to do, and said in words at the top.
+    #[test]
+    fn an_uninstalled_app_is_shown_only_while_a_client_still_has_it() {
+        let shared = demo::shared("uninstalled");
+        let overview = model::overview(&shared.rows, &shared.clients);
+        let absent: Vec<&str> = overview.not_installed.iter().map(|(name, _)| name.as_str()).collect();
+        assert!(absent.contains(&"CADCraft") && !absent.contains(&"TextureCraft"), "{absent:?}");
+        assert_eq!(names(&overview.in_use), ["PhotoCraft", "TextureCraft"]);
+        assert_eq!(names(&overview.not_in_use), ["VectorCraft"]);
+        let texturecraft = &overview.in_use[1];
+        assert_eq!(texturecraft.state, model::CardState::Uninstalled);
+        assert_eq!(texturecraft.problem, Some(model::Problem::Uninstalled(vec!["Claude Desktop"])));
+        assert_eq!(model::fix_words(texturecraft.problem.as_ref().unwrap()), "Turn off");
+        assert_eq!(model::in_words(&overview), "TextureCraft is uninstalled but still in Claude Desktop.");
+        let present: Vec<&str> = shared.rows.iter().filter(|row| model::present(row)).map(|row| row.app.name.as_str()).collect();
+        assert_eq!(present, ["PhotoCraft", "VectorCraft", "TextureCraft"]);
+    }
+
     #[test]
     fn the_overview_shows_who_is_using_what() {
         let shared = demo::shared("readme");
@@ -3297,7 +3340,7 @@ mod tests {
             let mut ids: Vec<String> = shared
                 .rows
                 .iter()
-                .filter(|row| row.app.available() || row.app.configured)
+                .filter(|row| model::present(row))
                 .filter(|row| model::shows(row, &overview, states, search, &by))
                 .map(|row| row.app.id.clone())
                 .collect();
