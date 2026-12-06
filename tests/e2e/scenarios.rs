@@ -252,12 +252,15 @@ fn two_sessions_share_one_engine() {
         ]
     );
 
+    // b starts working once a has: it is told so once, then goes on. (A call of a's that is only
+    // sent may not have reached the server yet, so a's work is a finished call.)
+    a.tool("echo", json!({ "text": "working" }));
+    told_another_is_working(&mut b);
+
     // The same id from both sessions at once. The engine sees two different ids, and each answer
     // goes back to the session that asked, under the id it asked with. (The engine keeps both
     // answers until it has both requests, then answers the later one first.)
     a.send(&rendezvous("same", "from a"));
-    // b starts working while a is: it is told so once, then goes on.
-    told_another_is_working(&mut b);
     b.send(&rendezvous("same", "from b"));
     let answer_a = a.answer(&json!("same"));
     let answer_b = b.answer(&json!("same"));
