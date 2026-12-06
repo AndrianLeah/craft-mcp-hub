@@ -2134,7 +2134,8 @@ impl eframe::App for Panel {
 /// or `dark` draws it in that theme.
 ///
 /// The scenes: `main` (a busy afternoon, with the update notice), `readme` (the same without it,
-/// whose version numbers would soon be out of date), `quiet` (nobody using the apps), `details`
+/// whose version numbers would soon be out of date), `quiet` (nobody using the apps), `many`
+/// (thirteen apps in use by five assistants, one window failing), `details`
 /// (the Details tab), `menu` (the hub's ··· open), `assistant` (an assistant's menu, its lines
 /// standing out), `app-menu` (an app's ··· in Details), `absent` (the apps that aren't installed,
 /// unfolded), `rows-1` and `rows-2` (more states an app can be in), `first-run-looking`,
@@ -2210,6 +2211,8 @@ mod demo {
     const CLAUDE_CODE: &str = "claude-code 2.1.4";
     const CLAUDE_DESKTOP: &str = "claude-ai 0.14.10";
     const CODEX: &str = "codex-mcp-client 0.46.0";
+    const VS_CODE: &str = "Visual Studio Code 1.105.0";
+    const CURSOR: &str = "cursor-vscode 1.7.0";
 
     const PICTURES: Option<&[&str]> = Some(&["C:\\Users\\Public\\Pictures"]);
     const DOCUMENTS: Option<&[&str]> = Some(&["C:\\Users\\Public\\Documents"]);
@@ -2259,6 +2262,52 @@ mod demo {
         Made { id: "vectorcraft", port: 7802, roots: DOCUMENTS, kind: StateKind::Ready, ..APP },
         Made { id: "lightcraft", port: 7803, kind: StateKind::Off, ..APP },
         Made { id: "gridcraft", port: 7808, ..NEW },
+    ];
+
+    /// A busy day for every app and five assistants: how the map holds up with many lines.
+    const MANY: &[Made] = &[
+        Made {
+            id: "photocraft",
+            port: 7801,
+            sessions: 3,
+            chats: &[(CLAUDE_CODE, true, 0), (CLAUDE_DESKTOP, true, 0), (CURSOR, false, 200)],
+            activity: "busy",
+            minutes: 70,
+            ..APP
+        },
+        Made { id: "vectorcraft", port: 7802, sessions: 2, chats: &[(CLAUDE_CODE, true, 0), (VS_CODE, false, 600)], activity: "steady", minutes: 44, ..APP },
+        Made { id: "filmcraft", port: 7811, sessions: 1, chats: &[(CODEX, true, 0)], activity: "busy", minutes: 12, ..APP },
+        Made {
+            id: "lightcraft",
+            port: 7803,
+            sessions: 1,
+            chats: &[(CLAUDE_DESKTOP, false, 900)],
+            library: Some("D:\\Photos\\Holidays 2026"),
+            activity: "earlier",
+            minutes: 33,
+            ..APP
+        },
+        Made { id: "pdfcraft", port: 7804, sessions: 2, chats: &[(CLAUDE_CODE, true, 0), (CODEX, false, 60)], activity: "busy", minutes: 25, ..APP },
+        Made { id: "effectcraft", port: 7813, sessions: 1, chats: &[(VS_CODE, true, 0)], activity: "steady", minutes: 9, ..APP },
+        Made { id: "designcraft", port: 7809, sessions: 2, chats: &[(CLAUDE_CODE, false, 300), (CURSOR, true, 0)], activity: "earlier", minutes: 51, ..APP },
+        Made { id: "figcraft", port: 7805, sessions: 2, chats: &[(CLAUDE_CODE, true, 0), (CODEX, true, 0)], activity: "busy", minutes: 80, ..APP },
+        Made {
+            id: "figcraft",
+            live: Some(7705),
+            port: 7905,
+            kind: StateKind::Error,
+            tip: "The app closed while it was in use.",
+            sessions: 1,
+            chats: &[(CLAUDE_DESKTOP, false, 30)],
+            ..APP
+        },
+        Made { id: "wordcraft", port: 7806, sessions: 2, chats: &[(CLAUDE_DESKTOP, true, 0), (VS_CODE, false, 120)], activity: "busy", minutes: 18, ..APP },
+        Made { id: "soundcraft", port: 7810, sessions: 1, chats: &[(CURSOR, false, 400)], activity: "earlier", minutes: 40, ..APP },
+        Made { id: "deckcraft", port: 7807, sessions: 1, chats: &[(CLAUDE_CODE, true, 0)], activity: "steady", minutes: 6, ..APP },
+        Made { id: "gridcraft", port: 7808, sessions: 2, chats: &[(CODEX, true, 0), (CLAUDE_DESKTOP, false, 240)], activity: "busy", minutes: 15, ..APP },
+        Made { id: "solidcraft", port: 7812, sessions: 1, chats: &[(CURSOR, true, 0)], activity: "steady", minutes: 22, ..APP },
+        Made { id: "anicraft", port: 7814, kind: StateKind::Ready, ..APP },
+        Made { id: "cadcraft", port: 7815, kind: StateKind::Off, ..APP },
     ];
 
     /// The same apps with nobody using them.
@@ -2496,6 +2545,7 @@ mod demo {
             "first-run-found" => (FOUND, &[]),
             "live" => (LIVE, &[]),
             "quiet" => (QUIET, ABSENT),
+            "many" => (MANY, &[]),
             _ => (MAIN, ABSENT),
         };
         let checks = made
@@ -2538,6 +2588,7 @@ mod demo {
         let (found, on): (&[&str], &[&str]) = match scene {
             "clients-none" => (&[], &[]),
             "clients-gone" => (&["claude-code"], &["claude-code", "cursor"]),
+            "many" => (&["claude-code", "claude-desktop", "vscode", "codex", "cursor"], &["claude-code", "claude-desktop", "codex", "vscode", "cursor"]),
             "clients-many" | "clients-hidden" => (
                 &["claude-code", "claude-desktop", "vscode", "codex", "gemini-cli", "antigravity", "copilot-cli"],
                 &["claude-code", "claude-desktop", "vscode", "codex", "antigravity", "copilot-cli", "zed"],
@@ -2829,6 +2880,60 @@ mod tests {
         let overview = model::overview(&chat(true), &shared.clients);
         assert_eq!(names(&overview.in_use), ["WordCraft"]);
         assert_eq!(model::headline(&overview), "1 assistant is working in 1 app");
+    }
+
+    #[test]
+    fn an_app_s_window_failing_shows_on_its_card_with_its_fix() {
+        let shared = demo::shared("many");
+        let overview = model::overview(&shared.rows, &shared.clients);
+        let figcraft = overview.in_use.iter().find(|card| card.name == "FigCraft").expect("FigCraft is in use");
+        // Its engine works; its window doesn't, and the fix restarts the window's server.
+        assert_eq!(figcraft.state, model::CardState::Working);
+        assert!(figcraft.in_window && matches!(figcraft.problem, Some(model::Problem::Failed(_))));
+        assert_eq!(figcraft.fix_id, "figcraft-live");
+        assert_eq!(model::card_problem_words(figcraft).as_deref(), Some("Not working, in its window"));
+        assert_eq!(model::in_words(&overview), "FigCraft in its window isn't working.");
+        // Every chat on it, the window's too, and every assistant with the apps it uses.
+        assert_eq!(figcraft.chats.len(), 3);
+        assert_eq!(overview.in_use.len(), 13);
+        assert_eq!(overview.assistants.len(), 5);
+        assert_eq!(overview.problems(), 1);
+    }
+
+    #[test]
+    fn the_same_problem_on_several_apps_is_said_once() {
+        let mut shared = demo::shared("readme");
+        for row in shared.rows.iter_mut().filter(|row| matches!(row.app.id.as_str(), "photocraft" | "figcraft")) {
+            row.state.missing_from = vec!["Codex"];
+        }
+        let overview = model::overview(&shared.rows, &shared.clients);
+        assert_eq!(model::in_words(&overview), "PhotoCraft, FigCraft and WordCraft aren't added to Codex yet and PdfCraft isn't working.");
+    }
+
+    #[test]
+    fn the_apps_not_in_use_are_grouped_by_what_they_wait_for_in_alphabetical_order() {
+        let shared = demo::shared("quiet");
+        let overview = model::overview(&shared.rows, &shared.clients);
+        let groups: Vec<(String, Vec<&str>)> = model::waiting_groups(&overview, false)
+            .into_iter()
+            .map(|(heading, cards)| (heading, cards.iter().map(|card| card.name.as_str()).collect()))
+            .collect();
+        assert_eq!(
+            groups,
+            [
+                ("READY · EACH STARTS WHEN A CHAT NEEDS IT".to_string(), vec!["FigCraft", "PhotoCraft", "VectorCraft", "WordCraft"]),
+                ("OFF · TURN ONE ON TO USE IT".to_string(), vec!["LightCraft"]),
+            ]
+        );
+        // The first run: every app found, in one group.
+        let shared = demo::shared("first-run-found");
+        let overview = model::overview(&shared.rows, &shared.clients);
+        let groups = model::waiting_groups(&overview, true);
+        assert_eq!(groups.len(), 1);
+        let names: Vec<&str> = groups[0].1.iter().map(|card| card.name.as_str()).collect();
+        let mut sorted = names.clone();
+        sorted.sort_by_key(|name| name.to_lowercase());
+        assert_eq!(names, sorted);
     }
 
     #[test]

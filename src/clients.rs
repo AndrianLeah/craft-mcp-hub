@@ -268,6 +268,8 @@ pub fn identify(client_info: &str) -> Option<&'static str> {
     const NAMES: &[(&str, &str)] = &[
         ("claude-code", CLAUDE_CODE),
         ("claude code", CLAUDE_CODE),
+        // The Claude desktop app's agent sessions: "local-agent-mode-<server>".
+        ("local-agent-mode", "claude-desktop"),
         // Cursor calls itself "cursor-vscode": before VS Code.
         ("cursor", "cursor"),
         // Claude Desktop is "claude-ai".
@@ -912,6 +914,7 @@ mod tests {
     fn a_session_s_client_is_known_by_the_name_it_gives() {
         assert_eq!(identify("claude-code 2.1.4"), Some(CLAUDE_CODE));
         assert_eq!(identify("claude-ai 0.1.0"), Some("claude-desktop"));
+        assert_eq!(identify("local-agent-mode-figcraft 1.0.0"), Some("claude-desktop"));
         assert_eq!(identify("codex-mcp-client 0.46.0"), Some("codex"));
         assert_eq!(identify("Visual Studio Code 1.105.0"), Some("vscode"));
         assert_eq!(identify("cursor-vscode 1.0.0"), Some("cursor"));

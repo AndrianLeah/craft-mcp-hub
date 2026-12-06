@@ -349,12 +349,27 @@ binary = "../../bin/sh"
         saved.to_string()
     }
 
-    /// An empty folder of the test's own.
-    fn folder(name: &str) -> PathBuf {
+    /// An empty folder of the test's own, deleted when the test is done with it.
+    struct Folder(PathBuf);
+
+    impl std::ops::Deref for Folder {
+        type Target = Path;
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn folder(name: &str) -> Folder {
         let dir = std::env::temp_dir().join(format!("crafthub-catalog-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        dir
+        Folder(dir)
     }
 
     #[test]
@@ -487,7 +502,6 @@ binary = "../../bin/sh"
         // The same files are refused under the launcher's own key.
         let catalog = load_signed(std::slice::from_ref(&launcher), &downloaded, pinned_key());
         assert_eq!(catalog.source, "the snapshot built into the hub");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
