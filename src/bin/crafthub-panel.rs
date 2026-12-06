@@ -103,8 +103,8 @@ enum Look {
     Primary,
     /// Turning something on: a jade outline.
     Outline,
-    /// Confirming in a window: ivory.
-    Confirm,
+    /// A button in a window over the panel, to cancel or close: a shade apart from the window.
+    Raised,
     /// Uninstalling, once asked: solid red.
     Danger,
     /// On the jade band: a shade deeper than it.
@@ -125,8 +125,8 @@ impl Look {
             (Look::Primary, true) => (p.jade_hover, none, theme::INK),
             (Look::Outline, false) => (p.wash, none, p.jade_text),
             (Look::Outline, true) => (p.wash_hover, none, p.jade_text),
-            (Look::Confirm, false) => (p.strong, none, p.window),
-            (Look::Confirm, true) => (p.strong_hover, none, p.window),
+            (Look::Raised, false) => (p.raised, none, p.text),
+            (Look::Raised, true) => (p.raised_hover, none, p.strong),
             (Look::Danger, false) => (p.red, none, p.window),
             (Look::Danger, true) => (p.red_hover, none, p.window),
             (Look::OnBand, false) => (theme::BAND_SOFT, none, theme::INK),
@@ -135,6 +135,11 @@ impl Look {
             (Look::Ink, true) => (Color32::from_rgb(0x22, 0x22, 0x24), none, theme::IVORY),
         }
     }
+}
+
+/// A window's button: a little taller and wider than a row's.
+fn window_button(text: impl Into<String>, look: Look) -> Flat {
+    Flat::new(text, look).height(32.0).padding(16.0)
 }
 
 /// A flat button. Painted here rather than by egui's own, which keeps a set fill and text colour
@@ -1193,9 +1198,12 @@ impl Panel {
                 _ => tr!("{name} doesn't answer", name = name),
             };
             let about = if problems.len() == 1 { tr!("One thing to fix.") } else { tr!("{n} things to fix.", n = problems.len()) };
-            (Some(Badge::Problem), title, about)
+            // What needs the person (a client without it, older settings) is amber, as on its card;
+            // what failed is red.
+            let needs_you = problems.iter().all(|check| check.mark != Mark::Fail && matches!(check.topic, Topic::Client | Topic::Settings));
+            (Some(if needs_you { Badge::Notice } else { Badge::Problem }), title, about)
         } else if !view.on {
-            (None, tr!("{name} is off", name = name), tr!("Turn it on to use it in your AI clients."))
+            (Some(Badge::Off), tr!("{name} is off", name = name), tr!("Turn it on to use it in your AI clients."))
         } else if server_up {
             (Some(Badge::Good), tr!("{name} is working", name = name), tr!("AI sessions you open now connect to it."))
         } else {
@@ -1204,6 +1212,7 @@ impl Panel {
 
         let mut close = false;
         let mut fix_clicked: Option<Job> = None;
+        let mut turn_on = false;
         let shown = modal(ctx, "diagnosis", DIAGNOSE_WIDTH, |ui| {
             close |= modal_head(ui, badge, &title, &about, true);
             list_box(ui, |ui| {
@@ -1255,14 +1264,12 @@ impl Panel {
                     advice.push(tr!("AI sessions that were open while it wasn't working need to be restarted to reconnect."));
                 }
                 if !advice.is_empty() {
-                    ui.add_space(4.0);
-                    ui.label(RichText::new(advice.join(" ")).color(th().text));
+                    ui.add(egui::Label::new(RichText::new(advice.join(" ")).color(th().text)).wrap());
                 }
             }
             if self.show_report {
                 if let Some(report) = &view.report {
-                    ui.add_space(4.0);
-                    egui::Frame::new().fill(th().deep).corner_radius(8).inner_margin(Margin::same(10)).show(ui, |ui| {
+                    egui::Frame::new().fill(th().window).corner_radius(10).inner_margin(Margin::symmetric(14, 12)).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         egui::ScrollArea::both().max_height(220.0).show(ui, |ui| {
                             ui.add(egui::Label::new(RichText::new(report).monospace().size(11.5).color(th().text)).extend());
@@ -1270,32 +1277,48 @@ impl Panel {
                     });
                 }
             }
-            ui.add_space(8.0);
+            // The last line: the report's link, and the buttons. An app that is off has Turn on.
             let toggle = if self.show_report { tr!("Hide the full report") } else { tr!("Show the full report") };
-            let width = |text: &str| ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(BODY_SIZE), th().text).size().x;
-            let second = if !running && problems.is_empty() { tr!("Close") } else { tr!("Check again") };
-            let stacked = width(&toggle) + width(&second) + width(&tr!("Copy report")) + 2.0 * 24.0 + 3.0 * 8.0 > ui.available_width();
-            if stacked && ui.add_enabled_ui(!running, |ui| quiet_link(ui, &toggle)).inner.clicked() {
+            let settled = !running && problems.is_empty();
+            let off = settled && !view.on;
+            let buttons = match (settled, off) {
+                (true, true) => [tr!("Close"), tr!("Turn on")],
+                (true, false) => [tr!("Copy report"), tr!("Close")],
+                _ => [tr!("Copy report"), tr!("Check again")],
+            };
+            let stacked = !foot_fits(ui, &toggle, &[&buttons[0], &buttons[1]]);
+            if stacked && ui.add_enabled_ui(!running, |ui| window_link(ui, &toggle)).inner.clicked() {
                 self.show_report = !self.show_report;
             }
             ui.horizontal(|ui| {
-                if !stacked && ui.add_enabled_ui(!running, |ui| quiet_link(ui, &toggle)).inner.clicked() {
+                if !stacked && ui.add_enabled_ui(!running, |ui| window_link(ui, &toggle)).inner.clicked() {
                     self.show_report = !self.show_report;
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    if !running && problems.is_empty() {
-                        close |= ui.add(Flat::new(tr!("Close"), Look::Plain)).clicked();
-                    } else if ui.add_enabled(!running && !busy, Flat::new(tr!("Check again"), Look::Plain)).clicked() {
+                    if off {
+                        turn_on = ui.add_enabled(!busy, window_button(tr!("Turn on"), Look::Primary)).clicked();
+                        close |= ui.add(window_button(tr!("Close"), Look::Raised)).clicked();
+                        return;
+                    }
+                    if settled {
+                        close |= ui.add(window_button(tr!("Close"), Look::Raised)).clicked();
+                    } else if ui.add_enabled(!running && !busy, window_button(tr!("Check again"), Look::Raised)).clicked() {
                         self.diagnose(&view.id);
                     }
-                    if ui.add_enabled(!running, Flat::new(tr!("Copy report"), Look::Plain)).clicked() {
+                    if ui.add_enabled(!running, window_button(tr!("Copy report"), Look::Raised)).clicked() {
                         ctx.copy_text(view.report.clone().unwrap_or_default());
                         lock(&self.shared).note = Some(Note::done(tr!("Report copied."), tr!("Paste it wherever you ask for help.")));
                     }
                 });
             });
         });
+        if turn_on {
+            // Turned on, then checked again.
+            self.send(Job::TurnOn(view.id.clone()));
+            self.diagnose(&view.id);
+            return;
+        }
         if let Some(job) = fix_clicked {
             // Fixed, then checked again.
             self.send(job);
@@ -1322,26 +1345,30 @@ impl Panel {
             let (title, about) = (tr!("Files {name} may use", name = edit.name), tr!("AI clients can open and save files only where you allow it."));
             close |= modal_head(ui, None, &title, &about, true);
             let any = choice(ui, edit.any, &tr!("Any file I can open"), |ui, selected| {
-                ui.label(RichText::new(tr!("Any file I can open")).color(th().text));
-                ui.label(
-                    RichText::new(tr!("An AI client could open or overwrite any of your files with {name}.", name = edit.name))
-                        .size(SMALL_SIZE)
-                        .color(th().amber_text),
+                ui.label(RichText::new(tr!("Any file I can open")).size(14.0).color(th().text));
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(tr!("An AI client could open or overwrite any of your files with {name}.", name = edit.name))
+                            .size(12.5)
+                            .color(th().amber_text),
+                    )
+                    .wrap(),
                 );
                 // It takes one folder only: the drive of the home folder.
                 if selected && edit.every_drive && !edit.several {
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(tr!("{name} takes one folder only, so it is given this drive:", name = edit.name)).size(SMALL_SIZE).color(th().muted),
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(tr!("{name} takes one folder only, so it is given this drive:", name = edit.name)).size(12.5).color(th().muted),
+                        )
+                        .wrap(),
                     );
                     folder_line(ui, &paths::home_drive(), None, false);
                 }
                 // It reads from every drive, but saves into one folder.
                 if selected && edit.single_save && edit.every_drive {
-                    ui.add_space(4.0);
-                    ui.label(RichText::new(tr!("{name} saves into one folder only:", name = edit.name)).size(SMALL_SIZE).color(th().muted));
+                    ui.label(RichText::new(tr!("{name} saves into one folder only:", name = edit.name)).size(12.5).color(th().muted));
                     folder_line(ui, &edit.save, None, false);
-                    if ui.add(Flat::new(tr!("Choose another folder…"), Look::Plain).small()).clicked() {
+                    if ui.add(Flat::new(tr!("Choose another folder…"), Look::Raised).height(26.0).padding(11.0)).clicked() {
                         if let Some(folder) = pick(tr!("The folder the app saves into")) {
                             edit.save = folder;
                         }
@@ -1353,14 +1380,16 @@ impl Panel {
             }
             let only = choice(ui, !edit.any, &tr!("Only these folders"), |ui, selected| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(tr!("Only these folders")).color(th().text));
+                    ui.label(RichText::new(tr!("Only these folders")).size(14.0).color(th().text));
                     let everything = if edit.several { tr!("and everything in them") } else { tr!("and everything in it") };
-                    ui.label(RichText::new(everything).size(SMALL_SIZE).color(th().muted));
+                    ui.label(RichText::new(everything).size(12.5).color(th().muted));
                 });
                 if !selected {
                     return;
                 }
-                ui.add_space(4.0);
+                if edit.folders.is_empty() {
+                    ui.label(RichText::new(tr!("No folder yet: add the first one.")).size(12.5).color(th().muted));
+                }
                 // Of two folders or more, the one it saves into is marked, and another can be.
                 let saving = edit.saving().filter(|_| edit.folders.len() > 1).map(str::to_owned);
                 let mut clicked = None;
@@ -1378,25 +1407,34 @@ impl Panel {
                     None => {}
                 }
                 let add = if edit.several || edit.folders.is_empty() { tr!("+ Add a folder…") } else { tr!("Choose another folder…") };
-                if ui.add(Flat::new(add, Look::Plain).small()).on_hover_text(tr!("Or drop a folder on this window")).clicked() {
-                    if let Some(folder) = pick(tr!("A folder the app may use")) {
-                        edit.add(folder);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    if window_link(ui, &add).clicked() {
+                        if let Some(folder) = pick(tr!("A folder the app may use")) {
+                            edit.add(folder);
+                        }
                     }
-                }
+                    ui.label(RichText::new(tr!("or drop one on this window")).size(12.0).color(th().caption));
+                });
             });
             if only {
                 edit.any = false;
             }
-            ui.add_space(8.0);
+            let note = if edit.running { tr!("{name} restarts to apply it.", name = edit.name) } else { String::new() };
+            let stacked = !foot_fits(ui, &note, &[&tr!("Cancel"), &tr!("Save")]);
+            let say = |ui: &mut Ui| drop(ui.add(egui::Label::new(RichText::new(&note).size(12.5).color(th().muted)).wrap()));
+            if stacked && !note.is_empty() {
+                say(ui);
+            }
             ui.horizontal(|ui| {
-                if edit.running {
-                    ui.label(RichText::new(tr!("{name} restarts to apply it.", name = edit.name)).size(SMALL_SIZE).color(th().muted));
+                if !stacked && !note.is_empty() {
+                    say(ui);
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     let ready = edit.any || !edit.folders.is_empty();
-                    save = ui.add_enabled(!busy && ready, Flat::new(tr!("Save"), Look::Confirm)).clicked();
-                    close |= ui.add(Flat::new(tr!("Cancel"), Look::Plain)).clicked();
+                    save = ui.add_enabled(!busy && ready, window_button(tr!("Save"), Look::Primary)).clicked();
+                    close |= ui.add(window_button(tr!("Cancel"), Look::Raised)).clicked();
                 });
             });
         });
@@ -1426,25 +1464,26 @@ impl Panel {
                 if drop_zone(ui, hovering) {
                     form.pick();
                 }
-                ui.label(RichText::new(tr!("It's the file whose name ends in -cli, next to the app's main program.")).size(SMALL_SIZE).color(th().muted));
+                ui.add(
+                    egui::Label::new(RichText::new(tr!("It's the file whose name ends in -cli, next to the app's main program.")).size(12.5).color(th().muted))
+                        .wrap(),
+                );
             } else {
                 if chosen_file(ui, &form.cli, recognized) {
                     form.pick();
                 }
-                ui.add_space(4.0);
-                ui.columns(2, |columns| {
-                    columns[0].label(RichText::new(tr!("Name")).size(SMALL_SIZE).color(th().muted));
-                    columns[0].add(egui::TextEdit::singleline(&mut form.name).margin(Margin::symmetric(10, 7)).desired_width(f32::INFINITY));
-                    columns[1].label(RichText::new(tr!("Name the AI clients see")).size(SMALL_SIZE).color(th().muted));
-                    columns[1].add(
-                        egui::TextEdit::singleline(&mut form.id)
-                            .font(FontId::monospace(BODY_SIZE))
-                            .margin(Margin::symmetric(10, 7))
-                            .desired_width(f32::INFINITY),
-                    );
-                    let color = if form.id.is_empty() || valid_id(&form.id) { th().caption } else { th().red };
-                    columns[1].label(RichText::new(tr!("lowercase letters, numbers and dashes")).size(SMALL_SIZE).color(color));
-                });
+                // Its names: side by side, or one over the other in a narrow window.
+                let hint = tr!("lowercase letters, numbers and dashes");
+                let hint_color = if form.id.is_empty() || valid_id(&form.id) { th().caption } else { th().red_text };
+                if ui.available_width() < 440.0 {
+                    window_field(ui, &tr!("Name"), &mut form.name, false, None);
+                    window_field(ui, &tr!("Name the AI clients see"), &mut form.id, true, Some((&hint, hint_color)));
+                } else {
+                    ui.columns(2, |columns| {
+                        window_field(&mut columns[0], &tr!("Name"), &mut form.name, false, None);
+                        window_field(&mut columns[1], &tr!("Name the AI clients see"), &mut form.id, true, Some((&hint, hint_color)));
+                    });
+                }
                 if fold(ui, form.more, &tr!("More options"), &tr!("how to start it, where it lists recent libraries")) {
                     form.more = !form.more;
                 }
@@ -1465,19 +1504,19 @@ impl Panel {
                         ui.add(
                             egui::TextEdit::singleline(&mut form.settings)
                                 .hint_text(tr!("where a photo app lists its recent libraries"))
-                                .margin(Margin::symmetric(10, 7))
+                                .background_color(th().surface)
+                                .margin(Margin::symmetric(12, 9))
                                 .desired_width(260.0),
                         );
                         ui.end_row();
                     });
                 }
             }
-            ui.add_space(8.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 let ready = !form.cli.is_empty() && valid_id(&form.id) && recognized != Some(false);
-                add = ui.add_enabled(!busy && ready, Flat::new(tr!("Add and turn on"), Look::Primary)).clicked();
-                close |= ui.add(Flat::new(tr!("Cancel"), Look::Plain)).clicked();
+                add = ui.add_enabled(!busy && ready, window_button(tr!("Add and turn on"), Look::Primary)).clicked();
+                close |= ui.add(window_button(tr!("Cancel"), Look::Raised)).clicked();
             });
         });
         if add {
@@ -1502,23 +1541,26 @@ impl Panel {
         let (mut close, mut fix, mut diagnose) = (false, false, false);
         let shown = modal(ctx, "failure", FAILURE_WIDTH, |ui| {
             close |= modal_head(ui, Some(Badge::Problem), &failure.title, "", true);
-            egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
-                // Why comes from the hub, in English: translated as shown.
-                ui.label(RichText::new(lang::any(&failure.text)).color(th().text));
-            });
-            ui.add_space(8.0);
+            // Why comes from the hub, in English: translated as shown.
+            ui.add(egui::Label::new(RichText::new(lang::any(&failure.text)).color(th().text)).wrap());
+            let link = if failure.app.is_some() { tr!("Diagnose") } else { String::new() };
+            let close_label = tr!("Close");
+            let mut buttons: Vec<&str> = failure.fix.iter().map(|(label, _)| label.as_str()).collect();
+            buttons.push(&close_label);
+            let stacked = !foot_fits(ui, &link, &buttons);
+            if stacked && !link.is_empty() {
+                diagnose = window_link(ui, &link).clicked();
+            }
             ui.horizontal(|ui| {
-                if failure.app.is_some() {
-                    diagnose = quiet_link(ui, &tr!("Diagnose")).clicked();
+                if !stacked && !link.is_empty() {
+                    diagnose = window_link(ui, &link).clicked();
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     if let Some((label, _)) = &failure.fix {
-                        fix = ui.add(Flat::new(label, Look::Primary)).clicked();
+                        fix = ui.add(window_button(label, Look::Primary)).clicked();
                     }
-                    // Without a fix, closing is what there is to do.
-                    let look = if failure.fix.is_some() { Look::Plain } else { Look::Confirm };
-                    close |= ui.add(Flat::new(tr!("Close"), look)).clicked();
+                    close |= ui.add(window_button(tr!("Close"), Look::Raised)).clicked();
                 });
             });
         });
@@ -1543,10 +1585,17 @@ impl Panel {
         let (mut close, mut confirm) = (false, false);
         let steps = uninstall_steps(summary);
         let shown = modal(ctx, "uninstall", WINDOW_WIDTH, |ui| {
-            close |= modal_head(ui, Some(Badge::Problem), &tr!("Uninstall Craft MCP Hub?"), &tr!("Here is what happens:"), true);
             if steps.is_empty() {
+                close |= modal_head(ui, Some(Badge::Off), &tr!("Uninstall Craft MCP Hub?"), "", true);
                 ui.label(RichText::new(tr!("There is nothing to remove.")).color(th().text));
-            } else {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    close |= ui.add(window_button(tr!("Close"), Look::Raised)).clicked();
+                });
+                return;
+            }
+            // Asking first needs the person: amber; the button that removes is the red one.
+            close |= modal_head(ui, Some(Badge::Notice), &tr!("Uninstall Craft MCP Hub?"), &tr!("Here is what happens:"), true);
+            {
                 list_box(ui, |ui| {
                     for (index, (_, step)) in steps.iter().enumerate() {
                         step_line(ui, LineMark::Number(index + 1), step, th().text);
@@ -1555,13 +1604,20 @@ impl Panel {
                 .on_hover_text(plan.join("\n"));
             }
             step_line(ui, LineMark::Done, &tr!("Your ArtCraft apps and their files stay as they are."), th().text);
-            ui.add_space(4.0);
+            let note = tr!("Open AI sessions lose these servers.");
+            let stacked = !foot_fits(ui, &note, &[&tr!("Cancel"), &tr!("Uninstall")]);
+            let say = |ui: &mut Ui| drop(ui.add(egui::Label::new(RichText::new(&note).size(12.5).color(th().muted)).wrap()));
+            if stacked {
+                say(ui);
+            }
             ui.horizontal(|ui| {
-                ui.label(RichText::new(tr!("Open AI sessions lose these servers.")).size(SMALL_SIZE).color(th().muted));
+                if !stacked {
+                    say(ui);
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    confirm = ui.add_enabled(!busy && !steps.is_empty(), Flat::new(tr!("Uninstall"), Look::Danger)).clicked();
-                    close |= ui.add(Flat::new(tr!("Cancel"), Look::Plain)).clicked();
+                    confirm = ui.add_enabled(!busy, window_button(tr!("Uninstall"), Look::Danger)).clicked();
+                    close |= ui.add(window_button(tr!("Cancel"), Look::Raised)).clicked();
                 });
             });
         });
@@ -1617,7 +1673,12 @@ const FAILURE_WIDTH: f32 = 500.0;
 enum Badge {
     Working,
     Good,
+    /// Something failed: red.
     Problem,
+    /// Something needs the person: amber.
+    Notice,
+    /// It is off.
+    Off,
 }
 
 /// A window over the dimmed panel, `width` wide, or as wide as the panel's window lets it be;
@@ -1627,11 +1688,16 @@ fn modal<R>(ctx: &egui::Context, id: &str, width: f32, add: impl FnOnce(&mut Ui)
     let narrow = screen.width() < width + 32.0;
     let width = width.min(screen.width() - 24.0);
     let margin = if narrow { 18 } else { 24 };
-    let frame = egui::Frame::new().fill(th().surface).stroke(Stroke::new(1.0_f32, th().line)).corner_radius(12).inner_margin(Margin::same(margin));
+    let frame = egui::Frame::new().fill(th().popup).corner_radius(14).inner_margin(Margin::same(margin)).shadow(egui::Shadow {
+        offset: [0, 12],
+        blur: 32,
+        spread: 0,
+        color: th().shadow,
+    });
     let group = egui::Id::new(id).with("dialog");
     let shown = egui::Modal::new(egui::Id::new(id)).frame(frame).backdrop_color(Color32::from_black_alpha(130)).show(ctx, |ui| {
         ui.set_width(width - 2.0 * f32::from(margin));
-        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+        ui.spacing_mut().item_spacing = vec2(8.0, 12.0);
         let ctx = ui.ctx().clone();
         let height = (screen.height() - 2.0 * f32::from(margin) - 32.0).max(120.0);
         accessible_group(&ctx, group, egui::accesskit::Role::Dialog, id, || scroll_up_to(ui, group.with("scroll"), height, add))
@@ -1692,58 +1758,69 @@ fn set_group_bounds(ctx: &egui::Context, id: egui::Id, rect: Rect) {
 fn modal_head(ui: &mut Ui, badge: Option<Badge>, title: &str, about: &str, closable: bool) -> bool {
     let mut close = false;
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 12.0;
+        ui.spacing_mut().item_spacing.x = 14.0;
         if let Some(badge) = badge {
             let (rect, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
             let center = rect.center();
+            let sign = |fill: Color32, color: Color32| {
+                ui.painter().circle_filled(center, 20.0, fill);
+                ui.painter().text(center, egui::Align2::CENTER_CENTER, "!", FontId::proportional(19.0), color);
+            };
             match badge {
                 Badge::Working => {
-                    ui.painter().circle_filled(center, 20.0, th().button);
+                    ui.painter().circle_filled(center, 20.0, th().raised);
                     paint_spinner(ui, center, 9.0, 2.0);
                 }
                 Badge::Good => {
                     ui.painter().circle_filled(center, 20.0, th().wash);
-                    paint_check(ui.painter(), center, 13.0, th().jade_text);
+                    paint_check(ui.painter(), center, 14.0, th().jade_text);
                 }
-                Badge::Problem => {
-                    ui.painter().circle_filled(center, 20.0, th().red_wash);
-                    ui.painter().text(center, egui::Align2::CENTER_CENTER, "!", FontId::proportional(18.0), th().red);
+                Badge::Problem => sign(th().tile_red, th().red_text),
+                Badge::Notice => sign(th().tile_amber, th().amber_text),
+                Badge::Off => {
+                    ui.painter().circle_filled(center, 20.0, th().surface);
+                    ui.painter().circle_stroke(center, 6.0, Stroke::new(1.5_f32, th().caption));
                 }
             }
         }
+        // The title takes what the × leaves it.
+        let room = ui.available_width() - if closable { 42.0 } else { 0.0 };
         ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.set_max_width(room);
+            ui.spacing_mut().item_spacing.y = 3.0;
             // A title alone sits level with the mark.
             if about.is_empty() && badge.is_some() {
                 ui.add_space(8.0);
             }
-            ui.label(RichText::new(title).size(19.0).color(th().strong));
+            ui.add(egui::Label::new(RichText::new(title).size(19.0).color(th().strong)).wrap());
             if !about.is_empty() {
-                ui.label(RichText::new(about).size(12.5).color(th().muted));
+                ui.add(egui::Label::new(RichText::new(about).size(13.0).color(th().muted)).wrap());
             }
         });
         if closable {
             ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                let cross = egui::Label::new(RichText::new("×").size(20.0).color(th().muted)).sense(Sense::click());
-                let cross = ui.add(cross);
+                let (rect, cross) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
                 cross.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tr!("Close")));
+                if cross.hovered() {
+                    ui.painter().rect_filled(rect, CornerRadius::same(7), th().raised);
+                }
+                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "×", FontId::proportional(18.0), th().muted);
                 close = cross.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr!("Close")).clicked();
             });
         }
     });
-    ui.add_space(6.0);
     close
 }
 
-/// The box a window lists its lines in.
+/// The surface a window lists its lines on.
 fn list_box(ui: &mut Ui, add: impl FnOnce(&mut Ui)) -> egui::Response {
     egui::Frame::new()
-        .fill(th().window)
-        .corner_radius(8)
-        .inner_margin(Margin::symmetric(0, 4))
+        .fill(th().surface)
+        .corner_radius(12)
+        .inner_margin(Margin::same(6))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.spacing_mut().item_spacing.y = 2.0;
             add(ui);
         })
         .response
@@ -1754,6 +1831,7 @@ fn list_box(ui: &mut Ui, add: impl FnOnce(&mut Ui)) -> egui::Response {
 enum LineMark {
     Done,
     Failed,
+    /// Needs the person, or something left to do by hand.
     Warned,
     /// Not there or not running, which may be as it should.
     Skipped,
@@ -1762,97 +1840,131 @@ enum LineMark {
     Waiting,
     /// A step to come, by its number.
     Number(usize),
-    /// Something left to do by hand.
-    Arrow,
 }
 
 fn paint_mark(ui: &Ui, center: Pos2, mark: LineMark) {
+    let painter = ui.painter();
     let glyph = |text: &str, size: f32, color: Color32| {
-        ui.painter().text(center, egui::Align2::CENTER_CENTER, text, FontId::proportional(size), color);
+        painter.text(center, egui::Align2::CENTER_CENTER, text, FontId::proportional(size), color);
     };
     match mark {
-        LineMark::Done => paint_check(ui.painter(), center, 10.0, th().jade_text),
-        LineMark::Failed => glyph("×", 16.0, th().red),
-        LineMark::Warned => glyph("!", 14.0, th().amber_text),
-        LineMark::Skipped => glyph("–", 13.0, th().muted),
-        LineMark::Current => glyph("…", 13.0, th().text),
-        LineMark::Waiting => glyph("·", 15.0, th().muted),
-        LineMark::Number(n) => glyph(&n.to_string(), 13.0, th().muted),
-        // Drawn: egui's default fonts have no arrows.
-        LineMark::Arrow => {
-            let stroke = Stroke::new(1.3_f32, th().amber_text);
-            ui.painter().line_segment([center - vec2(5.0, 0.0), center + vec2(5.0, 0.0)], stroke);
-            ui.painter().line_segment([center + vec2(1.5, -3.5), center + vec2(5.0, 0.0)], stroke);
-            ui.painter().line_segment([center + vec2(1.5, 3.5), center + vec2(5.0, 0.0)], stroke);
+        LineMark::Done => paint_check(painter, center, 11.0, th().jade_text),
+        LineMark::Failed => glyph("×", 17.0, th().red_text),
+        LineMark::Warned => glyph("!", 15.0, th().amber_text),
+        LineMark::Skipped => {
+            painter.line_segment([center - vec2(4.5, 0.0), center + vec2(4.5, 0.0)], Stroke::new(1.6_f32, th().caption));
+        }
+        LineMark::Current => paint_spinner(ui, center, 5.5, 1.6),
+        LineMark::Waiting => {
+            painter.circle_stroke(center, 3.5, Stroke::new(1.3_f32, th().caption));
+        }
+        LineMark::Number(n) => {
+            painter.circle_filled(center, 10.0, th().raised);
+            glyph(&n.to_string(), 11.5, th().text);
         }
     }
 }
 
-/// A line of a checklist: its mark, its name, what was found, and the button for its fix, with
-/// the line in red when it failed. Returns whether the button was clicked.
+/// A line of a checklist: its mark, its name, what was found, and the button for its fix; tinted
+/// red when it failed, amber when it needs the person and has a fix. Returns whether the button
+/// was clicked.
 fn check_line(ui: &mut Ui, mark: LineMark, name: &str, found: &str, fix: Option<&str>, busy: bool) -> bool {
-    let height = if fix.is_some() { 44.0 } else { 33.0 };
+    let height = 38.0;
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-    let failed = mark == LineMark::Failed;
-    if failed {
-        ui.painter().rect_filled(rect, CornerRadius::ZERO, th().tile_red);
+    let tint = match mark {
+        LineMark::Failed => Some(th().tile_red),
+        LineMark::Warned if fix.is_some() => Some(th().tile_amber),
+        _ => None,
+    };
+    if let Some(tint) = tint {
+        ui.painter().rect_filled(rect, CornerRadius::same(8), tint);
     }
-    paint_mark(ui, pos2(rect.left() + 20.0, rect.center().y), mark);
+    paint_mark(ui, pos2(rect.left() + 18.0, rect.center().y), mark);
     let (name_color, found_color) = match mark {
-        LineMark::Failed => (th().red, th().red),
+        LineMark::Failed => (th().red_text, th().red_text),
         LineMark::Warned => (th().text, th().amber_text),
         LineMark::Done => (th().text, th().text),
+        LineMark::Waiting => (th().text, th().caption),
         _ => (th().text, th().muted),
     };
+    let name_width = if rect.width() < 440.0 { 96.0 } else { 116.0 };
     let body = line_height(ui, BODY_SIZE);
-    let mut label = cell(ui, rect, 38.0, 116.0, body, Layout::left_to_right(Align::Center));
+    let mut label = cell(ui, rect, 36.0, name_width, body, Layout::left_to_right(Align::Center));
     label.label(RichText::new(name).color(name_color));
     let mut clicked = false;
-    let button = fix.map_or(0.0, |fix| ui.painter().layout_no_wrap(fix.to_string(), FontId::proportional(BODY_SIZE), th().text).size().x + 24.0 + 22.0);
-    let mut value = cell(ui, rect, 160.0, rect.width() - 160.0 - button - 8.0, body, Layout::left_to_right(Align::Center));
+    let button = fix.map_or(0.0, |fix| ui.painter().layout_no_wrap(fix.to_string(), FontId::proportional(BODY_SIZE), th().text).size().x + 22.0 + 8.0);
+    let x = 36.0 + name_width + 10.0;
+    let mut value = cell(ui, rect, x, rect.width() - x - button - 8.0, body, Layout::left_to_right(Align::Center));
     value.label(RichText::new(found).color(found_color)).on_hover_text(found);
     if let Some(fix) = fix {
-        let mut action = cell(ui, rect, rect.width() - button, button - 11.0, height, Layout::right_to_left(Align::Center));
-        clicked = action.add_enabled(!busy, Flat::new(fix, Look::Outline).height(28.0)).clicked();
+        let mut action = cell(ui, rect, rect.width() - button, button - 8.0, height, Layout::right_to_left(Align::Center));
+        clicked = action.add_enabled(!busy, Flat::new(fix, Look::Outline).height(26.0).padding(11.0)).clicked();
     }
     clicked
 }
 
 /// A line that says a step in a sentence, after its mark.
 fn step_line(ui: &mut Ui, mark: LineMark, text: &str, color: Color32) {
-    egui::Frame::new().inner_margin(Margin { left: 12, right: 12, top: 9, bottom: 9 }).show(ui, |ui| {
+    egui::Frame::new().inner_margin(Margin::same(8)).show(ui, |ui| {
         ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 14.0;
-            let (rect, _) = ui.allocate_exact_size(vec2(16.0, line_height(ui, BODY_SIZE)), Sense::hover());
+            ui.spacing_mut().item_spacing.x = 10.0;
+            let (rect, _) = ui.allocate_exact_size(vec2(20.0, line_height(ui, BODY_SIZE)), Sense::hover());
             paint_mark(ui, rect.center(), mark);
             ui.add(egui::Label::new(RichText::new(text).color(color)).wrap());
         });
     });
 }
 
-/// An underlined link in muted text, for what a window also offers.
-fn quiet_link(ui: &mut Ui, text: &str) -> egui::Response {
-    ui.add(egui::Label::new(RichText::new(text).color(th().muted).underline()).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
-/// A choice in a card: a round button, and what `add` says about it. The chosen card is jade.
-/// Returns whether the card was clicked. Only a card not chosen yet can be: sensed over the
-/// chosen card's buttons, which come before it, the card would take their clicks.
-fn choice(ui: &mut Ui, selected: bool, name: &str, add: impl FnOnce(&mut Ui, bool)) -> bool {
-    let (fill, border) = if selected { (th().wash, th().jade) } else { (Color32::TRANSPARENT, th().line_hover) };
-    let card = egui::Frame::new().fill(fill).stroke(Stroke::new(1.0_f32, border)).corner_radius(8).inner_margin(Margin::same(14)).show(ui, |ui| {
+/// Something left to do by hand, in amber, after its mark.
+fn left_to_do(ui: &mut Ui, text: &str) {
+    egui::Frame::new().fill(th().tile_amber).corner_radius(12).inner_margin(Margin { left: 8, right: 14, top: 10, bottom: 10 }).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
-            let (rect, _) = ui.allocate_exact_size(vec2(16.0, line_height(ui, BODY_SIZE)), Sense::hover());
+            let (rect, _) = ui.allocate_exact_size(vec2(20.0, line_height(ui, BODY_SIZE)), Sense::hover());
+            paint_mark(ui, rect.center(), LineMark::Warned);
+            ui.add(egui::Label::new(RichText::new(text).color(th().text)).wrap());
+        });
+    });
+}
+
+/// A link in jade words, as the panel's own, for what a window also offers.
+fn window_link(ui: &mut Ui, text: &str) -> egui::Response {
+    ui.add(egui::Label::new(RichText::new(text).color(th().jade_text)).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// How wide a window's button is, for its words.
+fn window_button_width(ui: &Ui, text: &str) -> f32 {
+    ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(BODY_SIZE), th().text).size().x + 32.0
+}
+
+/// Whether a window's last line holds `note` at the left and these buttons at the right; when it
+/// doesn't, the note goes over them.
+fn foot_fits(ui: &Ui, note: &str, buttons: &[&str]) -> bool {
+    let note = if note.is_empty() { 0.0 } else { ui.painter().layout_no_wrap(note.to_string(), FontId::proportional(BODY_SIZE), th().text).size().x + 16.0 };
+    let buttons: f32 = buttons.iter().map(|text| window_button_width(ui, text) + 8.0).sum();
+    note + buttons <= ui.available_width()
+}
+
+/// A choice in a card: a round button, and what `add` says about it. The chosen card is washed
+/// in jade, the others a shade apart. Returns whether the card was clicked. Only a card not chosen
+/// yet can be: sensed over the chosen card's buttons, which come before it, the card would take
+/// their clicks.
+fn choice(ui: &mut Ui, selected: bool, name: &str, add: impl FnOnce(&mut Ui, bool)) -> bool {
+    let fill = if selected { th().wash } else { th().surface };
+    let card = egui::Frame::new().fill(fill).corner_radius(12).inner_margin(Margin { left: 14, right: 16, top: 14, bottom: 14 }).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            let (rect, _) = ui.allocate_exact_size(vec2(18.0, line_height(ui, 14.0)), Sense::hover());
             if selected {
-                ui.painter().circle_stroke(rect.center(), 7.0, Stroke::new(1.5_f32, th().jade));
+                ui.painter().circle_stroke(rect.center(), 8.0, Stroke::new(1.5_f32, th().jade));
                 ui.painter().circle_filled(rect.center(), 4.0, th().jade);
             } else {
-                ui.painter().circle_stroke(rect.center(), 7.0, Stroke::new(1.5_f32, th().muted));
+                ui.painter().circle_stroke(rect.center(), 8.0, Stroke::new(1.5_f32, th().caption));
             }
             ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 6.0;
+                ui.spacing_mut().item_spacing.y = 8.0;
                 add(ui, selected);
             });
         });
@@ -1875,22 +1987,25 @@ enum FolderClick {
 /// `removable`: with × to take it away.
 fn folder_line(ui: &mut Ui, folder: &str, saving: Option<bool>, removable: bool) -> Option<FolderClick> {
     let mut clicked = None;
-    egui::Frame::new().fill(th().deep).corner_radius(6).inner_margin(Margin::symmetric(12, 1)).show(ui, |ui| {
+    egui::Frame::new().fill(th().popup).corner_radius(8).inner_margin(Margin { left: 12, right: 6, top: 2, bottom: 2 }).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        // Its height when there is no × to give it one.
-        ui.set_min_height(line_height(ui, 16.0));
+        ui.set_min_height(30.0);
         ui.horizontal(|ui| {
+            ui.set_min_height(30.0);
             let mark = saving.map(|here| if here { tr!("saves here") } else { tr!("Save here") });
             let mark_width =
                 mark.as_ref().map_or(0.0, |mark| ui.painter().layout_no_wrap(mark.clone(), FontId::proportional(SMALL_SIZE), th().muted).size().x + 12.0);
-            let room = ui.available_width() - if removable { 24.0 } else { 0.0 } - mark_width;
+            let room = ui.available_width() - if removable { 30.0 } else { 0.0 } - mark_width;
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-            label_up_to(ui, room, RichText::new(folder).color(th().text)).on_hover_text(folder);
+            label_up_to(ui, room, RichText::new(folder).font(FontId::monospace(12.5)).color(th().text)).on_hover_text(folder);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if removable {
-                    let cross = egui::Label::new(RichText::new("×").size(16.0).color(th().muted)).sense(Sense::click());
-                    let cross = ui.add(cross);
+                    let (rect, cross) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
                     cross.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tr!("Take it away")));
+                    if cross.hovered() {
+                        ui.painter().rect_filled(rect, CornerRadius::same(6), th().raised);
+                    }
+                    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "×", FontId::proportional(15.0), th().muted);
                     if cross.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr!("Take it away")).clicked() {
                         clicked = Some(FolderClick::Remove);
                     }
@@ -1912,9 +2027,10 @@ fn folder_line(ui: &mut Ui, folder: &str, saving: Option<bool>, removable: bool)
     clicked
 }
 
-/// A heading that folds what is under it, with a word about what that is. Returns whether it was
-/// clicked.
+/// A heading that folds what is under it, with a word about what that is when there is room.
+/// Returns whether it was clicked.
 fn fold(ui: &mut Ui, open: bool, heading: &str, about: &str) -> bool {
+    let roomy = ui.available_width() >= 440.0;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
         let galley = ui.painter().layout_no_wrap(heading.to_string(), FontId::proportional(BODY_SIZE), th().text);
@@ -1923,72 +2039,102 @@ fn fold(ui: &mut Ui, open: bool, heading: &str, about: &str) -> bool {
         let color = if response.hovered() { th().strong } else { th().text };
         paint_fold(ui.painter(), pos2(rect.left() + 4.0, rect.center().y), open, color);
         ui.painter().galley_with_override_text_color(pos2(rect.left() + 16.0, rect.center().y - galley.size().y / 2.0), galley, color);
-        ui.label(RichText::new(about).size(SMALL_SIZE).color(th().muted));
+        if roomy {
+            ui.label(RichText::new(about).size(SMALL_SIZE).color(th().caption));
+        }
         response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
     })
     .inner
 }
 
-/// Where to drop an app's command-line tool, with a button to choose it instead. Jade while a file
-/// is dragged over the window. Returns whether the button was clicked.
+/// Where to drop an app's command-line tool, with a button to choose it instead. Washed in jade
+/// while a file is dragged over the window. Returns whether the button was clicked.
 fn drop_zone(ui: &mut Ui, hovering: bool) -> bool {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 148.0), Sense::hover());
-    ui.painter().rect_filled(rect, CornerRadius::same(8), if hovering { th().wash } else { th().window });
-    dashed_rect(ui.painter(), rect.shrink(0.5), 8.0, Stroke::new(1.0_f32, if hovering { th().jade } else { th().line_hover }));
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 150.0), Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius::same(12), if hovering { th().wash } else { th().surface });
+    dashed_rect(ui.painter(), rect.shrink(0.5), 12.0, Stroke::new(1.2_f32, if hovering { th().jade } else { th().caption }));
     // An arrow pointing down, into the box.
-    let arrow = pos2(rect.center().x, rect.top() + 46.0);
-    let stroke = Stroke::new(1.3_f32, th().muted);
-    ui.painter().line_segment([arrow - vec2(0.0, 8.0), arrow + vec2(0.0, 8.0)], stroke);
-    ui.painter().line_segment([arrow + vec2(-5.0, 3.0), arrow + vec2(0.0, 8.0)], stroke);
-    ui.painter().line_segment([arrow + vec2(5.0, 3.0), arrow + vec2(0.0, 8.0)], stroke);
-    let below = rect.with_min_y(rect.top() + 62.0).with_max_y(rect.bottom() - 18.0);
+    let arrow = pos2(rect.center().x, rect.top() + 44.0);
+    let stroke = Stroke::new(1.6_f32, if hovering { th().jade } else { th().muted });
+    ui.painter().line_segment([arrow - vec2(0.0, 9.0), arrow + vec2(0.0, 9.0)], stroke);
+    ui.painter().line_segment([arrow + vec2(-6.0, 3.0), arrow + vec2(0.0, 9.0)], stroke);
+    ui.painter().line_segment([arrow + vec2(6.0, 3.0), arrow + vec2(0.0, 9.0)], stroke);
+    let below = rect.with_min_y(rect.top() + 64.0).with_max_y(rect.bottom() - 16.0);
     let mut inside = cell(ui, below, 0.0, rect.width(), below.height(), Layout::top_down(Align::Center));
-    inside.label(RichText::new(tr!("Drop the app's command-line tool here")).color(th().text));
-    inside.add_space(2.0);
-    inside.add(Flat::new(tr!("or choose the file…"), Look::Plain).small()).clicked()
+    inside.spacing_mut().item_spacing.y = 10.0;
+    inside.label(RichText::new(tr!("Drop the app's command-line tool here")).size(14.0).color(th().text));
+    inside.add(Flat::new(tr!("or choose the file…"), Look::Raised).height(26.0).padding(11.0)).clicked()
 }
 
 /// The tool that was dropped or chosen: its name, whether the hub can run it, and where it is,
 /// with a button to choose another. Returns whether that was clicked.
 fn chosen_file(ui: &mut Ui, cli: &str, recognized: Option<bool>) -> bool {
     let path = std::path::Path::new(cli);
-    let file = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_else(|| cli.to_string());
+    let file = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| cli.to_string());
+    let folder = path.parent().map(|folder| folder.display().to_string()).unwrap_or_default();
     egui::Frame::new()
-        .fill(th().window)
-        .corner_radius(8)
-        .inner_margin(Margin::symmetric(14, 10))
+        .fill(th().surface)
+        .corner_radius(12)
+        .inner_margin(Margin::same(14))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;
-                let (rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                let (rect, _) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::hover());
+                let center = rect.center();
                 match recognized {
-                    Some(true) => paint_check(ui.painter(), rect.center(), 10.0, th().jade_text),
-                    Some(false) => drop(ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "×", FontId::proportional(16.0), th().red)),
-                    None => paint_spinner(ui, rect.center(), 6.0, 1.5),
+                    Some(true) => {
+                        ui.painter().circle_filled(center, 15.0, th().wash);
+                        paint_check(ui.painter(), center, 11.0, th().jade_text);
+                    }
+                    Some(false) => {
+                        ui.painter().circle_filled(center, 15.0, th().tile_red);
+                        ui.painter().text(center, egui::Align2::CENTER_CENTER, "×", FontId::proportional(17.0), th().red_text);
+                    }
+                    None => {
+                        ui.painter().circle_filled(center, 15.0, th().raised);
+                        paint_spinner(ui, center, 6.5, 1.6);
+                    }
                 }
+                let change_width = window_button_width(ui, &tr!("Change…"));
                 let mut change = false;
                 ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 1.0;
-                    ui.set_max_width(ui.available_width() - 80.0);
-                    ui.label(RichText::new(&file).color(th().strong));
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    ui.set_max_width(ui.available_width() - change_width - 8.0);
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                    ui.label(RichText::new(&file).font(FontId::monospace(BODY_SIZE)).color(th().strong));
                     let (verdict, color) = match recognized {
                         Some(true) => (tr!("It has an mcp command, so the hub can run it."), th().jade_text),
-                        Some(false) => (tr!("It has no mcp command: the hub can't run it."), th().red),
+                        Some(false) => (tr!("It has no mcp command: the hub can't run it."), th().red_text),
                         None => (tr!("Looking at it…"), th().muted),
                     };
-                    ui.label(RichText::new(verdict).size(SMALL_SIZE).color(color));
-                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-                    ui.label(RichText::new(cli).size(SMALL_SIZE).color(th().caption)).on_hover_text(cli);
+                    ui.add(egui::Label::new(RichText::new(verdict).size(12.5).color(color)).wrap());
+                    ui.label(RichText::new(&folder).font(FontId::monospace(11.5)).color(th().caption)).on_hover_text(cli);
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    change = ui.add(Flat::new(tr!("Change…"), Look::Plain).small()).clicked();
+                    change = ui.add(Flat::new(tr!("Change…"), Look::Raised).height(26.0).padding(11.0)).clicked();
                 });
                 change
             })
             .inner
         })
         .inner
+}
+
+/// A field of a window: its label over it, the field on a fill a shade apart, and a hint under it.
+fn window_field(ui: &mut Ui, label: &str, value: &mut String, mono: bool, hint: Option<(&str, Color32)>) -> egui::Response {
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 5.0;
+        ui.label(RichText::new(label).size(12.0).color(th().muted));
+        let font = if mono { FontId::monospace(BODY_SIZE) } else { FontId::proportional(BODY_SIZE) };
+        let field =
+            ui.add(egui::TextEdit::singleline(value).font(font).background_color(th().surface).margin(Margin::symmetric(12, 9)).desired_width(f32::INFINITY));
+        if let Some((hint, color)) = hint {
+            ui.add(egui::Label::new(RichText::new(hint).size(SMALL_SIZE).color(color)).wrap());
+        }
+        field
+    })
+    .inner
 }
 
 /// A sentence from a message that may start in lower case.
@@ -2090,18 +2236,18 @@ fn uninstall_progress(ctx: &egui::Context, progress: &Uninstalling) {
                     step_line(ui, LineMark::Waiting, &to_do, th().muted);
                 }
             }
-            if let Some(left) = &progress.left_over {
-                // The fonts have no arrow for "Settings → …".
-                step_line(ui, LineMark::Arrow, &lang::any(&left.replace(" → ", ", then ")), th().amber_text);
-            }
         });
+        if let Some(left) = &progress.left_over {
+            // The fonts have no arrow for "Settings → …".
+            left_to_do(ui, &lang::any(&left.replace(" → ", ", then ")));
+        }
         if progress.finished {
             step_line(ui, LineMark::Done, &tr!("Your ArtCraft apps are still here."), th().text);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                close = ui.add(Flat::new(tr!("Close"), Look::Confirm)).clicked();
+                close = ui.add(window_button(tr!("Close"), Look::Raised)).clicked();
             });
         } else {
-            ui.label(RichText::new(tr!("Keep this window open until it's done.")).size(SMALL_SIZE).color(th().muted));
+            ui.label(RichText::new(tr!("Keep this window open until it's done.")).size(12.5).color(th().muted));
         }
     });
     if close {
@@ -2814,6 +2960,28 @@ mod demo {
                 view.planned.insert(1, (Topic::App, "App".to_string()));
                 Some(view)
             }
+            "diagnose-client" => {
+                let mut checks = vec![
+                    program("wordcraft-cli 0.20.1"),
+                    files(r"C:\Users\Public\Documents"),
+                    check(Topic::Server, "Server", Mark::Ok, "running on port 7806, for 2 hours", None),
+                    check(Topic::Engine, "Engine", Mark::Ok, "ready, with 31 tools", None),
+                    check(Topic::Client, "Claude Code", Mark::Ok, "has it", None),
+                ];
+                checks.push(check(Topic::Client, "Codex", Mark::Warn, "doesn't have it", Some(Fix::TurnOn)));
+                Some(view("wordcraft", "WordCraft", checks, report("WordCraft")))
+            }
+            "diagnose-off" => {
+                let checks = vec![
+                    program("lightcraft-cli 0.12.0"),
+                    check(Topic::Files, "Files", Mark::Ok, "any file you can open", None),
+                    check(Topic::Server, "Server", Mark::Off, "not running", None),
+                    check(Topic::Client, "Claude Code", Mark::Off, "doesn't have it", Some(Fix::TurnOn)),
+                ];
+                let mut view = view("lightcraft", "LightCraft", checks, report("LightCraft"));
+                view.on = false;
+                Some(view)
+            }
             "diagnose-good" => {
                 let mut checks = vec![
                     program("photocraft-cli 0.23.1"),
@@ -2913,6 +3081,10 @@ mod demo {
             }
             "uninstall-confirm" => {
                 let summary = uninstall::Summary { apps: 4, clients: vec!["Claude Code", "Claude Desktop", "Codex"], programs: true, data: true };
+                panel.uninstall = Some((summary, Vec::new()));
+            }
+            "uninstall-nothing" => {
+                let summary = uninstall::Summary { apps: 0, clients: Vec::new(), programs: false, data: false };
                 panel.uninstall = Some((summary, Vec::new()));
             }
             _ => {}
