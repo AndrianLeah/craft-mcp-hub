@@ -53,6 +53,10 @@ pub struct Card {
     pub state: CardState,
     pub chats: Vec<Chat>,
     pub problem: Option<Problem>,
+    /// The problem is the app's window's (its live server's), not its own engine's.
+    pub in_window: bool,
+    /// The server the problem's fix acts on: the app's, or its window's.
+    pub fix_id: String,
     /// The work asked of it, minute by minute in the last hour, the oldest first.
     pub activity: Vec<u32>,
     /// The library it has open, for an app that opens one.
@@ -155,8 +159,13 @@ pub fn overview(rows: &[Row], clients: &[ClientRow]) -> Overview {
             chats.extend(server_chats(status));
             add_activity(&mut activity, &status.activity);
         }
-        let problem = problem(row);
-        let state = match (&problem, row.state.kind) {
+        // The app's own problem first; else its window's, when it has one.
+        let (problem, in_window, fix_id) = match (problem(row), live.and_then(|live| problem(live).map(|p| (p, live.app.id.clone())))) {
+            (Some(own), _) => (Some(own), false, app.id.clone()),
+            (None, Some((window, id))) => (Some(window), true, id),
+            (None, None) => (None, false, app.id.clone()),
+        };
+        let state = match (problem.as_ref().filter(|_| !in_window), row.state.kind) {
             (Some(Problem::Failed(_) | Problem::PortTaken { .. }), _) => CardState::Failed,
             _ if chats.iter().any(|chat| chat.working) => CardState::Working,
             _ if !chats.is_empty() => CardState::Idle,
@@ -174,6 +183,8 @@ pub fn overview(rows: &[Row], clients: &[ClientRow]) -> Overview {
             state,
             chats,
             problem,
+            in_window,
+            fix_id,
             activity,
             library: row.state.library.clone(),
         };
@@ -225,7 +236,8 @@ pub fn in_words(overview: &Overview) -> String {
         .iter()
         .chain(&overview.not_in_use)
         .filter_map(|card| {
-            let name = card.name.as_str();
+            let name = if card.in_window { tr!("{app} in its window", app = card.name) } else { card.name.clone() };
+            let name = name.as_str();
             Some(match card.problem.as_ref()? {
                 Problem::Failed(_) => tr!("{app} isn't working", app = name),
                 Problem::PortTaken { .. } => tr!("{app}'s port is taken by another program", app = name),
@@ -255,7 +267,13 @@ pub fn state_word(state: CardState) -> String {
     }
 }
 
-/// What a card says about its problem, in a few words.
+/// What a card says about its problem, in a few words: and that it is its window's.
+pub fn card_problem_words(card: &Card) -> Option<String> {
+    let words = problem_words(card.problem.as_ref()?);
+    Some(if card.in_window { tr!("{problem}, in its window", problem = words) } else { words })
+}
+
+/// A problem in a few words.
 pub fn problem_words(problem: &Problem) -> String {
     match problem {
         Problem::Failed(_) => tr!("Not working"),
