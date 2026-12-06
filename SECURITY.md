@@ -1,6 +1,6 @@
 # Security
 
-Craft MCP Hub runs local servers that let AI clients drive desktop apps, so a flaw in it matters. What it protects against, and what it doesn't, is in the [README](README.md#security).
+Craft MCP Hub runs local servers that let AI clients drive desktop apps, so a flaw in it matters. What it protects against, and what it doesn't, is in [Technical details](TECHNICAL.md#security).
 
 ## Reporting a problem
 
