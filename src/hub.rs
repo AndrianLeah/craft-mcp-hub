@@ -719,6 +719,7 @@ pub fn valid_id(id: &str) -> bool {
 
 /// Adds an app to the hub: gives it a port and works out how to start it. It is not turned on.
 pub fn add(id: &str, options: AddOptions) -> Result<App, String> {
+    Config::load().writable()?;
     if !valid_id(id) {
         return Err(format!("`{id}` can't be an app id: use lowercase letters, digits and dashes."));
     }
@@ -904,6 +905,7 @@ pub fn start_server(app: &App) -> Result<(), String> {
 /// Turns an app on: adds it if needed, registers it with the client, starts its server. For an
 /// app's live server the app is added too (not turned on), and the live server given its ports.
 pub fn turn_on(id: &str) -> Result<(), String> {
+    Config::load().writable()?;
     let app = Hub::load().app(id).ok_or_else(|| unknown(id))?;
     let app = match &app.live {
         Some(live) => {
@@ -1034,6 +1036,7 @@ pub fn turn_off(id: &str) -> Result<(), String> {
 
 /// Starts registering apps with a client, beginning with the ones that are on. Returns their ids.
 pub fn enable_client(id: &str) -> Result<Vec<String>, String> {
+    Config::load().writable()?;
     let client = clients::get(id).ok_or_else(|| unknown_client(id))?;
     let on: Vec<String> = Hub::load().apps().into_iter().filter(|app| clients::registered_anywhere(&app.id)).map(|app| app.id).collect();
     {
@@ -1057,6 +1060,7 @@ pub fn enable_client(id: &str) -> Result<Vec<String>, String> {
 /// Stops registering apps with a client and takes ours out of it. Servers of apps that are then
 /// registered nowhere are stopped.
 pub fn disable_client(id: &str) -> Result<(), String> {
+    Config::load().writable()?;
     let client = clients::get(id).ok_or_else(|| unknown_client(id))?;
     let hub = Hub::load();
     let apps = hub.apps();
@@ -1094,6 +1098,7 @@ pub struct ClientOptions {
 /// Describes an AI client to the hub, so it can register apps with it like the built-in ones.
 /// The client is not enabled yet.
 pub fn add_client(id: &str, options: ClientOptions) -> Result<(), String> {
+    Config::load().writable()?;
     if !valid_id(id) {
         return Err(format!("`{id}` can't be a client id: use lowercase letters, digits and dashes."));
     }
@@ -1138,6 +1143,7 @@ pub fn add_client(id: &str, options: ClientOptions) -> Result<(), String> {
 
 /// Forgets a client that was described to the hub, taking the hub's servers out of it first.
 pub fn remove_client(id: &str) -> Result<(), String> {
+    Config::load().writable()?;
     if clients::is_built_in(id) {
         return Err(format!("`{id}` is built in and can't be removed: `crafthub clients off {id}` disables it."));
     }
@@ -1180,6 +1186,7 @@ fn edit(id: &str, change: impl FnOnce(&mut AppConfig)) -> Result<(), String> {
 
 /// Moves an app's server to another port. Client sessions follow: they look the port up each time.
 pub fn set_port(id: &str, port: u16) -> Result<(), String> {
+    Config::load().writable()?;
     let app = Hub::load().app(id).ok_or_else(|| unknown(id))?;
     if app.port == port && app.configured {
         return Ok(());
@@ -1214,6 +1221,7 @@ pub fn set_port(id: &str, port: u16) -> Result<(), String> {
 /// an engine that saves into one folder only, `save` is that folder (`None` keeps the one chosen
 /// before): one of the folders, or with any file, any folder.
 pub fn set_roots(id: &str, dirs: &[String], save: Option<&str>) -> Result<(), String> {
+    Config::load().writable()?;
     // A live server opens the desktop app with its app's folders.
     if let Some(base) = live_base(id) {
         return set_roots(&base, dirs, save);
@@ -1281,6 +1289,7 @@ pub fn live_base(id: &str) -> Option<String> {
 /// attaches to. `id` is the app or its live server. The live server is set up if it wasn't, but
 /// not turned on.
 pub fn set_control(id: &str, port: u16) -> Result<(), String> {
+    Config::load().writable()?;
     let base = live_base(id).unwrap_or_else(|| id.to_string());
     let app = Hub::load().app(&base).ok_or_else(|| unknown(&base))?;
     if app.profile.live.is_none() {
@@ -1297,21 +1306,36 @@ pub fn set_control(id: &str, port: u16) -> Result<(), String> {
 /// Forgets an app: turns it and its live server off and drops its settings. For a live server,
 /// only the live server is turned off and forgotten.
 pub fn remove(id: &str) -> Result<(), String> {
+    Config::load().writable()?;
+    // A client whose file can't be read doesn't keep the app in the hub: it is said afterwards.
+    let mut left = Vec::new();
     if let Some(base) = live_base(id) {
-        turn_off(id)?;
-        return edit(&base, |saved| saved.live = None);
+        left.extend(turn_off(id).err());
+        edit(&base, |saved| saved.live = None)?;
+        return removed_but(id, &left);
     }
+    Hub::load().app(id).ok_or_else(|| unknown(id))?;
     if Hub::load().app(&live_id(id)).is_some_and(|live| live.configured) {
-        turn_off(&live_id(id))?;
+        left.extend(turn_off(&live_id(id)).err());
     }
-    turn_off(id)?;
+    left.extend(turn_off(id).err());
     // What its live server kept: the control token it shares with the app, and its tools.
     let _ = std::fs::remove_file(live_token_file(id));
     let _ = std::fs::remove_file(live_cache_file(id));
     let _lock = config::lock()?;
     let mut config = Config::load();
     config.apps.remove(id);
-    config.save()
+    config.save()?;
+    removed_but(id, &left)
+}
+
+/// Removed, but some clients' files couldn't be read, so they may still have it.
+fn removed_but(id: &str, left: &[String]) -> Result<(), String> {
+    if left.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("{id} is removed from the hub, but it may still be in these clients:\n{}", left.join("\n")))
+    }
 }
 
 /// A full MCP round trip through the app's server. A registered app whose server is waiting for

@@ -9,12 +9,18 @@ use crafthub::control::Status;
 /// connect to every app they know) never counts.
 pub const RECENT_SECS: u64 = 30 * 60;
 
+/// A chat is working while it has a request under way, and for this long after its last one, as
+/// long as the hub tells another chat that this one is working.
+pub const WORKING_SECS: u64 = 2 * 60;
+
 #[derive(Clone, Debug)]
 pub struct Chat {
     /// The AI client, when it is one the hub knows.
     pub client: Option<&'static str>,
     /// The client's name to show: the hub's, or the one the session gave.
     pub name: String,
+    /// It is working now: a request under way, or one in the last [`WORKING_SECS`]. Otherwise it
+    /// used the app recently, within [`RECENT_SECS`].
     pub working: bool,
 }
 
@@ -68,8 +74,10 @@ pub struct Card {
 pub struct Assistant {
     pub client: Option<&'static str>,
     pub name: String,
-    /// The apps it is using, by name.
+    /// The apps it used recently, by name.
     pub apps: Vec<String>,
+    /// Those it is working in now.
+    pub working: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -88,9 +96,9 @@ impl Overview {
         self.in_use.iter().map(|card| card.chats.len()).sum()
     }
 
-    /// The apps chats are using, those that work: a failed app isn't working, chats or not.
-    pub fn apps_in_use(&self) -> usize {
-        self.in_use.iter().filter(|card| !card.chats.is_empty() && card.state != CardState::Failed).count()
+    /// The apps a chat is working in now, those that work: a failed app isn't working, chats or not.
+    pub fn apps_working(&self) -> usize {
+        self.in_use.iter().filter(|card| card.state == CardState::Working).count()
     }
 
     pub fn problems(&self) -> usize {
@@ -98,14 +106,24 @@ impl Overview {
     }
 }
 
+/// A chat is working now: a request under way, or one in the last [`WORKING_SECS`].
+pub fn working_now(chat: &crafthub::control::ChatStatus) -> bool {
+    chat.working || chat.idle_for.is_some_and(|secs| secs < WORKING_SECS)
+}
+
+/// A chat used its app recently, within [`RECENT_SECS`]; one that only connected never did.
+pub fn used_recently(chat: &crafthub::control::ChatStatus) -> bool {
+    chat.working || chat.idle_for.is_some_and(|secs| secs < RECENT_SECS)
+}
+
 /// The chats of an engine that count as using it.
 fn chats(of: &[crafthub::control::ChatStatus]) -> Vec<Chat> {
     of.iter()
-        .filter(|chat| chat.working || chat.idle_for.is_some_and(|secs| secs < RECENT_SECS))
+        .filter(|chat| used_recently(chat))
         .map(|chat| {
             let client = clients::identify(&chat.client);
             let name = client.and_then(clients::get).map_or_else(|| chat.client.split_whitespace().next().unwrap_or("?").to_string(), |c| c.name.to_string());
-            Chat { client, name, working: chat.working }
+            Chat { client, name, working: working_now(chat) }
         })
         .collect()
 }
@@ -198,24 +216,92 @@ pub fn overview(rows: &[Row], clients: &[ClientRow]) -> Overview {
     let mut assistants: Vec<Assistant> = clients
         .iter()
         .filter(|client| client.enabled)
-        .map(|client| Assistant { client: Some(client.id), name: client.name.to_string(), apps: Vec::new() })
+        .map(|client| Assistant { client: Some(client.id), name: client.name.to_string(), apps: Vec::new(), working: Vec::new() })
         .collect();
     for card in &overview.in_use {
         for chat in &card.chats {
             let index = match assistants.iter().position(|a| a.client == chat.client && (chat.client.is_some() || a.name == chat.name)) {
                 Some(index) => index,
                 None => {
-                    assistants.push(Assistant { client: chat.client, name: chat.name.clone(), apps: Vec::new() });
+                    assistants.push(Assistant { client: chat.client, name: chat.name.clone(), apps: Vec::new(), working: Vec::new() });
                     assistants.len() - 1
                 }
             };
             if !assistants[index].apps.contains(&card.name) {
                 assistants[index].apps.push(card.name.clone());
             }
+            if chat.working && card.state != CardState::Failed && !assistants[index].working.contains(&card.name) {
+                assistants[index].working.push(card.name.clone());
+            }
         }
     }
     overview.assistants = assistants;
     overview
+}
+
+/// The states the Details can show; several can be picked, and an app in any of them shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Show {
+    /// Apps a chat used recently.
+    InUse,
+    /// Apps with a problem.
+    NeedYou,
+    /// Turned on: running, ready or starting.
+    On,
+    /// Turned off, or set up by another tool.
+    Off,
+    /// Installed, not added to the hub yet.
+    NotAdded,
+}
+
+impl Show {
+    pub const EVERY: [Show; 5] = [Show::InUse, Show::NeedYou, Show::On, Show::Off, Show::NotAdded];
+
+    pub fn label(self) -> String {
+        match self {
+            Show::InUse => tr!("In use"),
+            Show::NeedYou => tr!("Need you"),
+            Show::On => tr!("Turned on"),
+            Show::Off => tr!("Turned off"),
+            Show::NotAdded => tr!("Not added yet"),
+        }
+    }
+}
+
+/// An assistant's key, the same on the map and in the filters: its client id, or the name it gave.
+pub fn assistant_key(client: Option<&str>, name: &str) -> String {
+    client.map_or_else(|| name.to_string(), str::to_string)
+}
+
+/// Whether the Details show this app (or its window's server): its name or tagline has the words
+/// searched for, it is in one of the states picked, and one of the assistants picked used it
+/// recently. Nothing picked lets every app through.
+pub fn shows(row: &Row, overview: &Overview, states: &[Show], search: &str, used_by: &[String]) -> bool {
+    let base = row.app.base_id();
+    let card = overview.in_use.iter().chain(&overview.not_in_use).find(|card| card.id == base);
+    let words = search.trim().to_lowercase();
+    let found = words.is_empty() || [row.app.name.as_str(), row.app.tagline.as_str(), base].iter().any(|text| text.to_lowercase().contains(&words));
+    let by =
+        used_by.is_empty() || card.is_some_and(|card| card.chats.iter().any(|chat| used_by.iter().any(|key| assistant_key(chat.client, &chat.name) == *key)));
+    let kind = row.state.kind;
+    let is = |show: &Show| match show {
+        Show::InUse => card.is_some_and(|card| !card.chats.is_empty()),
+        Show::NeedYou => problem(row).is_some(),
+        Show::On => row.state.is_on() || matches!(kind, StateKind::Ready | StateKind::Starting),
+        Show::Off => matches!(kind, StateKind::Off | StateKind::Other),
+        Show::NotAdded => kind == StateKind::New,
+    };
+    found && by && (states.is_empty() || states.iter().any(is))
+}
+
+/// What a menu of filters says on its button: what it is with nothing picked, the one picked, or
+/// the first and how many more.
+pub fn picked_label(picked: &[String], none: String) -> String {
+    match picked {
+        [] => none,
+        [one] => one.clone(),
+        [first, rest @ ..] => format!("{first} +{}", rest.len()),
+    }
 }
 
 /// The apps not in use, in groups by what they wait for, each with its heading and in alphabetical
@@ -241,9 +327,10 @@ pub fn waiting_groups(overview: &Overview, first_run: bool) -> Vec<(String, Vec<
 
 /// The headline over the overview: who is working in how many apps, in words.
 pub fn headline(overview: &Overview) -> String {
-    let working = overview.assistants.iter().filter(|assistant| !assistant.apps.is_empty()).count();
-    let apps = apps(overview.apps_in_use());
+    let working = overview.assistants.iter().filter(|assistant| !assistant.working.is_empty()).count();
+    let apps = apps(overview.apps_working());
     match working {
+        0 if overview.chats() > 0 => tr!("Nothing is working right now"),
         0 => tr!("Nothing is using the apps right now"),
         1 => tr!("1 assistant is working in {apps}", apps = apps),
         n => tr!("{n} assistants are working in {apps}", n = n, apps = apps),
@@ -333,9 +420,11 @@ pub fn fix_words(problem: &Problem) -> String {
 
 /// "In 4 apps", "not working now".
 pub fn assistant_words(assistant: &Assistant) -> String {
-    match assistant.apps.len() {
-        0 => tr!("not working now"),
-        1 => tr!("in 1 app"),
-        n => tr!("in {n} apps", n = n),
+    match (assistant.working.len(), assistant.apps.len()) {
+        (0, 0) => tr!("not working now"),
+        (0, 1) => tr!("used 1 app recently"),
+        (0, n) => tr!("used {n} apps recently", n = n),
+        (1, _) => tr!("working in 1 app"),
+        (n, _) => tr!("working in {n} apps", n = n),
     }
 }

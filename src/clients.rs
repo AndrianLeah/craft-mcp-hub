@@ -911,6 +911,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_plain_json_file_keeps_everything_else_as_it_was() {
+        // Another server with numbers, accents and nested objects; settings beside the servers,
+        // in an order of their own; Windows line endings and a last newline.
+        let text = [
+            r#"{"#,
+            r#"  "zeta": 1,"#,
+            r#"  "mcpServers": {"#,
+            r#"    "other": {"#,
+            r#"      "command": "C:\\Programmi\\caffè.exe","#,
+            r#"      "args": ["--port", "8080"],"#,
+            r#"      "env": { "TIMEOUT": 30, "RATIO": 0.75, "BIG": 9007199254740993 },"#,
+            r#"      "disabled": false"#,
+            r#"    }"#,
+            r#"  },"#,
+            r#"  "alpha": { "nested": [1, 2, 3] }"#,
+            r#"}"#,
+            "",
+        ]
+        .join("\r\n");
+        let before: Value = serde_json::from_str(&text).unwrap();
+        let added = add_to_json(&text, "mcpServers", "fake", r"C:\hub\crafthub.exe", Entry::Plain).unwrap();
+        let back: Value = serde_json::from_str(&added).unwrap();
+        assert_eq!(back["mcpServers"]["other"], before["mcpServers"]["other"], "the other server is untouched");
+        assert_eq!(back["mcpServers"]["other"]["command"], r"C:\Programmi\caffè.exe");
+        assert_eq!(back["mcpServers"]["other"]["env"]["BIG"].as_u64(), Some(9_007_199_254_740_993), "a large number keeps every digit");
+        assert_eq!(back["alpha"], before["alpha"]);
+        let keys: Vec<&String> = back.as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["zeta", "mcpServers", "alpha"], "the keys stay in their order");
+        assert!(!added.replace("\r\n", "").contains('\n'), "Windows line endings throughout");
+        assert!(added.ends_with("\r\n"), "and the last newline kept");
+        // Taken out again: the same settings as before.
+        let removed = remove_from_json(&added, "mcpServers", "fake").unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&removed).unwrap(), before);
+    }
+
+    #[test]
     fn a_session_s_client_is_known_by_the_name_it_gives() {
         assert_eq!(identify("claude-code 2.1.4"), Some(CLAUDE_CODE));
         assert_eq!(identify("claude-ai 0.1.0"), Some("claude-desktop"));

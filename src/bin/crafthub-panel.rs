@@ -417,6 +417,7 @@ struct Shared {
     newer: Option<Newer>,
 }
 
+#[derive(Debug)]
 enum Job {
     Add(String),
     AddCustom {
@@ -918,6 +919,11 @@ struct Panel {
     focus: Option<String>,
     /// The app the Details open on, when a card was clicked.
     details_focus: Option<String>,
+    /// The Details' search, quick filter, and the assistant picked there (by its key).
+    details_search: String,
+    /// The states and the assistants picked in the Details' filters: none picked lets every app through.
+    details_show: Vec<model::Show>,
+    details_by: Vec<String>,
     /// The note shown at the bottom, and since when.
     note_seen: Option<(String, Instant)>,
     /// The theme chosen in the panel: `light`, `dark`, or none for the system's.
@@ -953,22 +959,14 @@ impl Panel {
     fn new(cc: &eframe::CreationContext<'_>) -> Panel {
         lang::choose(&lang::initial());
         style_panel(&cc.egui_ctx, Config::load().theme.as_deref());
-        let icon = decode_png(include_bytes!("../../assets/icons/linux/hicolor/96x96/apps/craft-mcp-hub.png")).map(|(rgba, width, height)| {
-            let image = egui::ColorImage::from_rgba_unmultiplied([width as usize, height as usize], &rgba);
-            let smooth = egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR };
-            cc.egui_ctx.load_texture("icon", image, smooth)
-        });
-        let shared = Arc::new(Mutex::new(Shared::default()));
-        let (jobs, queue) = mpsc::channel();
         // Made-up apps for the pictures: nothing runs and nothing is saved.
         let scene = std::env::var("CRAFTHUB_PANEL_DEMO").ok().filter(|scene| !scene.is_empty());
-        if let Some(scene) = &scene {
-            *lock(&shared) = demo::shared(scene);
-        } else {
-            let (for_worker, ctx) = (shared.clone(), cc.egui_ctx.clone());
+        let (mut panel, queue) = Panel::with(&cc.egui_ctx, scene.as_deref());
+        if scene.is_none() {
+            let (for_worker, ctx) = (panel.shared.clone(), cc.egui_ctx.clone());
             thread::spawn(move || worker(for_worker, queue, ctx));
             // Whether a newer hub is out: asked in the background, at most once a day.
-            let (for_check, ctx) = (shared.clone(), cc.egui_ctx.clone());
+            let (for_check, ctx) = (panel.shared.clone(), cc.egui_ctx.clone());
             thread::spawn(move || {
                 if let Ok(Some(newer)) = update_check::newer(false) {
                     lock(&for_check).newer = Some(newer);
@@ -978,8 +976,31 @@ impl Panel {
         }
         // Used to take the pictures in the README: save one of the window and close, optionally
         // with an app's diagnosis open.
-        let screenshot = std::env::var_os("CRAFTHUB_PANEL_SCREENSHOT").map(PathBuf::from);
-        let diagnose = std::env::var("CRAFTHUB_PANEL_DIAGNOSE").ok().filter(|_| screenshot.is_some());
+        panel.screenshot = std::env::var_os("CRAFTHUB_PANEL_SCREENSHOT").map(PathBuf::from);
+        let diagnose = std::env::var("CRAFTHUB_PANEL_DIAGNOSE").ok().filter(|_| panel.screenshot.is_some());
+        if let Some(id) = diagnose {
+            panel.diagnose(&id);
+        }
+        panel
+    }
+
+    /// The panel, with the apps of a demo scene or (none) waiting for the hub's, and where the
+    /// jobs it asks for go: to the worker, or to a test.
+    fn with(ctx: &egui::Context, scene: Option<&str>) -> (Panel, Receiver<Job>) {
+        let icon = decode_png(include_bytes!("../../assets/icons/linux/hicolor/96x96/apps/craft-mcp-hub.png")).map(|(rgba, width, height)| {
+            let image = egui::ColorImage::from_rgba_unmultiplied([width as usize, height as usize], &rgba);
+            let smooth = egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR };
+            ctx.load_texture("icon", image, smooth)
+        });
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        let (jobs, queue) = mpsc::channel();
+        if let Some(scene) = scene {
+            *lock(&shared) = demo::shared(scene);
+        }
+        let theme = match scene {
+            Some(_) => std::env::var("CRAFTHUB_PANEL_THEME").ok(),
+            None => Config::load().theme,
+        };
         let mut panel = Panel {
             shared,
             jobs,
@@ -987,8 +1008,11 @@ impl Panel {
             tab: Tab::Overview,
             focus: None,
             details_focus: None,
+            details_search: String::new(),
+            details_show: Vec::new(),
+            details_by: Vec::new(),
             note_seen: None,
-            theme: std::env::var("CRAFTHUB_PANEL_THEME").ok().filter(|_| scene.is_some()).or_else(|| Config::load().theme),
+            theme,
             ports: HashMap::new(),
             custom: None,
             root_edit: None,
@@ -1000,19 +1024,16 @@ impl Panel {
             absent_open: false,
             absent_all: false,
             demo: scene.is_some(),
-            screenshot,
+            screenshot: None,
             frames: 0,
             shot_requested: false,
         };
-        if let Some(scene) = &scene {
-            cc.egui_ctx.set_theme(theme::preference(panel.theme.as_deref()));
-            theme::follow(&cc.egui_ctx);
-            demo::arrange(&mut panel, &cc.egui_ctx, scene);
+        if let Some(scene) = scene {
+            ctx.set_theme(theme::preference(panel.theme.as_deref()));
+            theme::follow(ctx);
+            demo::arrange(&mut panel, ctx, scene);
         }
-        if let Some(id) = diagnose {
-            panel.diagnose(&id);
-        }
-        panel
+        (panel, queue)
     }
 
     fn send(&self, job: Job) {
@@ -1250,9 +1271,15 @@ impl Panel {
                 }
             }
             ui.add_space(8.0);
+            let toggle = if self.show_report { tr!("Hide the full report") } else { tr!("Show the full report") };
+            let width = |text: &str| ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(BODY_SIZE), th().text).size().x;
+            let second = if !running && problems.is_empty() { tr!("Close") } else { tr!("Check again") };
+            let stacked = width(&toggle) + width(&second) + width(&tr!("Copy report")) + 2.0 * 24.0 + 3.0 * 8.0 > ui.available_width();
+            if stacked && ui.add_enabled_ui(!running, |ui| quiet_link(ui, &toggle)).inner.clicked() {
+                self.show_report = !self.show_report;
+            }
             ui.horizontal(|ui| {
-                let toggle = if self.show_report { tr!("Hide the full report") } else { tr!("Show the full report") };
-                if ui.add_enabled_ui(!running, |ui| quiet_link(ui, &toggle)).inner.clicked() {
+                if !stacked && ui.add_enabled_ui(!running, |ui| quiet_link(ui, &toggle)).inner.clicked() {
                     self.show_report = !self.show_report;
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1294,7 +1321,7 @@ impl Panel {
         let shown = modal(ctx, "files", WINDOW_WIDTH, |ui| {
             let (title, about) = (tr!("Files {name} may use", name = edit.name), tr!("AI clients can open and save files only where you allow it."));
             close |= modal_head(ui, None, &title, &about, true);
-            let any = choice(ui, edit.any, |ui, selected| {
+            let any = choice(ui, edit.any, &tr!("Any file I can open"), |ui, selected| {
                 ui.label(RichText::new(tr!("Any file I can open")).color(th().text));
                 ui.label(
                     RichText::new(tr!("An AI client could open or overwrite any of your files with {name}.", name = edit.name))
@@ -1324,7 +1351,7 @@ impl Panel {
             if any {
                 edit.any = true;
             }
-            let only = choice(ui, !edit.any, |ui, selected| {
+            let only = choice(ui, !edit.any, &tr!("Only these folders"), |ui, selected| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(tr!("Only these folders")).color(th().text));
                     let everything = if edit.several { tr!("and everything in them") } else { tr!("and everything in it") };
@@ -1593,14 +1620,71 @@ enum Badge {
     Problem,
 }
 
-/// A window over the dimmed panel, `width` wide.
+/// A window over the dimmed panel, `width` wide, or as wide as the panel's window lets it be;
+/// what doesn't fit in the window's height scrolls. For screen readers it is one dialog, `id`.
 fn modal<R>(ctx: &egui::Context, id: &str, width: f32, add: impl FnOnce(&mut Ui) -> R) -> egui::ModalResponse<R> {
-    let frame = egui::Frame::new().fill(th().surface).stroke(Stroke::new(1.0_f32, th().line)).corner_radius(12).inner_margin(Margin::same(24));
-    egui::Modal::new(egui::Id::new(id)).frame(frame).backdrop_color(Color32::from_black_alpha(130)).show(ctx, |ui| {
-        ui.set_width(width - 48.0);
+    let screen = ctx.screen_rect();
+    let narrow = screen.width() < width + 32.0;
+    let width = width.min(screen.width() - 24.0);
+    let margin = if narrow { 18 } else { 24 };
+    let frame = egui::Frame::new().fill(th().surface).stroke(Stroke::new(1.0_f32, th().line)).corner_radius(12).inner_margin(Margin::same(margin));
+    let group = egui::Id::new(id).with("dialog");
+    let shown = egui::Modal::new(egui::Id::new(id)).frame(frame).backdrop_color(Color32::from_black_alpha(130)).show(ctx, |ui| {
+        ui.set_width(width - 2.0 * f32::from(margin));
         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-        add(ui)
+        let ctx = ui.ctx().clone();
+        let height = (screen.height() - 2.0 * f32::from(margin) - 32.0).max(120.0);
+        accessible_group(&ctx, group, egui::accesskit::Role::Dialog, id, || scroll_up_to(ui, group.with("scroll"), height, add))
+    });
+    set_group_bounds(ctx, group, shown.response.rect);
+    shown
+}
+
+/// What `add` draws, as tall as it is, or `max_height` and scrolling when it is taller. A scroll
+/// area in a window or menu over the panel takes its height from the last frame, so it is given
+/// the height its content had then, and the panel is drawn again when that changes.
+fn scroll_up_to<R>(ui: &mut Ui, id: egui::Id, max_height: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let key = id.with("content height");
+    let last = ui.ctx().data(|data| data.get_temp::<f32>(key)).unwrap_or(0.0);
+    ui.scope(|ui| {
+        // When it scrolls, its bar has a place of its own beside it, not over its buttons.
+        ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+        // A pixel to spare, so what fits doesn't count as scrolling.
+        let shown = egui::ScrollArea::vertical()
+            .id_salt(id)
+            .max_height(max_height)
+            .min_scrolled_height((last + 1.0).min(max_height))
+            .auto_shrink([false, true])
+            .show(ui, add);
+        if (shown.content_size.y - last).abs() > 0.5 {
+            ui.ctx().data_mut(|data| data.insert_temp(key, shown.content_size.y));
+            ui.ctx().request_repaint();
+        }
+        shown.inner
     })
+    .inner
+}
+
+/// What `add` draws, as one group of this role for screen readers: a window, a menu.
+fn accessible_group<R>(ctx: &egui::Context, id: egui::Id, role: egui::accesskit::Role, name: &str, add: impl FnOnce() -> R) -> R {
+    ctx.accesskit_node_builder(id, |node| {
+        node.set_role(role);
+        node.set_label(name.to_string());
+    });
+    ctx.with_accessibility_parent(id, add)
+}
+
+/// Where a group is on the screen, once it is drawn.
+fn set_group_bounds(ctx: &egui::Context, id: egui::Id, rect: Rect) {
+    let scale = f64::from(ctx.pixels_per_point());
+    ctx.accesskit_node_builder(id, |node| {
+        node.set_bounds(egui::accesskit::Rect {
+            x0: f64::from(rect.min.x) * scale,
+            y0: f64::from(rect.min.y) * scale,
+            x1: f64::from(rect.max.x) * scale,
+            y1: f64::from(rect.max.y) * scale,
+        })
+    });
 }
 
 /// The top of a window: its round mark if it has one, its title and a line about it, and × to
@@ -1641,7 +1725,9 @@ fn modal_head(ui: &mut Ui, badge: Option<Badge>, title: &str, about: &str, closa
         if closable {
             ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                 let cross = egui::Label::new(RichText::new("×").size(20.0).color(th().muted)).sense(Sense::click());
-                close = ui.add(cross).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr!("Close")).clicked();
+                let cross = ui.add(cross);
+                cross.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tr!("Close")));
+                close = cross.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr!("Close")).clicked();
             });
         }
     });
@@ -1752,7 +1838,7 @@ fn quiet_link(ui: &mut Ui, text: &str) -> egui::Response {
 /// A choice in a card: a round button, and what `add` says about it. The chosen card is jade.
 /// Returns whether the card was clicked. Only a card not chosen yet can be: sensed over the
 /// chosen card's buttons, which come before it, the card would take their clicks.
-fn choice(ui: &mut Ui, selected: bool, add: impl FnOnce(&mut Ui, bool)) -> bool {
+fn choice(ui: &mut Ui, selected: bool, name: &str, add: impl FnOnce(&mut Ui, bool)) -> bool {
     let (fill, border) = if selected { (th().wash, th().jade) } else { (Color32::TRANSPARENT, th().line_hover) };
     let card = egui::Frame::new().fill(fill).stroke(Stroke::new(1.0_f32, border)).corner_radius(8).inner_margin(Margin::same(14)).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -1771,7 +1857,10 @@ fn choice(ui: &mut Ui, selected: bool, add: impl FnOnce(&mut Ui, bool)) -> bool 
             });
         });
     });
-    !selected && card.response.interact(Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+    // Only the card not chosen takes a click: the chosen one's buttons take their own.
+    let response = if selected { card.response } else { card.response.interact(Sense::click()) };
+    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, selected, name));
+    !selected && response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
 /// What was clicked in a folder's line.
@@ -1800,7 +1889,9 @@ fn folder_line(ui: &mut Ui, folder: &str, saving: Option<bool>, removable: bool)
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if removable {
                     let cross = egui::Label::new(RichText::new("×").size(16.0).color(th().muted)).sense(Sense::click());
-                    if ui.add(cross).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr!("Take it away")).clicked() {
+                    let cross = ui.add(cross);
+                    cross.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tr!("Take it away")));
+                    if cross.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr!("Take it away")).clicked() {
                         clicked = Some(FolderClick::Remove);
                     }
                 }
@@ -2035,19 +2126,36 @@ fn menu(ui: &Ui, id: egui::Id, button: &egui::Response, above: bool, add: impl F
 /// A menu `width` wide, whose `pivot` corner is `at`, while `id` is the open popup. A click in it,
 /// outside it, or Escape closes it.
 fn popup(ui: &Ui, id: egui::Id, button: &egui::Response, at: Pos2, pivot: egui::Align2, width: f32, add: impl FnOnce(&mut Ui)) {
+    shown_popup(ui, id, button, at, pivot, width, false, add);
+}
+
+/// A menu where several things can be picked: a click in it leaves it open; one outside it, or
+/// Escape, closes it.
+fn checklist(ui: &Ui, id: egui::Id, button: &egui::Response, at: Pos2, pivot: egui::Align2, width: f32, add: impl FnOnce(&mut Ui)) {
+    shown_popup(ui, id, button, at, pivot, width, true, add);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn shown_popup(ui: &Ui, id: egui::Id, button: &egui::Response, at: Pos2, pivot: egui::Align2, width: f32, keep_open: bool, add: impl FnOnce(&mut Ui)) {
     if !ui.memory(|memory| memory.is_popup_open(id)) {
         return;
     }
     let area = egui::Area::new(id).kind(egui::UiKind::Popup).order(egui::Order::Foreground).fixed_pos(at).pivot(pivot);
+    let group = id.with("menu group");
     let shown = area.show(ui.ctx(), |ui| {
         egui::Frame::new().fill(th().surface).stroke(Stroke::new(1.0_f32, th().line)).corner_radius(8).inner_margin(Margin::same(4)).show(ui, |ui| {
             ui.set_width(width);
             ui.spacing_mut().item_spacing.y = 0.0;
-            add(ui);
+            let ctx = ui.ctx().clone();
+            let height = (ctx.screen_rect().height() - 24.0).max(120.0);
+            accessible_group(&ctx, group, egui::accesskit::Role::Menu, "menu", || scroll_up_to(ui, id.with("scroll"), height, add));
         });
     });
-    let clicked_inside = shown.response.contains_pointer() && ui.input(|input| input.pointer.any_click());
-    if ui.input(|input| input.key_pressed(egui::Key::Escape)) || button.clicked_elsewhere() || clicked_inside {
+    set_group_bounds(ui.ctx(), group, shown.response.rect);
+    let inside = shown.response.contains_pointer();
+    let clicked_inside = inside && ui.input(|input| input.pointer.any_click());
+    let clicked_outside = button.clicked_elsewhere() && !(keep_open && inside);
+    if ui.input(|input| input.key_pressed(egui::Key::Escape)) || clicked_outside || (clicked_inside && !keep_open) {
         ui.memory_mut(|memory| memory.close_popup());
     }
 }
@@ -2091,6 +2199,13 @@ fn in_the_middle(ui: &mut Ui, height: f32, add: impl FnOnce(&mut Ui)) {
 
 impl eframe::App for Panel {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.draw(ctx);
+    }
+}
+
+impl Panel {
+    /// One frame of the panel.
+    fn draw(&mut self, ctx: &egui::Context) {
         theme::follow(ctx);
         let (rows, loaded, client_rows, note, busy, checks) = {
             let mut shared = lock(&self.shared);
@@ -2114,7 +2229,7 @@ impl eframe::App for Panel {
         egui::CentralPanel::default().frame(body).show(ctx, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 match self.tab {
-                    Tab::Details if loaded && has_apps => self.details_tab(ui, &rows, busy.as_ref()),
+                    Tab::Details if loaded && has_apps => self.details_tab(ui, &rows, &overview, busy.as_ref()),
                     _ => self.overview_tab(ui, &overview, loaded, has_apps, busy.as_ref(), &checks, newer.as_ref(), &client_rows),
                 }
                 ui.add_space(30.0);
@@ -2235,7 +2350,7 @@ mod demo {
             ..APP
         },
         Made { id: "figcraft", port: 7805, roots: DESKTOP, sessions: 1, chats: &[(CLAUDE_CODE, false, 420)], activity: "earlier", minutes: 64, ..APP },
-        Made { id: "figcraft", live: Some(7705), port: 7905, sessions: 1, chats: &[(CLAUDE_DESKTOP, false, 90)], activity: "earlier", minutes: 40, ..APP },
+        Made { id: "figcraft", live: Some(7705), port: 7905, sessions: 1, chats: &[(CLAUDE_DESKTOP, false, 300)], activity: "earlier", minutes: 40, ..APP },
         Made { id: "solidcraft", port: 7812, sessions: 1, chats: &[(CODEX, true, 0)], activity: "steady", minutes: 21, ..APP },
         Made {
             id: "wordcraft",
@@ -2311,6 +2426,31 @@ mod demo {
     ];
 
     /// The same apps with nobody using them.
+    /// One engine that many chats connected to, most of them only connected, as AI clients connect
+    /// to every app they know: their names must keep to their column.
+    const CROWDED: &[Made] = &[
+        Made {
+            id: "figcraft",
+            port: 7805,
+            roots: DESKTOP,
+            sessions: 8,
+            chats: &[
+                (CLAUDE_DESKTOP, false, u64::MAX),
+                (CLAUDE_CODE, true, 0),
+                (CLAUDE_DESKTOP, false, u64::MAX),
+                (CODEX, false, u64::MAX),
+                (VS_CODE, false, u64::MAX),
+                (CLAUDE_DESKTOP, false, u64::MAX),
+                (CURSOR, false, u64::MAX),
+                (CLAUDE_CODE, false, u64::MAX),
+            ],
+            minutes: 18,
+            ..APP
+        },
+        Made { id: "photocraft", port: 7801, roots: PICTURES, kind: StateKind::Ready, ..APP },
+        Made { id: "wordcraft", port: 7806, roots: DOCUMENTS, sessions: 1, chats: &[(CLAUDE_DESKTOP, false, 7200)], ..APP },
+    ];
+
     const QUIET: &[Made] = &[
         Made { id: "photocraft", port: 7801, roots: PICTURES, kind: StateKind::Ready, ..APP },
         Made { id: "figcraft", port: 7805, roots: DESKTOP, kind: StateKind::Ready, ..APP },
@@ -2545,7 +2685,8 @@ mod demo {
             "first-run-found" => (FOUND, &[]),
             "live" => (LIVE, &[]),
             "quiet" => (QUIET, ABSENT),
-            "many" => (MANY, &[]),
+            "many" | "many-details" => (MANY, &[]),
+            "crowded" => (CROWDED, &[]),
             _ => (MAIN, ABSENT),
         };
         let checks = made
@@ -2714,7 +2855,17 @@ mod demo {
             }
             "absent" => panel.absent_open = true,
             "languages" | "menu" => ctx.memory_mut(|memory| memory.open_popup(egui::Id::new("hub menu"))),
-            "details" => panel.tab = Tab::Details,
+            "details" | "many-details" | "crowded" => panel.tab = Tab::Details,
+            "details-states" => {
+                panel.tab = Tab::Details;
+                panel.details_show = vec![model::Show::InUse, model::Show::NeedYou];
+                ctx.memory_mut(|memory| memory.open_popup(egui::Id::new("details states")));
+            }
+            "details-assistants" => {
+                panel.tab = Tab::Details;
+                panel.details_by = vec!["codex".to_string()];
+                ctx.memory_mut(|memory| memory.open_popup(egui::Id::new("details assistants")));
+            }
             "app-menu" | "live" => {
                 panel.tab = Tab::Details;
                 ctx.memory_mut(|memory| memory.open_popup(egui::Id::new(("more", "photocraft"))));
@@ -2814,6 +2965,10 @@ fn main() -> eframe::Result {
 }
 
 #[cfg(test)]
+#[path = "../panel/ui_tests.rs"]
+mod ui_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -2844,13 +2999,16 @@ mod tests {
                 ("Codex", vec!["PhotoCraft", "SolidCraft"]),
             ]
         );
-        assert_eq!((overview.apps_in_use(), overview.chats(), overview.problems()), (4, 8, 2));
+        assert_eq!((overview.apps_working(), overview.chats(), overview.problems()), (3, 8, 2));
         // What needs the person, with its fix.
         assert_eq!(overview.in_use[3].problem, Some(model::Problem::Missing(vec!["Codex"])));
         assert!(matches!(overview.in_use[4].problem, Some(model::Problem::Failed(_))));
         assert_eq!(model::fix_words(overview.in_use[3].problem.as_ref().unwrap()), "Add to Codex");
         // And in words, on the band.
-        assert_eq!(model::headline(&overview), "3 assistants are working in 4 apps");
+        assert_eq!(model::headline(&overview), "3 assistants are working in 3 apps");
+        // FigCraft's chats last worked minutes ago: drawn, not working.
+        assert_eq!(overview.in_use[1].state, model::CardState::Idle);
+        assert_eq!(model::assistant_words(&overview.assistants[2]), "working in 1 app");
         assert_eq!(model::in_words(&overview), "WordCraft isn't added to Codex yet and PdfCraft isn't working.");
         assert_eq!(overview.not_installed.len(), 11);
     }
@@ -2937,6 +3095,75 @@ mod tests {
     }
 
     #[test]
+    fn a_chat_that_worked_minutes_ago_is_drawn_but_not_working() {
+        // One chat, its last request five minutes ago: on the map, but nothing is working now.
+        let mut shared = demo::shared("quiet");
+        let status = shared.rows.iter_mut().find(|row| row.app.id == "wordcraft").and_then(|row| row.state.status.as_mut()).expect("WordCraft runs");
+        status.chats[0].idle_for = Some(300);
+        let overview = model::overview(&shared.rows, &shared.clients);
+        let names: Vec<&str> = overview.in_use.iter().map(|card| card.name.as_str()).collect();
+        assert_eq!(names, ["WordCraft"]);
+        assert_eq!(overview.in_use[0].state, model::CardState::Idle);
+        assert_eq!((overview.apps_working(), overview.chats()), (0, 1));
+        assert_eq!(model::headline(&overview), "Nothing is working right now");
+        let claude_desktop = overview.assistants.iter().find(|a| a.name == "Claude Desktop").expect("listed");
+        assert_eq!(model::assistant_words(claude_desktop), "used 1 app recently");
+
+        // A request a minute ago is working.
+        let status = shared.rows.iter_mut().find(|row| row.app.id == "wordcraft").and_then(|row| row.state.status.as_mut()).expect("WordCraft runs");
+        status.chats[0].idle_for = Some(60);
+        let overview = model::overview(&shared.rows, &shared.clients);
+        assert_eq!(model::headline(&overview), "1 assistant is working in 1 app");
+    }
+
+    #[test]
+    fn the_details_find_apps_by_words_state_and_assistant() {
+        let shared = demo::shared("readme");
+        let overview = model::overview(&shared.rows, &shared.clients);
+        let shown = |states: &[model::Show], search: &str, by: &[&str]| -> Vec<String> {
+            let by: Vec<String> = by.iter().map(|key| key.to_string()).collect();
+            let mut ids: Vec<String> = shared
+                .rows
+                .iter()
+                .filter(|row| row.app.available() || row.app.configured)
+                .filter(|row| model::shows(row, &overview, states, search, &by))
+                .map(|row| row.app.id.clone())
+                .collect();
+            ids.sort();
+            ids
+        };
+        use model::Show::{InUse, NeedYou, NotAdded, Off};
+        assert_eq!(shown(&[], "craft", &[]).len(), 9);
+        assert_eq!(shown(&[], "vector", &[]), ["vectorcraft"]);
+        // By its tagline too.
+        assert_eq!(shown(&[], "pdfs", &[]), ["pdfcraft"]);
+        assert_eq!(shown(&[NeedYou], "", &[]), ["pdfcraft", "wordcraft"]);
+        assert_eq!(shown(&[Off], "", &[]), ["lightcraft"]);
+        assert_eq!(shown(&[NotAdded], "", &[]), ["gridcraft"]);
+        // Several states: an app in any of them.
+        assert_eq!(shown(&[Off, NotAdded], "", &[]), ["gridcraft", "lightcraft"]);
+        // In use: FigCraft's window too, as its app is.
+        assert_eq!(shown(&[InUse], "", &[]), ["figcraft", "figcraft-live", "pdfcraft", "photocraft", "solidcraft", "wordcraft"]);
+        // Used by Codex: PhotoCraft and SolidCraft; by Codex or Claude Code, what either used.
+        assert_eq!(shown(&[], "", &["codex"]), ["photocraft", "solidcraft"]);
+        assert_eq!(shown(&[NeedYou], "", &["codex"]), Vec::<String>::new());
+        let either = shown(&[], "", &["codex", "claude-code"]);
+        assert!(either.len() > 2 && either.contains(&"photocraft".to_string()), "{either:?}");
+        // The menus' buttons.
+        assert_eq!(model::picked_label(&[], "State".to_string()), "State");
+        assert_eq!(model::picked_label(&["Off".to_string()], "State".to_string()), "Off");
+        assert_eq!(model::picked_label(&["Off".to_string(), "In use".to_string(), "x".to_string()], "State".to_string()), "Off +2");
+    }
+
+    #[test]
+    fn an_engine_s_chats_are_listed_once_per_assistant_those_using_it_first() {
+        let shared = demo::shared("crowded");
+        let status = shared.rows.iter().find(|row| row.app.id == "figcraft").and_then(|row| row.state.status.as_ref()).expect("FigCraft runs");
+        let labels: Vec<String> = overview::chat_groups(&status.chats).iter().map(|group| group.label()).collect();
+        assert_eq!(labels, ["Claude Code ×2", "Claude Desktop ×3", "Codex", "VS Code", "Cursor"]);
+    }
+
+    #[test]
     fn a_client_the_hub_does_not_know_is_shown_by_the_name_it_gives() {
         let mut shared = demo::shared("quiet");
         let status = shared.rows.iter_mut().find(|row| row.app.id == "wordcraft").and_then(|row| row.state.status.as_mut()).expect("WordCraft runs");
@@ -2972,7 +3199,7 @@ mod tests {
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600.0, 400.0))), events, ..Default::default() };
             let _ = ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    choice(ui, true, |ui, _| {
+                    choice(ui, true, "Only these folders", |ui, _| {
                         let button = ui.button("Choose another folder…");
                         (at, clicked) = (button.rect.center(), button.clicked());
                     });

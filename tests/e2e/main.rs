@@ -12,6 +12,8 @@
 
 mod engine;
 mod scenarios;
+mod session_cases;
+mod settings_cases;
 mod support;
 
 use std::process::ExitCode;
@@ -25,7 +27,8 @@ fn main() -> ExitCode {
     if let Some(record) = std::env::var_os(engine::RECORD_VAR) {
         return engine::run(record.into());
     }
-    let outcome = run_tests(scenarios::ALL);
+    let all: Vec<scenarios::Test> = [scenarios::ALL, settings_cases::ALL, session_cases::ALL].concat();
+    let outcome = run_tests(&all);
     support::clean_up();
     outcome
 }

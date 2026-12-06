@@ -390,10 +390,12 @@ fn server(
     progress: &mut dyn FnMut(&[Check]),
 ) -> Vec<String> {
     let port = app.port;
-    let busy = |checks: &mut Vec<Check>, by: &str| {
+    // A busy port: the free one to move to, in the check's fix and in the command to type.
+    let busy = |checks: &mut Vec<Check>, todo: &mut Vec<String>, by: &str| {
         let free = hub::free_port(&Config::load(), None);
         checks.push(Check::new(Topic::Port, format!("Port {port}"), Mark::Fail, format!("used by {by}")).fix(Fix::Port(free)));
         checks.push(Check::new(Topic::Server, "Server", Mark::Off, "not running: it can't start on a busy port"));
+        todo.push(format!("Give {} another port: crafthub port {} {free}.", app.name, app.id));
     };
     let status = match control::status(port) {
         Probe::Down => {
@@ -405,14 +407,12 @@ fn server(
         }
         Probe::Foreign(who) => {
             out.push(format!("[XX]  Port {port}  used by {who}"));
-            todo.push(format!("Give {} another port: crafthub port {} <port>.", app.name, app.id));
-            busy(checks, &who);
+            busy(checks, todo, &who);
             return Vec::new();
         }
         Probe::Up(status) if status.app != app.id => {
             out.push(format!("[XX]  Port {port}  used by the hub server of {}", status.app));
-            todo.push(format!("Give {} another port: crafthub port {} <port>.", app.name, app.id));
-            busy(checks, &format!("the server of {}", status.app));
+            busy(checks, todo, &format!("the server of {}", status.app));
             return Vec::new();
         }
         Probe::Up(status) => *status,

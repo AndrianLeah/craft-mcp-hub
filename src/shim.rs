@@ -134,16 +134,17 @@ impl Shim {
         let head = Head::of(line);
         let method = head.method.as_deref();
         let request_id = if method.is_some() { head.id.clone() } else { None };
+        // A request the client gives up on won't be answered: not one to answer on a reconnect.
+        // (A notification, so it has no id of its own.)
+        if method == Some("notifications/cancelled") {
+            if let Some(cancelled) = serde_json::from_str::<Value>(line).ok().and_then(|said| said.pointer("/params/requestId").cloned()) {
+                lock(&self.pending).remove(&cancelled.to_string());
+            }
+        }
         if let Some(id) = &request_id {
             if method == Some("initialize") {
                 *lock(&self.init_line) = Some(line.to_string());
                 *lock(&self.init_id) = Some(id.to_string());
-            }
-            // A request the client gives up on won't be answered: not one to answer on a reconnect.
-            if method == Some("notifications/cancelled") {
-                if let Some(cancelled) = serde_json::from_str::<Value>(line).ok().and_then(|said| said.pointer("/params/requestId").cloned()) {
-                    lock(&self.pending).remove(&cancelled.to_string());
-                }
             }
             lock(&self.pending).insert(id.to_string(), id.clone());
         }

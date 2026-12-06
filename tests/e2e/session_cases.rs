@@ -1,0 +1,595 @@
+//! Sessions and servers when something is off: a token file cut short, a server that goes away
+//! under an open session, a session that leaves in the middle of a request or stops reading,
+//! lines that aren't JSON, a request the client cancels. What must never happen: a session stuck
+//! for good, another session hurt, an answer to a request the client gave up on.
+
+use crate::scenarios::Test;
+use crate::support::{arg, kill_hard, port_in_use, wait_for, Session, TestHub, DEADLINE};
+use serde_json::{json, Value};
+use std::fs;
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+pub const ALL: &[Test] = &[
+    ("a_token_file_left_empty_is_replaced_and_everything_connects", a_token_file_left_empty_is_replaced_and_everything_connects),
+    ("a_token_file_cut_short_is_replaced_and_everything_connects", a_token_file_cut_short_is_replaced_and_everything_connects),
+    ("bridges_that_start_together_on_a_broken_token_file_all_connect", bridges_that_start_together_on_a_broken_token_file_all_connect),
+    ("a_request_cancelled_before_a_restart_gets_no_answer", a_request_cancelled_before_a_restart_gets_no_answer),
+    ("an_engines_answer_to_a_cancelled_request_reaches_nobody", an_engines_answer_to_a_cancelled_request_reaches_nobody),
+    ("a_session_open_when_the_app_is_turned_off_doesnt_turn_it_on_again", a_session_open_when_the_app_is_turned_off_doesnt_turn_it_on_again),
+    ("a_server_that_dies_while_the_app_is_on_is_started_again_by_its_session", a_server_that_dies_while_the_app_is_on_is_started_again_by_its_session),
+    ("a_session_that_leaves_mid_request_leaves_nothing_pending", a_session_that_leaves_mid_request_leaves_nothing_pending),
+    ("a_session_that_stops_reading_is_disconnected_and_the_others_carry_on", a_session_that_stops_reading_is_disconnected_and_the_others_carry_on),
+    ("lines_that_are_not_json_get_a_parse_error_and_the_connection_goes_on", lines_that_are_not_json_get_a_parse_error_and_the_connection_goes_on),
+    ("a_hello_past_the_limit_is_refused_even_with_the_right_token", a_hello_past_the_limit_is_refused_even_with_the_right_token),
+    ("a_connection_that_never_shows_the_token_is_let_go", a_connection_that_never_shows_the_token_is_let_go),
+    ("the_doctor_reports_a_stopped_app", the_doctor_reports_a_stopped_app),
+    ("the_doctor_checks_a_running_app_end_to_end", the_doctor_checks_a_running_app_end_to_end),
+    ("the_doctor_names_another_program_on_the_port_and_a_free_one", the_doctor_names_another_program_on_the_port_and_a_free_one),
+];
+
+/// What the stand-in engine put in a tool's answer.
+fn content(result: &Value) -> &Value {
+    &result["structuredContent"]
+}
+
+/// An app's log (`fake`: its server's; `fake-client`: its bridges').
+fn log(hub: &TestHub, name: &str) -> String {
+    fs::read_to_string(hub.home.join("logs").join(format!("{name}.log"))).unwrap_or_default()
+}
+
+/// Has the hub register its apps with an AI client of the test's own, instead of the real ones,
+/// so that an app turned on is registered somewhere, as the bridge checks before starting a server.
+fn use_test_client(hub: &TestHub) {
+    let client_file = hub.user.join("e2e-client").join("mcp.json");
+    fs::create_dir_all(client_file.parent().unwrap()).unwrap();
+    hub.run(&["clients", "off", "claude-code"]);
+    hub.run(&["clients", "add", "e2e", "--file", arg(&client_file)]);
+    hub.run(&["clients", "on", "e2e"]);
+}
+
+/// Calls echo until the session works again: while its bridge reconnects, a request is told to
+/// come back shortly.
+fn echo_once_back(session: &mut Session, text: &str) -> Value {
+    wait_for("the session to work again", || session.call("tools/call", json!({ "name": "echo", "arguments": { "text": text } })).get("result").cloned())
+}
+
+fn initialize_request(id: Value, client: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": client, "version": "1.0" }
+    } })
+}
+
+/// A connection of the test's own to a server, which can send what no client would: lines that
+/// aren't JSON, bytes that aren't text, a first line with no end. (The harness's `Raw` sends JSON
+/// only.)
+struct Wire {
+    reader: BufReader<TcpStream>,
+    stream: TcpStream,
+}
+
+/// Whether a read gave up waiting, rather than finding the connection closed.
+fn timed_out(error: &std::io::Error) -> bool {
+    matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)
+}
+
+impl Wire {
+    fn open(port: u16) -> Wire {
+        let stream = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), Duration::from_secs(5)).expect("the server takes connections");
+        stream.set_read_timeout(Some(DEADLINE)).unwrap();
+        stream.set_write_timeout(Some(DEADLINE)).unwrap();
+        stream.set_nodelay(true).unwrap();
+        Wire { reader: BufReader::new(stream.try_clone().unwrap()), stream }
+    }
+
+    /// A connection that has presented the hub token.
+    fn hello(hub: &TestHub, port: u16) -> Wire {
+        let mut wire = Wire::open(port);
+        wire.send(&json!({ "hub": "hello", "token": hub.token().expect("the hub has a token"), "v": 1 }));
+        wire
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        self.stream.write_all(bytes).expect("the server reads what it is sent");
+    }
+
+    fn line(&mut self, line: &str) {
+        self.write(format!("{line}\n").as_bytes());
+    }
+
+    fn send(&mut self, message: &Value) {
+        self.line(&message.to_string());
+    }
+
+    /// The next message, or `None` once the server has closed the connection. Fails the test when
+    /// nothing comes in time.
+    fn read(&mut self) -> Option<Value> {
+        let mut line = String::new();
+        match self.reader.read_line(&mut line) {
+            Ok(0) => None,
+            Ok(_) => Some(serde_json::from_str(&line).unwrap_or(Value::String(line))),
+            Err(e) if timed_out(&e) => panic!("the server neither said anything nor closed the connection within {DEADLINE:?}"),
+            // Closed with what this side still sent unread: a reset.
+            Err(_) => None,
+        }
+    }
+
+    /// The answer to the request with this id.
+    fn answer(&mut self, id: &Value) -> Value {
+        loop {
+            let message = self.read().unwrap_or_else(|| panic!("the server closed the connection before answering {id}"));
+            if message.get("id") == Some(id) && message.get("method").is_none() {
+                return message;
+            }
+        }
+    }
+
+    /// Reads, dropping what arrives, until the server closes the connection. Fails the test when
+    /// it doesn't.
+    fn read_to_end(&mut self) {
+        let mut buffer = vec![0u8; 64 * 1024];
+        loop {
+            match self.reader.read(&mut buffer) {
+                Ok(0) => return,
+                Ok(_) => continue,
+                Err(e) if timed_out(&e) => panic!("the server did not close the connection within {DEADLINE:?}"),
+                Err(_) => return,
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------ the token
+
+fn a_token_file_left_empty_is_replaced_and_everything_connects() {
+    connects_on_a_broken_token_file("a_token_file_left_empty_is_replaced_and_everything_connects", "");
+}
+
+fn a_token_file_cut_short_is_replaced_and_everything_connects() {
+    connects_on_a_broken_token_file("a_token_file_cut_short_is_replaced_and_everything_connects", "abc");
+}
+
+/// A token file that holds no token (a disk that filled up, an editor that emptied it): every
+/// program used to make up a token of its own, so nothing could connect. Now the first one writes
+/// a new token in its place and the others read it.
+fn connects_on_a_broken_token_file(name: &str, broken: &str) {
+    let hub = TestHub::new(name);
+    let file = hub.home.join("token");
+    fs::write(&file, broken).unwrap();
+    #[cfg(unix)]
+    {
+        // Readable by others, as a file made by hand may be: the new token must not be.
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    let port = hub.add_app("fake");
+
+    // The bridge and the server it starts agree on a token: the session works.
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    assert_eq!(content(&a.tool("echo", json!({ "text": "through" })))["text"], "through");
+
+    // The file holds it, and nothing else.
+    let written = fs::read_to_string(&file).unwrap();
+    assert!(written.len() == 64 && written.bytes().all(|b| b.is_ascii_hexdigit()), "not a token: {written:?}");
+    // Programs started later read the same one: the panel's way in (the harness reads the file),
+    // another bridge, a check.
+    let status = hub.status(port).expect("the server takes the token in the file");
+    assert_eq!(status["sessions"], 1, "{status}");
+    let mut b = hub.connect("fake");
+    b.initialize("client-b");
+    let checked = hub.run(&["check", "fake"]);
+    assert!(checked.contains("OK"), "{checked}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), written, "the token was replaced again");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "the token file is readable by others: {mode:o}");
+    }
+}
+
+/// An AI client starts the bridges of all its apps at once, and each starts its server: with the
+/// token file broken, several of them find it so at the same moment. They must still end up with
+/// the token the servers take. (A race: each round gives it eight programs at once.)
+fn bridges_that_start_together_on_a_broken_token_file_all_connect() {
+    for round in 1..=3 {
+        let hub = TestHub::new(&format!("bridges_that_start_together_on_a_broken_token_file_all_connect-{round}"));
+        fs::write(hub.home.join("token"), "").unwrap();
+        let apps: Vec<String> = (1..=8).map(|n| format!("app{n}")).collect();
+        for app in &apps {
+            hub.add_app(app);
+        }
+        let mut sessions: Vec<Session> = apps.iter().map(|app| hub.connect(app)).collect();
+        for (app, session) in apps.iter().zip(&mut sessions) {
+            // A bridge whose token the server refuses ends, saying the token differs.
+            let init = session.call("initialize", initialize_request(json!(1), app)["params"].clone());
+            assert!(init.get("result").is_some(), "round {round}, {app}: {init}");
+        }
+    }
+}
+
+// ------------------------------------------------------------ cancelled requests
+
+fn cancel(session: &mut Session, id: &Value) {
+    session.send(&json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": id, "reason": "the person pressed Esc" } }));
+}
+
+/// The client gave up on a request, then the server restarted: the bridge must not answer the
+/// request it was told to forget with "restarted during the request". (A request still under way
+/// does get that answer: see the_bridge_reconnects_when_the_server_restarts.)
+fn a_request_cancelled_before_a_restart_gets_no_answer() {
+    let hub = TestHub::new("a_request_cancelled_before_a_restart_gets_no_answer");
+    let port = hub.add_app("fake");
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    let held = a.request("tools/call", json!({ "name": "rendezvous", "arguments": { "text": "nobody comes" } }));
+    let before = hub.wait_for_server(port, "the request to reach the engine", |status| status["pending"] == 1);
+    cancel(&mut a, &held);
+    // The server has the cancellation, so the bridge, which forgets the request before passing it
+    // on, has forgotten it.
+    hub.wait_for_server(port, "the cancellation to reach the server", |status| status["pending"] == 0);
+
+    hub.run(&["restart", "fake"]);
+    hub.wait_for_server(port, "the bridge to reconnect", |status| status["sessions"] == 1 && status["pid"] != before["pid"]);
+    let again = echo_once_back(&mut a, "again");
+    assert_eq!(content(&again)["text"], "again");
+    // An answer to it would have come before the answer to the call that worked.
+    let answered: Vec<Value> = a.unclaimed().into_iter().filter(|message| message.get("id") == Some(&held)).collect();
+    assert_eq!(answered, Vec::<Value>::new(), "the cancelled request was answered");
+}
+
+/// An engine that answers a request after it was cancelled (it had finished, or ignores
+/// cancellations): the answer goes to nobody, not to the session under the id it gave up on.
+fn an_engines_answer_to_a_cancelled_request_reaches_nobody() {
+    let hub = TestHub::new("an_engines_answer_to_a_cancelled_request_reaches_nobody");
+    let port = hub.add_app("fake");
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    let given_up = a.request("tools/call", json!({ "name": "rendezvous", "arguments": { "text": "given up" } }));
+    hub.wait_for_server(port, "the request to reach the engine", |status| status["pending"] == 1);
+    cancel(&mut a, &given_up);
+    hub.wait_for_server(port, "the cancellation to reach the server", |status| status["pending"] == 0);
+
+    // The engine still holds it: the second rendezvous answers both, this one first.
+    let second = a.tool("rendezvous", json!({ "text": "second" }));
+    assert_eq!(content(&second)["text"], "second", "{second}");
+    // The engine answers in order, so this answer comes after its answer to the cancelled one.
+    a.tool("echo", json!({ "text": "after" }));
+    let answered: Vec<Value> = a.unclaimed().into_iter().filter(|message| message.get("id") == Some(&given_up)).collect();
+    assert_eq!(answered, Vec::<Value>::new(), "the cancelled request was answered");
+    assert_eq!(hub.status(port).expect("the server answers")["pending"], 0);
+}
+
+// ------------------------------------------------------------ a server that goes away
+
+/// Turning an app off takes it out of the AI clients, then stops its server. A session still
+/// open looks for the server for a while, and would start it again if the app were on (see
+/// a_server_that_dies_while_the_app_is_on_is_started_again_by_its_session): it mustn't here.
+fn a_session_open_when_the_app_is_turned_off_doesnt_turn_it_on_again() {
+    let hub = TestHub::new("a_session_open_when_the_app_is_turned_off_doesnt_turn_it_on_again");
+    use_test_client(&hub);
+    let port = hub.add_app("fake");
+    hub.run(&["on", "fake"]);
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    a.tool("echo", json!({ "text": "on" }));
+
+    hub.run(&["off", "fake"]);
+    assert!(!port_in_use(port), "the server still runs");
+    wait_for("the bridge to see the server go", || log(&hub, "fake-client").contains("reconnecting").then_some(()));
+    let gone = Instant::now();
+    // The bridge would start a server 2 seconds in; it looks for 20, then gives up. The port stays
+    // free all along, and a call meanwhile is answered rather than left waiting.
+    let mut asked = false;
+    loop {
+        let said = log(&hub, "fake-client");
+        assert!(!port_in_use(port), "a server runs again for an app turned off: {said}");
+        if said.contains("The server is gone: closing") {
+            break;
+        }
+        if !asked && gone.elapsed() > Duration::from_secs(3) {
+            let answer = a.call("tools/call", json!({ "name": "echo", "arguments": { "text": "still there?" } }));
+            assert!(answer.get("error").is_some(), "{answer}");
+            asked = true;
+        }
+        assert!(gone.elapsed() < Duration::from_secs(60), "the bridge never gave up: {said}");
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert!(asked, "the bridge gave up within 3 seconds");
+    let said = log(&hub, "fake-client");
+    assert!(!said.contains("starting it"), "{said}");
+    assert_eq!(hub.engine_starts().len(), 1);
+}
+
+/// A server that crashes (or is ended from the task manager) while the app is on: the session's
+/// bridge starts it again and carries on, without the client having to restart.
+fn a_server_that_dies_while_the_app_is_on_is_started_again_by_its_session() {
+    let hub = TestHub::new("a_server_that_dies_while_the_app_is_on_is_started_again_by_its_session");
+    use_test_client(&hub);
+    let port = hub.add_app("fake");
+    hub.run(&["on", "fake"]);
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    let first = content(&a.tool("echo", json!({ "text": "before" })))["pid"].clone();
+    let before = hub.status(port).expect("the server answers");
+
+    kill_hard(before["pid"].as_u64().expect("the server's process id"));
+    let after = hub.wait_for_server(port, "the bridge to start the server again", |status| status["sessions"] == 1 && status["pid"] != before["pid"]);
+    assert_eq!(after["sessionNames"], json!(["client-a 1.0"]), "{after}");
+    let again = echo_once_back(&mut a, "after");
+    assert_eq!(content(&again)["text"], "after");
+    assert_ne!(content(&again)["pid"], first, "a new engine, with the new server");
+    let said = log(&hub, "fake-client");
+    assert!(said.contains("The server has not come back, and the app is on: starting it"), "{said}");
+}
+
+// ------------------------------------------------------------ sessions that misbehave
+
+/// A session that goes away (its client closed) while the engine works on its request: the
+/// request is dropped, the engine carries on for the others, and its late answer goes nowhere.
+fn a_session_that_leaves_mid_request_leaves_nothing_pending() {
+    let hub = TestHub::new("a_session_that_leaves_mid_request_leaves_nothing_pending");
+    let port = hub.add_app("fake");
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    let mut b = hub.connect("fake");
+    b.initialize("client-b");
+    a.request("tools/call", json!({ "name": "rendezvous", "arguments": { "text": "left behind" } }));
+    let before = hub.wait_for_server(port, "the request to reach the engine", |status| status["pending"] == 1);
+
+    drop(a);
+    let after = hub.wait_for_server(port, "the request of the session that left to be dropped", |status| status["pending"] == 0 && status["sessions"] == 1);
+    assert_eq!(after["sessionNames"], json!(["client-b 1.0"]), "{after}");
+    // The other session isn't held up, nor told someone is working: the one that worked has left.
+    let echoed = b.tool("echo", json!({ "text": "still here" }));
+    assert_eq!(echoed["isError"], false, "{echoed}");
+    // The engine still holds the request that was left: b's rendezvous answers it too, and that
+    // answer, under a number b's requests also use, reaches nobody.
+    let second = b.tool("rendezvous", json!({ "text": "from b" }));
+    assert_eq!(content(&second)["text"], "from b", "{second}");
+    b.tool("echo", json!({ "text": "after" }));
+    let stray: Vec<Value> = b.unclaimed().into_iter().filter(|message| message.get("id").is_some()).collect();
+    assert_eq!(stray, Vec::<Value>::new(), "answers b didn't ask for");
+    // One engine all along.
+    let status = hub.status(port).expect("the server answers");
+    assert_eq!(status["engine"]["pid"], before["engine"]["pid"], "{status}");
+    assert_eq!(status["engine"]["restarts"], 0, "{status}");
+    assert_eq!(hub.engine_starts().len(), 1);
+}
+
+/// A connection that stops reading (a client that hangs) would make the server keep everything
+/// sent its way: past a limit it is disconnected instead, and the sessions that read carry on.
+fn a_session_that_stops_reading_is_disconnected_and_the_others_carry_on() {
+    let hub = TestHub::new("a_session_that_stops_reading_is_disconnected_and_the_others_carry_on");
+    let port = hub.add_app("fake");
+    let mut b = hub.connect("fake");
+    b.initialize("client-b");
+
+    // Initialized, so the engine's notifications are sent its way too, and then never read.
+    let mut stalled = Wire::hello(&hub, port);
+    stalled.send(&initialize_request(json!(1), "stalled"));
+    assert!(stalled.answer(&json!(1)).get("result").is_some());
+    stalled.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+    hub.wait_for_server(port, "both sessions", |status| status["sessions"] == 2);
+
+    // Another connection has the engine announce to every session, many times, until the server
+    // gives up on the one that doesn't read. (It never initializes, so it isn't sent the
+    // announcements itself.) b reads along, every one of them. 4096 announcements of 16 KB are
+    // well past what the system buffers (a few MB at most) and the server's 1024 lines.
+    let mut flooder = Wire::hello(&hub, port);
+    let text = "x".repeat(16 * 1024);
+    let mut sent = 0u64;
+    while !log(&hub, "fake").contains("stopped reading what it was sent") {
+        let status = hub.status(port).unwrap_or_default();
+        assert!(sent < 4096, "after {sent} announcements of 16 KB the session that doesn't read is still connected: {status}");
+        let first = sent + 1;
+        for _ in 0..64 {
+            sent += 1;
+            flooder.send(&json!({ "jsonrpc": "2.0", "id": sent, "method": "tools/call", "params": { "name": "announce", "arguments": { "text": text } } }));
+        }
+        for id in first..=sent {
+            assert!(flooder.answer(&json!(id)).get("result").is_some());
+        }
+        for _ in first..=sent {
+            b.expect("the announcement", |message| message["method"] == "notifications/message");
+        }
+    }
+
+    // It was the one that doesn't read, and only that one.
+    let said = log(&hub, "fake");
+    let stalled_id = said
+        .lines()
+        .find_map(|line| line.split("Session ").nth(1).and_then(|rest| rest.strip_suffix(" connected (stalled 1.0)")).map(str::to_owned))
+        .unwrap_or_else(|| panic!("the stalled session's number: {said}"));
+    assert!(said.contains(&format!("Session {stalled_id} stopped reading what it was sent: disconnected")), "{said}");
+    assert_eq!(said.matches("stopped reading").count(), 1, "{said}");
+    // Its connection is closed: what reached it before is all it gets.
+    stalled.read_to_end();
+    let status = hub.wait_for_server(port, "the session that doesn't read to be gone", |status| status["sessions"] == 1);
+    assert_eq!(status["sessionNames"], json!(["client-b 1.0"]), "{status}");
+
+    // b never lost its connection, and works as before, on the same engine.
+    assert_eq!(content(&b.tool("echo", json!({ "text": "still here" })))["text"], "still here");
+    assert!(!log(&hub, "fake-client").contains("reconnecting"), "b's bridge lost its connection");
+    assert_eq!(status["engine"]["restarts"], 0, "{status}");
+    assert_eq!(hub.engine_starts().len(), 1);
+}
+
+// ------------------------------------------------------------ garbage on the wire
+
+fn ping(id: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "method": "ping" })
+}
+
+/// After the token, a line the server can't read is answered with a parse error, and the
+/// connection goes on as if it hadn't come.
+fn lines_that_are_not_json_get_a_parse_error_and_the_connection_goes_on() {
+    let hub = TestHub::new("lines_that_are_not_json_get_a_parse_error_and_the_connection_goes_on");
+    let port = hub.add_app("fake");
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    let mut wire = Wire::hello(&hub, port);
+
+    wire.line("this is not JSON {");
+    let error = wire.read().expect("an answer to the line that isn't JSON");
+    assert_eq!((&error["id"], &error["error"]["code"]), (&Value::Null, &json!(-32700)), "{error}");
+    // Bytes that aren't text at all.
+    wire.write(b"\xff\xfe\x00 not text\n");
+    let error = wire.read().expect("an answer to the bytes that aren't text");
+    assert_eq!(error["error"]["code"], -32700, "{error}");
+
+    // A batch: each request in it is answered (one by one, or as a batch).
+    wire.line(&json!([ping("p1"), ping("p2")]).to_string());
+    let mut answered = Vec::new();
+    while answered.len() < 2 {
+        match wire.read().expect("the batch's answers") {
+            Value::Array(answers) => answered.extend(answers),
+            answer => answered.push(answer),
+        }
+    }
+    let mut ids: Vec<String> = answered.iter().map(|answer| answer["id"].to_string()).collect();
+    ids.sort();
+    assert_eq!(ids, ["\"p1\"", "\"p2\""], "{answered:?}");
+    assert!(answered.iter().all(|answer| answer["result"] == json!({})), "{answered:?}");
+
+    // An answer to a request nobody made goes nowhere.
+    wire.send(&json!({ "jsonrpc": "2.0", "id": 12345, "result": {} }));
+    // The connection works for MCP as before.
+    wire.send(&initialize_request(json!("init"), "raw"));
+    let init = wire.answer(&json!("init"));
+    assert_eq!(init["result"]["serverInfo"]["name"], "fake-engine", "{init}");
+    wire.send(&json!({ "jsonrpc": "2.0", "id": "tools", "method": "tools/list", "params": {} }));
+    assert!(wire.answer(&json!("tools"))["result"]["tools"].as_array().is_some_and(|tools| !tools.is_empty()));
+    // And the session too.
+    assert_eq!(content(&a.tool("echo", json!({ "text": "unharmed" })))["text"], "unharmed");
+}
+
+/// Before the token, the server reads at most a few kilobytes: a first line past that is refused
+/// even with the right token in it, and one with no end isn't kept in memory. Neither hurts the
+/// server.
+fn a_hello_past_the_limit_is_refused_even_with_the_right_token() {
+    let hub = TestHub::new("a_hello_past_the_limit_is_refused_even_with_the_right_token");
+    let port = hub.add_app("fake");
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    let server = hub.status(port).expect("the server answers")["pid"].clone();
+    let token = hub.token().expect("the hub has a token");
+
+    // The right token, in a line longer than the limit: not read whole, so not taken.
+    let mut long = Wire::open(port);
+    long.send(&json!({ "hub": "hello", "token": token, "v": 1, "padding": "x".repeat(5000) }));
+    long.send(&ping("after"));
+    assert_eq!(long.read(), Some(json!({ "hub": "denied" })));
+    assert_eq!(long.read(), None);
+
+    // A first line that never ends: the server stops reading and lets go, rather than keep it all.
+    let mut endless = Wire::open(port);
+    let mut writer = endless.stream.try_clone().unwrap();
+    let flood = thread::spawn(move || {
+        let chunk = vec![b'x'; 64 * 1024];
+        // The server closing the connection ends it with an error.
+        for _ in 0..16 {
+            if writer.write_all(&chunk).is_err() {
+                break;
+            }
+        }
+    });
+    // The refusal, unless the reset for what it didn't read arrived first.
+    if let Some(said) = endless.read() {
+        assert_eq!(said, json!({ "hub": "denied" }));
+        assert_eq!(endless.read(), None);
+    }
+    flood.join().expect("the writer ends");
+
+    // The same server, and the session works.
+    assert_eq!(hub.status(port).expect("the server answers")["pid"], server);
+    assert_eq!(content(&a.tool("echo", json!({ "text": "unharmed" })))["text"], "unharmed");
+}
+
+/// A connection that never presents the token (a program that connects and waits) is refused
+/// after a few seconds, so it doesn't hold the server's resources for good.
+fn a_connection_that_never_shows_the_token_is_let_go() {
+    let hub = TestHub::new("a_connection_that_never_shows_the_token_is_let_go");
+    let port = hub.add_app("fake");
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    let server = hub.status(port).expect("the server answers")["pid"].clone();
+
+    let mut silent = Wire::open(port);
+    let opened = Instant::now();
+    assert_eq!(silent.read(), Some(json!({ "hub": "denied" })));
+    assert_eq!(silent.read(), None);
+    // 5 seconds, with room for a slow machine.
+    assert!(opened.elapsed() < Duration::from_secs(20), "let go after {:?}", opened.elapsed());
+
+    assert_eq!(hub.status(port).expect("the server answers")["pid"], server);
+    assert_eq!(content(&a.tool("echo", json!({ "text": "unharmed" })))["text"], "unharmed");
+}
+
+// ------------------------------------------------------------ the doctor
+
+fn the_doctor_reports_a_stopped_app() {
+    let hub = TestHub::new("the_doctor_reports_a_stopped_app");
+    let port = hub.add_app("fake");
+    let report = hub.run(&["doctor", "fake"]);
+    assert!(report.starts_with("DIAGNOSIS "), "{report}");
+    assert!(report.contains("[OK]  Program "), "{report}");
+    assert!(report.contains(&format!("[--]  Server    nothing is running on port {port}")), "{report}");
+    assert!(report.contains("What to do:"), "{report}");
+    // Asking doesn't start anything.
+    assert!(!port_in_use(port), "the doctor started the server");
+}
+
+fn the_doctor_checks_a_running_app_end_to_end() {
+    let hub = TestHub::new("the_doctor_checks_a_running_app_end_to_end");
+    let port = hub.add_app("fake");
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    let report = hub.run(&["doctor", "fake"]);
+    assert!(report.contains(&format!("[OK]  Server    running on port {port}")), "{report}");
+    assert!(report.contains("[OK]  Engine    ready: fake-engine 1.0"), "{report}");
+    assert!(report.contains("Sessions  1 connected (client-a 1.0)"), "{report}");
+    assert!(report.contains("[OK]  MCP test  11 tools"), "{report}");
+    // Its round trip leaves the session as it was.
+    assert_eq!(content(&a.tool("echo", json!({ "text": "after the doctor" })))["text"], "after the doctor");
+}
+
+/// Another program holds the app's port, takes connections and never answers: the doctor gives it
+/// a few seconds, then says so, and which port to move the app to.
+fn the_doctor_names_another_program_on_the_port_and_a_free_one() {
+    let hub = Arc::new(TestHub::new("the_doctor_names_another_program_on_the_port_and_a_free_one"));
+    let port = hub.add_app("fake");
+    let squatter = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).expect("the app's port is free until the test takes it");
+    // Asked from another thread, so a doctor that hangs fails the test instead of hanging it.
+    let (reported, report) = mpsc::channel();
+    let asking = {
+        let hub = hub.clone();
+        thread::spawn(move || {
+            let _ = reported.send(hub.run(&["doctor", "fake"]));
+        })
+    };
+    let report = report.recv_timeout(Duration::from_secs(60));
+    // A doctor stuck on the program is let go when it closes.
+    drop(squatter);
+    let _ = asking.join();
+    let report = match report {
+        Ok(report) => report,
+        Err(RecvTimeoutError::Timeout) => panic!("`crafthub doctor` was still waiting for the program on port {port} after 60 seconds"),
+        Err(RecvTimeoutError::Disconnected) => panic!("`crafthub doctor` failed"),
+    };
+    assert!(report.contains(&format!("[XX]  Port {port}  used by another program")), "{report}");
+    // The command that moves it, with a port that is free.
+    let suggested = report
+        .split("crafthub port fake ")
+        .nth(1)
+        .and_then(|rest| rest.split(|c: char| !c.is_ascii_digit()).next())
+        .and_then(|digits| digits.parse::<u16>().ok())
+        .unwrap_or_else(|| panic!("no free port suggested: {report}"));
+    assert_ne!(suggested, port, "{report}");
+    assert!(!port_in_use(suggested), "the suggested port {suggested} is taken: {report}");
+}

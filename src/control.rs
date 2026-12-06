@@ -173,7 +173,8 @@ impl Conn {
             return None;
         }
         let deadline = Instant::now() + timeout;
-        let _ = self.stream.set_read_timeout(Some(timeout));
+        // On the handle that reads: on Windows a copy of a socket has a wait of its own.
+        let _ = self.reader.get_ref().set_read_timeout(Some(timeout));
         let answer = loop {
             let Some(line) = self.read_line() else { break None };
             let Ok(value) = serde_json::from_str::<Value>(&line) else { break None };
@@ -184,7 +185,7 @@ impl Conn {
                 break None;
             }
         };
-        let _ = self.stream.set_read_timeout(None);
+        let _ = self.reader.get_ref().set_read_timeout(None);
         answer
     }
 }
