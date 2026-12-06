@@ -1,0 +1,348 @@
+# Craft MCP Hub: technical details
+
+How it works inside, and every setting, for those who want them. The [README](README.md) covers what it is for and how to use it; [CONTRIBUTING](CONTRIBUTING.md) covers the code, the tests and pull requests.
+
+*Unofficial. This project is not affiliated with ArtCraft or its apps.*
+
+The words used here:
+
+- **AI client:** a program whose AI assistant uses MCP servers, such as Claude Desktop, Claude Code, Cursor or Codex.
+- **Session:** one chat in an AI client, connected to an app through the bridge, `crafthub connect <app>`.
+- **Engine:** an app's command-line tool running as an MCP server, without a window: `photocraft-cli mcp`.
+- **Server:** the hub's program for one app, `crafthub serve <app>`, which runs the engine and shares it between sessions.
+
+In this guide:
+
+- [How it fits together](#how-it-fits-together)
+- [Install in detail](#install-in-detail)
+- [Update in detail](#update-in-detail)
+- [Uninstall in detail](#uninstall-in-detail)
+- [The command line](#the-command-line)
+- [AI clients](#ai-clients)
+- [Adding apps](#adding-apps)
+- [Files the apps may use](#files-the-apps-may-use)
+- [Ports](#ports)
+- [When nothing uses an app](#when-nothing-uses-an-app)
+- [Live servers](#live-servers)
+- [Private engines](#private-engines)
+- [Photo libraries](#photo-libraries)
+- [The panel's language](#the-panels-language)
+- [Troubleshooting](#troubleshooting)
+- [Security](#security)
+- [Platform status](#platform-status)
+- [Build from source](#build-from-source)
+
+## How it fits together
+
+```
+AI client session ──stdio──▶ crafthub connect photocraft ─┐
+AI client session ──stdio──▶ crafthub connect photocraft ─┼─▶ crafthub serve photocraft ──▶ photocraft-cli mcp
+control panel / crafthub ────────────────────────────────┘        (127.0.0.1:7801)            (one engine)
+```
+
+- **`crafthub connect <app>`** is what the AI client launches. It starts the app's server if none is running, so nothing has to be open beforehand, and reconnects by itself when the server restarts, back into its private workspace if it was in one.
+- **`crafthub serve <app>`** is the shared server: it runs the engine, forwards each session's requests, returns each answer to whoever asked, and stops the engine, then itself, when [nothing uses them](#when-nothing-uses-an-app). A session that [works apart](#private-engines) gets an engine of its own from the same server, and its requests go there.
+- **Every program the hub starts ends with it.** An engine runs with every program it starts as one group: a job on Windows, a process group on macOS and Linux. Whatever stops an engine (nothing using it, a library change, a private workspace ending, a crash, an update, turning the app off) ends the whole group, and an engine that doesn't exit when its input closes is ended after 5 seconds. A server ended hard takes its engines along on Windows; on macOS and Linux the next server for the app ends what it left. A server stops its engines on SIGTERM, SIGINT and SIGHUP before it goes. The programs the hub runs to look at things (an app's help, a download, a signature check) are ended if they hang.
+- **Questions from the engine** (a model's answer through sampling, or a question for you through elicitation) go to the session whose request the engine is working on, and are refused rather than sent to the wrong one. When the engine asks which folders it may use (`roots/list`), the server answers with the app's [folders](#files-the-apps-may-use).
+- **`crafthub serve <app>-live`** is a [live server](#live-servers): its engine is the app's tool attached to the desktop app's control port, started when a request needs it, after opening the app. It keeps what the engine listed last time in `~/.crafthub/live`, to answer while the app is closed.
+- **The list of apps** comes from the ArtCraft launcher's signed catalog, so a new app shows up as soon as the launcher knows it, plus the hub's own [extra apps](#adding-apps).
+
+## Install in detail
+
+The install commands are in the [README](README.md#install).
+
+The script takes the build for your system from the [latest release](https://github.com/AndrianLeah/craft-mcp-hub/releases/latest), checks it against the release's checksum, and needs no administrator rights. Both scripts are short enough to read first: [`install.ps1`](install.ps1), [`install.sh`](install.sh).
+
+| System | Programs (`crafthub`, `crafthub-panel`) | Control panel |
+| --- | --- | --- |
+| Windows | `%USERPROFILE%\.crafthub\bin`, added to your PATH | Start menu: **Craft MCP Hub** |
+| macOS | `~/.local/bin`, pointing into the app | **Craft MCP Hub** in Applications (Launchpad, Spotlight) |
+| Linux | `~/.local/bin` | App menu entry with its icon |
+
+The programs aren't code-signed. The commands above avoid "unknown publisher" warnings; a release downloaded by hand needs **More info → Run anyway** on Windows, or **System Settings → Privacy & Security → Open Anyway** on macOS. You can also [build from source](#build-from-source).
+
+## Update in detail
+
+The panel says when a newer version is out (`crafthub update-check` asks from the command line). It asks GitHub at most once a day; `CRAFTHUB_NO_UPDATE_CHECK=1` turns that off.
+
+To update, run the install command again. Running servers keep the old version until restarted, and restarting closes what their engines have open, so do it when no AI session is busy:
+
+```sh
+crafthub restart all
+```
+
+What changed is in the [changelog](CHANGELOG.md).
+
+## Uninstall in detail
+
+```sh
+crafthub uninstall
+```
+
+Or **Uninstall…** in the panel. It shows what it will do and asks first, then turns every app off, takes the apps out of your AI clients, and deletes the hub's app or menu entry, its programs and `~/.crafthub` (settings, access token, logs, backups of your clients' settings, downloaded tools). The ArtCraft apps aren't touched. On Windows a running program can't delete itself, so delete the `bin` folder and its PATH entry afterwards: the uninstaller says where they are.
+
+## The command line
+
+```sh
+crafthub setup     # add and turn on every installed ArtCraft app
+crafthub panel     # open the control panel
+```
+
+| Command | What it does |
+| --- | --- |
+| `crafthub list` | Every app: installed or not, its port, and what its server is doing |
+| `crafthub setup` | Add and turn on every installed app that isn't in the hub yet |
+| `crafthub add <app>` | Add one app, for example one you just installed |
+| `crafthub on <app>` / `off <app>` | Turn an app on or off (`all` for every added app); `<app>-live` is its [live server](#live-servers) |
+| `crafthub port <app> <port>` | Move an app's server to another port |
+| `crafthub control <app> <port>` | The control port its live server opens the desktop app with |
+| `crafthub check [<app>]` | A full MCP round trip through the server, as a client would do |
+| `crafthub doctor <app>` | Check everything between the client and the engine, and say what to do |
+| `crafthub restart <app>` | Restart an app's server (`all` for every server that is running) |
+| `crafthub close-library <app>` | Close the photo library an app has open |
+| `crafthub root <app> [<folder>…]` | Show or set the [files](#files-the-apps-may-use) an app's engine may use |
+| `crafthub tools [<app>]` | Fetch the command-line tools of apps installed without one (macOS) |
+| `crafthub clients [on\|off <client>]` | Show the AI clients, or enable or disable one |
+| `crafthub clients add <id> --file <path>` | Describe a client the hub doesn't know (`remove <id>` forgets it) |
+| `crafthub snippet [<app>]` | Print the MCP servers, for a client you set up by hand |
+| `crafthub catalog [--update]` | Show which copy of the app list is used, or fetch the current one, signed |
+| `crafthub update-check` | Check GitHub for a newer version of the hub |
+| `crafthub guide` | For AI agents: how to set the hub up for themselves |
+
+### Let your AI set it up
+
+Tell your AI:
+
+> Run `crafthub guide` and set Craft MCP Hub up for yourself.
+
+The guide tells it how to see what is installed, register itself (with `crafthub clients add` if it is a client the hub doesn't know), ask you which apps to turn on, and check the result.
+
+## AI clients
+
+The hub registers the apps that are on with every client you enable, and all their sessions share the same engines.
+
+| Client | id | Where the hub registers the servers | Restart after enabling |
+| --- | --- | --- | --- |
+| Claude Code | `claude-code` | its user settings, through `claude mcp` | |
+| Claude Desktop | `claude-desktop` | `claude_desktop_config.json` | yes |
+| Cursor | `cursor` | `~/.cursor/mcp.json` | |
+| VS Code | `vscode` | `mcp.json` in the user profile | |
+| Codex | `codex` | `~/.codex/config.toml` | yes |
+| Devin (Windsurf) | `devin` | `~/.config/devin/mcp_config.json` (`%APPDATA%\devin\` on Windows) | yes |
+| Gemini CLI | `gemini-cli` | `~/.gemini/settings.json` | |
+| Antigravity | `antigravity` | `~/.gemini/config/mcp_config.json` | yes, or `/mcp` reload in the CLI |
+| GitHub Copilot CLI | `copilot-cli` | `~/.copilot/mcp-config.json` | |
+| Kiro | `kiro` | `~/.kiro/settings/mcp.json` | |
+| LM Studio | `lm-studio` | `~/.lmstudio/mcp.json` | |
+| Zed | `zed` | `context_servers` in its `settings.json` (`~/.config/zed`, `%APPDATA%\Zed` on Windows) | |
+
+Claude Code is enabled by default when it is installed; enable the others in the panel, or:
+
+```sh
+crafthub clients              # which clients are on this computer, which are enabled
+crafthub clients on vscode    # register the apps that are on, and new ones from now on
+crafthub clients off vscode   # take the hub's servers out of it again
+```
+
+- **The files stay the clients'.** The hub changes only its own entries, keeps the rest (key order, indentation, comments, including Zed's), backs the file up to `~/.crafthub/backup` first (the five newest copies), and leaves alone a file it can't parse, telling you so.
+- **Claude Desktop** can write its settings back while it runs, dropping servers added meanwhile, so enable it while it is closed. If it happens, the app's row offers *Add it to Claude Desktop too*.
+- Devin Desktop and Devin CLI share one file, as do Antigravity's IDE and CLI. `GEMINI_CLI_HOME` and `COPILOT_HOME` move those clients' files, as they move the clients' own.
+- **Another client** that keeps its MCP servers in a JSON or TOML file can be described, by you or by the AI:
+
+  ```sh
+  crafthub clients add cline --name "Cline CLI" --file ~/.cline/data/settings/cline_mcp_settings.json
+  crafthub clients on cline
+  ```
+
+  `--format toml`, `--key <object holding the servers>`, `--typed` (entries carry `"type": "stdio"`) and `--restart` cover clients that differ. For a client whose settings can't be edited at all, `crafthub snippet` prints the servers to add by hand.
+
+## Adding apps
+
+- **A newly installed app:** press **Add** in the panel (its state says *New*), or run `crafthub add <app>`; `crafthub setup` adds all new ones.
+- **An app the launcher doesn't list yet:** the hub has its own short list, [`assets/extra-apps.toml`](assets/extra-apps.toml) (for now [ShapeCraft](https://github.com/jackharvest/shapecraft)). An entry steps aside by itself once its app joins the launcher; a pull request adding one is welcome.
+- **A fork or your own build**, as long as its command-line tool has an `mcp` command. In the panel: **Add custom app…**, then drop the tool on the window. Or:
+
+  ```sh
+  crafthub add chromaforge --cli "C:\Program Files\Chromaforge\chromaforge-cli.exe" --name Chromaforge
+  ```
+
+  The hub reads the tool's `--help` to work out how to start it; `--like lightcraft` starts it exactly like a known app instead, and `--settings <folder>` says where a photo app lists its recent libraries.
+
+## Files the apps may use
+
+An engine may open and save any file you can, as when its tool runs on its own, until you keep it to some folders: then it can't open or save anything outside them.
+
+| Engine | Any file | Kept to folders |
+| --- | --- | --- |
+| VectorCraft, DeckCraft, DesignCraft, EffectCraft, SoundCraft, SolidCraft | yes | several |
+| PdfCraft, CADCraft | yes | one |
+| FigCraft | every drive of the computer | several |
+| PhotoCraft, AniCraft | reads every drive, saves into one folder | several, saving into one of them |
+| WordCraft, TextureCraft, MaterialCraft, MailCraft | the drive of your home folder | one |
+| GridCraft, LightCraft, FilmCraft, Craft Anything | always: their tools have no option for it | – |
+
+- **FigCraft, PhotoCraft and AniCraft** have no file access at all without folders, so for any file they are given every drive of the computer: its disks and what is plugged in when the app starts, not network drives (keep it to a folder there to reach one).
+- **WordCraft, TextureCraft, MaterialCraft and MailCraft** have none either, and take one folder only: for any file they get the drive of your home folder, and a folder elsewhere to reach another drive. TextureCraft and MaterialCraft take paths relative to it. MailCraft's folder holds what it imports and saves for the AI; its mailbox stays yours to open and save.
+- **PhotoCraft and AniCraft save into one folder only.** With any file, it is the drive of your home folder until you choose another; with folders, one of them.
+
+Change them with **Change…** in the app's row, or:
+
+```sh
+crafthub root figcraft                       # what it may use now
+crafthub root figcraft ~/Design D:\Assets    # these folders, and everything in them
+crafthub root figcraft --anywhere            # any file again
+crafthub root photocraft --save D:\Exports   # where PhotoCraft saves
+```
+
+The restriction is the engine's own: `--automation-read-root` and `--automation-write-root`, with the same folders for both except the save folder of PhotoCraft and AniCraft, SolidCraft's `--allow-path` and MailCraft's `--files`. A running app restarts to apply it.
+
+## Ports
+
+Each app has a default port, 7801 and up ([`assets/profiles.toml`](assets/profiles.toml)). Change it in the panel or with `crafthub port`; open sessions follow the server to its new port.
+
+## When nothing uses an app
+
+Engines can hold a lot of memory, some use the GPU, and on macOS a running engine keeps the
+ArtCraft launcher from updating its app. So nothing of the hub runs longer than it is used:
+
+- **No session for 10 minutes:** the server stops its engine and exits, and nothing is left
+  running. The next AI session starts it again, and the app shows as **Ready** meanwhile. A photo
+  library the engine had open is not reopened: the AI opens it again with `library_open`.
+- **Sessions connected, but no request for 30 minutes:** AI clients such as Claude Desktop keep
+  their sessions connected for as long as they run, so the engine is stopped anyway, with the
+  documents it had open. Each session's next tool call says so, and the one after starts a new
+  engine, on the library it had open. Pings and other notifications are not requests.
+- Requests that arrive while an engine starts wait for it.
+
+Set the minutes in `~/.crafthub/config.toml`, for every app or for one: `idle_stop_minutes` with
+no session (also how long a server with nothing connected waits before it exits) and
+`quiet_stop_minutes` with sessions connected but silent. A fraction is fine; 0 never stops. A
+running server applies them when restarted:
+
+```toml
+idle_stop_minutes = 30
+quiet_stop_minutes = 60
+
+[apps.photocraft]
+idle_stop_minutes = 0
+```
+
+## Live servers
+
+The servers are windowless, so what the AI makes is seen only when it is saved and opened. To
+watch it as it is done and correct it by hand, an app can also be driven in its desktop app, open
+on your screen. Its second server, `<app>-live`, does that, next to the windowless one:
+
+```sh
+crafthub on figcraft-live    # or ··· → Also with the app open, in the panel
+```
+
+Then say in the chat which one you mean, for example "in FigCraft Live". A good way to work is to
+start windowless, then ask the AI to save the document and open it in the app.
+
+![The control panel with FigCraft Live and WordCraft Live under their apps, and a row's ··· menu with "Also with the app open"](docs/panel-live.png)
+
+- **It opens the app when a tool needs it**, with a control port (`--control <port>`, 7705 for
+  FigCraft and so on: `crafthub control <app> <port>` changes it), and attaches the app's
+  command-line tool to it. Connecting a session doesn't open it: until then, sessions list the
+  tools from the last time the app was open. The very first time, they get `app_open` alone, then
+  hear that the tools changed.
+- **An app already open on that port is used as it is**, so you can open it yourself, from the
+  ArtCraft launcher for instance, with `--control <port>`. An app opened without it can't be
+  reached: close it, and the next tool call opens it again.
+- **Closing the app is yours to do.** The hub never closes it, and doesn't open it again until a
+  tool needs it.
+- **Files:** the app is opened with the folders the app may use, where it takes them.
+- Sessions share the one window, as they share the engine.
+
+| App | Live server | Kept to folders |
+| --- | --- | --- |
+| FigCraft, VectorCraft, PhotoCraft | yes | yes |
+| DeckCraft, DesignCraft, SolidCraft, SoundCraft, FilmCraft, EffectCraft, CADCraft, TextureCraft, MaterialCraft, MailCraft | yes | no: their desktop apps have no option for it |
+| WordCraft | not for now: since 0.20.1 its tool refuses to attach until the app keeps its control channel to the folders | – |
+| AniCraft | no: in this mode its tool wants folders too, which the hub gives only the windowless engine | – |
+| LightCraft, PdfCraft, GridCraft, Craft Anything | no: their tools' `mcp` can't attach to the app | – |
+
+A custom app gets one when its tool's help names `--attach`, `--connect` or `--bridge`; give its
+desktop app with `crafthub add <id> --cli <tool> --app <app>` when it isn't next to the tool.
+
+## Private engines
+
+Sessions share an app's engine: its open documents, its selection and its undo history. When two
+AIs should work on separate things at once, ask one of them to work apart: it calls
+`workspace_open` and moves onto a private engine of its own, a workspace named `w1`, `w2` and so
+on. Only the shared engine runs until a session asks, and there is no limit: each private
+workspace in use has its engine, and one left with no session runs on until it ends.
+
+- **Another session can join** a private workspace by its name, to work on the same documents.
+  `workspace_leave` goes back to the shared engine, and `workspace_list` shows them all.
+- **Documents don't move with a session:** save one to a file and open it in the other workspace.
+  The same file open in two workspaces is two copies, and the last save wins.
+- **A private workspace with no session ends** after the [idle](#when-nothing-uses-an-app) time (10 minutes),
+  with its unsaved documents.
+- **What can't be done is refused, saying why.** A [photo library](#photo-libraries) can be open in
+  one engine at a time, so opening it in another names where it is open. A live server drives one
+  window, so it has no private engines.
+- **If the server restarts**, a session goes back into its workspace, which starts again empty;
+  its next tool call says so.
+- The panel's row and `crafthub list` count the private engines (*2 sessions · 1 private engine*),
+  and `crafthub doctor` lists them.
+
+## Photo libraries
+
+LightCraft-style engines pick their library when they start, and a library can be open in only one program at a time. So the hub starts them with **no library**, leaving the desktop app free, and gives the AI three tools: `library_list`, `library_open` and `library_close`. **Release** in the panel, or `crafthub close-library`, closes it again for the desktop app.
+
+## The panel's language
+
+The panel is in English and Italian, and follows the system's language. The language's name at the bottom right switches it; the choice is kept as `language` in `~/.crafthub/config.toml`, and `CRAFTHUB_LANG=it` sets it for one run. The command-line tool is in English.
+
+To add a language, copy [`assets/lang/it.toml`](assets/lang/it.toml) to `~/.crafthub/lang/<code>.toml` (**Add a language…** in the panel's language menu opens the folder), set `name`, and replace the Italian on the right of each `=`, keeping words in braces like `{name}`. Lines you haven't translated show in English. A pull request adding the file to `assets/lang` is welcome (it also needs a line in `BUILT_IN` in [`src/panel/lang.rs`](src/panel/lang.rs)).
+
+## Troubleshooting
+
+`crafthub doctor <app>`, or **Diagnose** in the panel, checks in order: the app catalog in use, the app's program, its registration in each client, the server, the engine, a real MCP round trip, and the errors the client logged in the last day. It ends with what to do; in the panel, each check is a line with the fix for what failed.
+
+Settings, the access token and logs are in `~/.crafthub` (`%USERPROFILE%\.crafthub` on Windows).
+
+## Security
+
+- **Local only, with a token.** Servers listen on `127.0.0.1`, and every connection must first present the token in `~/.crafthub/token`, which only you can read; otherwise any local program, or a web page posting to localhost, could drive the engines. A connection without it can send at most 4 KB and is closed after five seconds, and a browser's HTTP request is refused at its first line.
+- **Downloads are checked.** The install scripts check each download against the checksum published with its release. From 0.7.0 on, every release archive also has a build provenance attestation, signed through GitHub and [Sigstore](https://www.sigstore.dev), proving this repository's release workflow built it. A file replaced in the release along with its checksum would fail it. The install scripts don't check it, since that needs the [GitHub CLI](https://cli.github.com); to check a file yourself:
+
+  ```sh
+  gh attestation verify crafthub-windows-x86_64.zip --repo AndrianLeah/craft-mcp-hub
+  ```
+
+- **The app catalog is signed.** It says what each app's program is called and where its releases are. The hub uses a copy (the launcher's own, or one `crafthub catalog --update` fetched) only when its Ed25519 signature matches the key the launcher pins, [`assets/launcher-catalog-public-key.pem`](assets/launcher-catalog-public-key.pem). Otherwise it falls back to the next copy, down to the snapshot built into the hub, and `crafthub catalog` says which copy is used and why. Nothing the catalog names runs until you turn that app on.
+
+Known limits:
+
+- **Engines use any file you can until you keep them to folders**, as when their tools run on their own; GridCraft, LightCraft, FilmCraft and Craft Anything can't be kept to any.
+- **A desktop app's control port is the app's, not the hub's.** A live server's engine reaches the app on it without the hub's token: the app decides who may drive it (PhotoCraft asks for a token, which the hub gives it and its tool). The same goes for its folders: only FigCraft, VectorCraft and PhotoCraft can be opened kept to some, and an app you open yourself uses the folders you open it with.
+- **An older signed catalog passes too:** a signature says who published it, not when. That is as much as the launcher checks.
+- **The update check** is one request a day to github.com, sending nothing but the request itself.
+- **Programs running as you are trusted:** they can read the token, as they can read everything else of yours.
+
+## Platform status
+
+| System | State |
+| --- | --- |
+| Windows | Tested with the installed apps |
+| macOS | Finds the apps the ArtCraft launcher installed, and fetches their command-line tools (`crafthub tools`) |
+| Linux | Finds installed apps, Flatpak included; not yet tried with real installs |
+
+The hub itself is tested end to end on Windows, macOS and Linux in CI, against a stand-in engine. On macOS and Linux, the output of `crafthub list` and `crafthub doctor <app>` is exactly what is needed to fix app locations in [`src/discover.rs`](src/discover.rs); apps whose start-up arguments haven't been verified are marked in [`assets/profiles.toml`](assets/profiles.toml).
+
+## Build from source
+
+With [Rust](https://rustup.rs) installed:
+
+```sh
+git clone https://github.com/AndrianLeah/craft-mcp-hub
+cd craft-mcp-hub
+cargo build --release
+```
+
+- The programs are `target/release/crafthub` and `target/release/crafthub-panel`: keep them in the same folder. `crafthub install-app` then adds the panel to Applications (macOS) or the app menu (Linux), as the install script does.
+- `cargo build --release --no-default-features` builds the command-line tool alone, which needs no display.
+- On Linux the panel needs the usual window-system development packages (see [`.github/workflows/ci.yml`](.github/workflows/ci.yml)). Its file and folder pickers use the desktop portal (`xdg-desktop-portal`); without one, drop the file or folder on the window instead.

@@ -4,7 +4,7 @@
 # `<code>.toml` (`de.toml` for German: the code is the language's two letters), set `name`, and
 # replace each translation on the right. The English on the left stays as it is. Words in braces,
 # such as {name}, are filled in by the panel: keep them, wherever the sentence needs them. A line
-# left out is shown in English. The README says where the `lang` folder is.
+# left out is shown in English. TECHNICAL.md says where the `lang` folder is.
 
 name = "Italiano"
 
@@ -117,7 +117,7 @@ name = "Italiano"
 "Photo apps start with no library open: the AI client opens the one it needs. A library opens in one program at a time, so release it here before opening it in the desktop app." = "Le app di foto partono senza libreria aperta: il client AI apre quella che gli serve. Una libreria si apre in un solo programma alla volta, quindi liberala qui prima di aprirla nell'app desktop."
 "The panel's language" = "La lingua del pannello"
 "Add a language…" = "Aggiungi una lingua…"
-"Opens the folder for language files. The README says how to write one." = "Apre la cartella dei file di lingua. Il README spiega come scriverne uno."
+"Opens the folder for language files. The project's technical details say how to write one." = "Apre la cartella dei file di lingua. I dettagli tecnici del progetto spiegano come scriverne uno."
 "{step} of {total}" = "{step} di {total}"
 
 # ---------------------------------------------------------------- what the status line says

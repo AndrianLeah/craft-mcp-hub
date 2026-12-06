@@ -1682,7 +1682,7 @@ impl Panel {
             }
             ui.separator();
             let add = menu_item(ui, &tr!("Add a language…"), MUTED, None, true)
-                .on_hover_text(tr!("Opens the folder for language files. The README says how to write one."));
+                .on_hover_text(tr!("Opens the folder for language files. The project's technical details say how to write one."));
             if add.clicked() {
                 let folder = lang::folder();
                 let _ = std::fs::create_dir_all(&folder);
