@@ -1112,10 +1112,13 @@ fn a_server_ended_hard_leaves_nothing_running() {
         // They ran in a job the system ended with the server.
         wait_gone("the engine and its child, with the server", &[pid(&engine), child]);
     }
-    // The next server for the app ends whatever the last one left.
+    // The next server for the app ends whatever the last one left. (On Windows they are gone
+    // already, and their process ids may be some other program's by now.)
     let mut b = hub.connect("fake");
     b.initialize("client-b");
-    wait_gone("what the server ended hard left", &[pid(&engine), child]);
+    if !cfg!(windows) {
+        wait_gone("what the server ended hard left", &[pid(&engine), child]);
+    }
     let (_, now) = pids(&hub, port);
     assert!(alive(pid(&now)));
     drop(a);

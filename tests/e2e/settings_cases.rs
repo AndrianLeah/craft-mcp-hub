@@ -40,6 +40,16 @@ pub const ALL: &[Test] = &[
 
 /// Has the hub register its apps with an AI client of the test's own, `e2e`, instead of the real
 /// ones. Returns that client's settings file (not made yet).
+/// The stand-in engine's program at `to` too: a hard link, so that it is never a file just written.
+/// On Linux a program can't start while a file it was copied to is still open for writing, and
+/// with every test running at once, another test's new process may hold it open a moment.
+fn place_engine(hub: &TestHub, to: &Path) {
+    if fs::hard_link(hub.engine(), to).is_err() {
+        fs::copy(hub.engine(), to).unwrap();
+        thread::sleep(Duration::from_millis(500));
+    }
+}
+
 fn use_test_client(hub: &TestHub) -> PathBuf {
     hub.run(&["clients", "off", "claude-code"]);
     let file = hub.user.join("e2e-client").join("mcp.json");
@@ -548,7 +558,7 @@ fn a_custom_app_keeps_its_program_as_a_full_path_and_its_port() {
     let here = hub.home.parent().expect("the hub's folder is in the test's");
     let copy = here.join("tools").join(engine_name(&hub));
     fs::create_dir_all(copy.parent().unwrap()).unwrap();
-    fs::copy(hub.engine(), &copy).unwrap();
+    place_engine(&hub, &copy);
 
     let said = hub.run(&["add", "fake", "--cli", arg(&Path::new("tools").join(engine_name(&hub))), "--off"]);
     assert!(said.starts_with(&format!("fake: added on port {port}\n")), "{said}");
@@ -702,7 +712,7 @@ fn paths_with_spaces_and_accents_reach_the_engine_whole() {
     // The app's program, copied into such a folder.
     let program = base.join("Program Files é").join(engine_name(&hub));
     fs::create_dir_all(program.parent().unwrap()).unwrap();
-    fs::copy(hub.engine(), &program).unwrap();
+    place_engine(&hub, &program);
     let port = free_port();
     hub.add_app_at("spaced", port);
     hub.run(&["add", "spaced", "--cli", arg(&program), "--off"]);
