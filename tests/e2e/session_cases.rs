@@ -322,15 +322,20 @@ fn a_server_that_dies_while_the_app_is_on_is_started_again_by_its_session() {
     hub.run(&["on", "fake"]);
     let mut a = hub.connect("fake");
     a.initialize("client-a");
-    let first = content(&a.tool("echo", json!({ "text": "before" })))["pid"].clone();
+    a.tool("echo", json!({ "text": "before" }));
     let before = hub.status(port).expect("the server answers");
 
     kill_hard(before["pid"].as_u64().expect("the server's process id"));
-    let after = hub.wait_for_server(port, "the bridge to start the server again", |status| status["sessions"] == 1 && status["pid"] != before["pid"]);
+    // The new server and its engine are told by when they started: a process id may be the old
+    // one's again, as Windows gives them out quickly.
+    let after = hub.wait_for_server(port, "the bridge to start the server again", |status| {
+        status["sessions"] == 1 && status["startedAt"].as_u64() > before["startedAt"].as_u64()
+    });
     assert_eq!(after["sessionNames"], json!(["client-a 1.0"]), "{after}");
     let again = echo_once_back(&mut a, "after");
     assert_eq!(content(&again)["text"], "after");
-    assert_ne!(content(&again)["pid"], first, "a new engine, with the new server");
+    assert!(content(&again)["pid"].as_u64().is_some(), "{again}");
+    assert_eq!(hub.engine_starts().len(), 2, "a new engine, with the new server");
     let said = log(&hub, "fake-client");
     assert!(said.contains("The server has not come back, and the app is on: starting it"), "{said}");
 }

@@ -151,7 +151,10 @@ pub fn sleep_forever() -> ! {
 fn desktop_app(record: PathBuf, port: u16, args: &[String]) -> ExitCode {
     // Its start is recorded before it listens: the hub takes the app for open once it listens,
     // and a test may look for the record from then on.
-    let start = json!({ "app": true, "pid": std::process::id(), "args": args });
+    // When it started too: process ids are given again, quickly on Windows, and a test ends only
+    // the process it started.
+    let started_at = crafthub::proc::running(std::process::id()).map_or(0, |me| me.started_at);
+    let start = json!({ "app": true, "pid": std::process::id(), "startedAt": started_at, "args": args });
     let written = OpenOptions::new().create(true).append(true).open(&record).and_then(|mut file| file.write_all(format!("{start}\n").as_bytes()));
     if written.is_err() {
         return ExitCode::FAILURE;
