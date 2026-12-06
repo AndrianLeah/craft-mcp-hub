@@ -16,7 +16,12 @@
 //! so and exits with code 3. With one named `child`, it starts a program of its own that sleeps
 //! until it is ended (this test program again, with `SLEEP_VAR` set), as an engine may start
 //! helpers, and writes it down as `{"child": pid, "of": its own pid}`. With one named `deaf`, it
-//! doesn't exit when its input closes, as an engine that hangs wouldn't.
+//! doesn't exit when its input closes, as an engine that hangs wouldn't. With one named `mute`, it
+//! never answers `initialize`, as an engine that hangs at start.
+//!
+//! One more tool, not listed: `ask` puts a request to its client (`method`, with `params`) and
+//! answers with the client's answer, as an engine asks for a model's answer (sampling), a question
+//! to the person (elicitation) or the folders it may use.
 //!
 //! Started with `mcp --attach PORT`, it is attached to a desktop app instead, as FigCraft's tool
 //! is: it ends at once when nothing listens on the port, and when the app goes away later. Started
@@ -104,7 +109,8 @@ pub fn run(record: PathBuf) -> ExitCode {
 
     let library = args.iter().position(|arg| arg == "--library").and_then(|i| args.get(i + 1)).cloned();
     let attached = value_of(&args, "--attach").and_then(|port| port.parse::<u16>().ok());
-    let mut engine = Engine { library, held: None, attached };
+    let mute = record.with_extension("mute").exists();
+    let mut engine = Engine { library, held: None, attached, mute, asking: None, asked: 0 };
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         if let Ok(message) = serde_json::from_str::<Value>(&line) {
@@ -170,6 +176,11 @@ struct Engine {
     held: Option<(Value, String)>,
     /// The control port of the desktop app it is attached to.
     attached: Option<u16>,
+    /// It never answers `initialize`.
+    mute: bool,
+    /// The `ask` call waiting for its client's answer: the id the engine asked under, and the call's.
+    asking: Option<(String, Value)>,
+    asked: u64,
 }
 
 fn send(message: &Value) {
@@ -199,10 +210,19 @@ fn tools() -> Value {
 
 impl Engine {
     fn handle(&mut self, message: &Value) {
-        // Notifications (no id) need nothing, and the engine never asks anything itself.
+        // An answer from its client, to an `ask`.
+        if message.get("method").is_none() {
+            let answered = message.get("id").and_then(Value::as_str);
+            if let Some((_, call)) = self.asking.take_if(|(asked, _)| Some(asked.as_str()) == answered) {
+                answer(&call, json!({ "content": [{ "type": "text", "text": message.to_string() }], "structuredContent": message }));
+            }
+            return;
+        }
+        // Notifications (no id) need nothing.
         let (Some(method), Some(id)) = (message.get("method").and_then(Value::as_str), message.get("id")) else { return };
         let params = message.get("params").cloned().unwrap_or_else(|| json!({}));
         match method {
+            "initialize" if self.mute => eprintln!("fake-engine: not answering initialize"),
             "initialize" => answer(
                 id,
                 json!({
@@ -256,6 +276,14 @@ impl Engine {
             "crash" => {
                 eprintln!("fake-engine: crashing, as asked");
                 std::process::exit(3);
+            }
+            "ask" => {
+                self.asked += 1;
+                let asked = format!("ask-{}", self.asked);
+                let method = arguments.get("method").and_then(Value::as_str).unwrap_or("ping").to_string();
+                let params = arguments.get("params").cloned().unwrap_or_else(|| json!({}));
+                send(&json!({ "jsonrpc": "2.0", "id": asked, "method": method, "params": params }));
+                self.asking = Some((asked, id));
             }
             _ => answer(&id, json!({ "content": [{ "type": "text", "text": format!("Unknown tool {name}") }], "isError": true })),
         }

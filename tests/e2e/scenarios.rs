@@ -30,6 +30,12 @@ pub const ALL: &[Test] = &[
     ("a_server_ended_hard_leaves_nothing_running", a_server_ended_hard_leaves_nothing_running),
     ("a_signal_stops_the_server_and_its_engines", a_signal_stops_the_server_and_its_engines),
     ("turning_an_app_off_ends_every_engine_and_what_they_started", turning_an_app_off_ends_every_engine_and_what_they_started),
+    ("a_cancelled_request_doesnt_keep_the_engine_running", a_cancelled_request_doesnt_keep_the_engine_running),
+    ("an_engine_that_never_gets_ready_is_ended", an_engine_that_never_gets_ready_is_ended),
+    ("a_quiet_live_server_keeps_the_apps_documents", a_quiet_live_server_keeps_the_apps_documents),
+    ("a_quiet_private_engine_is_stopped_and_its_session_told", a_quiet_private_engine_is_stopped_and_its_session_told),
+    ("an_engines_questions_reach_the_session_they_are_for", an_engines_questions_reach_the_session_they_are_for),
+    ("an_older_client_gets_its_own_protocol_version", an_older_client_gets_its_own_protocol_version),
     ("a_live_server_opens_the_app_when_a_command_needs_it", a_live_server_opens_the_app_when_a_command_needs_it),
     ("a_live_server_is_turned_on_and_off_on_its_own", a_live_server_is_turned_on_and_off_on_its_own),
     ("a_tool_that_outlives_its_app_does_not_reopen_it_for_lists", a_tool_that_outlives_its_app_does_not_reopen_it_for_lists),
@@ -1085,4 +1091,113 @@ fn turning_an_app_off_ends_every_engine_and_what_they_started() {
     wait_gone("the server, both engines and their children", &everything);
     assert!(!port_in_use(port));
     drop((a, b));
+}
+
+/// A session gives up on a request the engine is holding (the person pressed Esc). The engine won't
+/// answer it, so it doesn't count as work under way: the quiet stop still comes.
+fn a_cancelled_request_doesnt_keep_the_engine_running() {
+    let hub = TestHub::new("a_cancelled_request_doesnt_keep_the_engine_running");
+    let port = hub.add_app("fake");
+    hub.stop_quiet_engines_after(0.02);
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    let held = a.request("tools/call", json!({ "name": "rendezvous", "arguments": { "text": "nobody comes" } }));
+    a.send(&json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": held, "reason": "the person changed their mind" } }));
+    let idle = hub.wait_for_server(port, "the engine to stop", |status| status["engine"]["state"] == "idle" && status["engine"]["pid"] == 0);
+    assert_eq!(idle["pending"], 0, "{idle}");
+}
+
+fn an_engine_that_never_gets_ready_is_ended() {
+    let hub = TestHub::new("an_engine_that_never_gets_ready_is_ended");
+    let port = hub.add_app("fake");
+    hub.engines_never_get_ready();
+    hub.engines_must_be_ready_within(1000);
+    let mut a = hub.connect("fake");
+    let answer = a.call("initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "client-a", "version": "1.0" } }));
+    let said = answer["error"]["message"].as_str().unwrap_or_else(|| panic!("no error: {answer}"));
+    assert!(said.contains("The engine did not get ready within 1 second: it was ended"), "{said}");
+    let status = hub.status(port).expect("the server answers");
+    assert!(status["lastError"].as_str().is_some_and(|why| why.contains("did not get ready within 1 second")), "{status}");
+    let started = hub.engine_starts().first().and_then(|start| start["pid"].as_u64()).expect("the engine was started");
+    wait_gone("the engine that hung", &[started]);
+}
+
+/// A live server's documents are in the open app, which stays: its quiet stop only detaches the
+/// app's tool, and the session is told nothing.
+fn a_quiet_live_server_keeps_the_apps_documents() {
+    let hub = TestHub::new("a_quiet_live_server_keeps_the_apps_documents");
+    let (_, live_port, _) = hub.add_live_app("fake");
+    hub.stop_quiet_engines_after(0.02);
+    let mut a = hub.connect("fake-live");
+    a.initialize("client-a");
+    assert_eq!(content(&a.tool("echo", json!({ "text": "in the app" })))["text"], "in the app");
+    hub.wait_for_server(live_port, "the tool to detach", |status| status["engine"]["state"] == "idle");
+    let again = a.tool("echo", json!({ "text": "still there?" }));
+    assert_eq!(again["isError"], false, "{again}");
+    assert_eq!(content(&again)["text"], "still there?");
+    let log = fs::read_to_string(hub.home.join("logs").join("fake-live.log")).unwrap_or_default();
+    assert!(log.contains("which stays open"), "{log}");
+}
+
+fn a_quiet_private_engine_is_stopped_and_its_session_told() {
+    let hub = TestHub::new("a_quiet_private_engine_is_stopped_and_its_session_told");
+    let port = hub.add_app("fake");
+    hub.stop_quiet_engines_after(0.02);
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    a.tool("workspace_open", json!({}));
+    let first = content(&a.tool("echo", json!({ "text": "apart" })))["pid"].clone();
+    hub.wait_for_server(port, "the private engine to stop", |status| status["workspaces"][0]["state"] == "idle");
+    wait_gone("the quiet private engine", &[pid(&first)]);
+    // The hub's own tools aren't the call that is told.
+    let listed = text_json(&a.tool("workspace_list", json!({})));
+    assert_eq!(listed["current"], "w1", "{listed}");
+    let told = a.tool("echo", json!({ "text": "where was I?" }));
+    assert_eq!(told["isError"], true, "{told}");
+    assert!(text(&told).starts_with("The fake engine was stopped after 1 second with no request"), "{told}");
+    let again = content(&a.tool("echo", json!({ "text": "again" })))["pid"].clone();
+    assert_ne!(again, first);
+}
+
+/// What an engine asks its client goes to the session whose request it is working on, or is
+/// refused saying why; what it may ask the hub itself (its folders, a ping) the hub answers.
+fn an_engines_questions_reach_the_session_they_are_for() {
+    let hub = TestHub::new("an_engines_questions_reach_the_session_they_are_for");
+    hub.add_app("fake");
+    let mut a = hub.connect("fake");
+    a.initialize_with("client-a", json!({ "sampling": {} }));
+    let mut b = hub.connect("fake");
+    b.initialize("client-b");
+
+    let sampling = json!({ "messages": [{ "role": "user", "content": { "type": "text", "text": "Say hi" } }], "maxTokens": 10 });
+    let call = a.request("tools/call", json!({ "name": "ask", "arguments": { "method": "sampling/createMessage", "params": sampling } }));
+    let asked = a.expect("the engine's question", |message| message["method"] == "sampling/createMessage");
+    assert_eq!(asked["params"]["messages"][0]["content"]["text"], "Say hi", "{asked}");
+    a.send(
+        &json!({ "jsonrpc": "2.0", "id": asked["id"], "result": { "role": "assistant", "content": { "type": "text", "text": "hi from a" }, "model": "test" } }),
+    );
+    let answered = a.answer(&call);
+    assert_eq!(content(&answered["result"])["result"]["content"]["text"], "hi from a", "{answered}");
+
+    // A session that can't answer such a question isn't asked it: the engine hears why.
+    let refused = b.tool("ask", json!({ "method": "sampling/createMessage", "params": sampling }));
+    assert!(content(&refused)["error"]["message"].as_str().is_some_and(|why| why.contains("did not declare sampling")), "{refused}");
+    assert_eq!(b.notifications("sampling/createMessage"), Vec::<Value>::new());
+
+    // The folders it may use, and a ping, are the hub's to answer.
+    let roots = b.tool("ask", json!({ "method": "roots/list" }));
+    assert_eq!(content(&roots)["result"], json!({ "roots": [] }), "{roots}");
+    let pong = b.tool("ask", json!({ "method": "ping" }));
+    assert_eq!(content(&pong)["result"], json!({}), "{pong}");
+}
+
+fn an_older_client_gets_its_own_protocol_version() {
+    let hub = TestHub::new("an_older_client_gets_its_own_protocol_version");
+    hub.add_app("fake");
+    let mut a = hub.connect("fake");
+    let older = a.call("initialize", json!({ "protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": { "name": "older", "version": "1.0" } }));
+    assert_eq!(older["result"]["protocolVersion"], "2025-03-26", "{older}");
+    let mut b = hub.connect("fake");
+    let current = b.call("initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "current", "version": "1.0" } }));
+    assert_eq!(current["result"]["protocolVersion"], "2025-06-18", "{current}");
 }

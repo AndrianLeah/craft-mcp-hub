@@ -28,7 +28,7 @@ use crate::control::{self, Probe};
 use crate::logger::Logger;
 use crate::route;
 use crate::rpc::{self, clip, read_line};
-use crate::{orphans, proc, timefmt, token, VERSION};
+use crate::{files, orphans, proc, timefmt, token, VERSION};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{BufReader, Read, Write};
@@ -36,7 +36,7 @@ use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -130,6 +130,30 @@ const HELLO_LIMIT: u64 = 4096;
 
 /// How long a session's `initialize` or request waits for an engine that is starting.
 const START_TIMEOUT: Duration = Duration::from_secs(25);
+
+/// The MCP versions a session may ask for: one older than the engine's gets its own back (they
+/// are dates, so they compare as text).
+const PROTOCOL_VERSIONS: [&str; 3] = ["2024-11-05", "2025-03-26", "2025-06-18"];
+
+/// How many lines may wait for a session that doesn't read them before it is disconnected.
+const SESSION_QUEUE: usize = 1024;
+
+/// The file that keeps the number of the app's last private workspace, across its servers.
+fn workspace_counter(app: &str) -> PathBuf {
+    crate::paths::hub_home().join("run").join(format!("{app}.workspace"))
+}
+
+fn last_workspace(app: &str) -> u64 {
+    std::fs::read_to_string(workspace_counter(app)).ok().and_then(|text| text.trim().parse().ok()).unwrap_or(0)
+}
+
+/// How long an engine has to answer the hub's `initialize` before it is ended as a failed start.
+const ENGINE_START_DEADLINE: Duration = Duration::from_secs(60);
+
+/// [`ENGINE_START_DEADLINE`], or the milliseconds in `CRAFTHUB_START_DEADLINE_MS` (for the tests).
+fn start_deadline() -> Duration {
+    std::env::var("CRAFTHUB_START_DEADLINE_MS").ok().and_then(|ms| ms.parse().ok()).map_or(ENGINE_START_DEADLINE, Duration::from_millis)
+}
 
 /// How long an engine asked to exit (its input closed) has before it is ended.
 const EXIT_GRACE: Duration = Duration::from_secs(5);
@@ -225,7 +249,11 @@ struct Engine {
 struct Client {
     id: u64,
     /// Lines for this session, written by its own thread so a slow session can't stall the others.
-    out: Sender<Vec<u8>>,
+    out: SyncSender<Vec<u8>>,
+    /// Its connection, to end it when it stops reading.
+    conn: TcpStream,
+    /// It stopped reading, and was disconnected for it.
+    overflowed: AtomicBool,
     name: Mutex<String>,
     initialized: AtomicBool,
     /// What the session's AI client said it can do, in its `initialize`.
@@ -245,7 +273,13 @@ impl Client {
         let mut data = Vec::with_capacity(line.len() + 1);
         data.extend_from_slice(line.as_bytes());
         data.push(b'\n');
-        let _ = self.out.send(data);
+        // A session that has stopped reading would hold everything sent its way in memory: it is
+        // disconnected instead (its bridge reconnects if its client is still there).
+        if let Err(TrySendError::Full(_)) = self.out.try_send(data) {
+            if !self.overflowed.swap(true, Ordering::SeqCst) {
+                let _ = self.conn.shutdown(Shutdown::Both);
+            }
+        }
     }
 
     fn send_value(&self, value: &Value) {
@@ -431,7 +465,7 @@ pub fn run(spec: ServerSpec) -> i32 {
         shared: Arc::new(Workspace::new(common.clone(), SHARED, first_state)),
         private: Mutex::new(BTreeMap::new()),
         ended: Mutex::new(VecDeque::new()),
-        next_workspace: AtomicU64::new(0),
+        next_workspace: AtomicU64::new(last_workspace(&common.spec.app)),
         library_gate: Mutex::new(()),
         requests: AtomicU64::new(0),
         next_client: AtomicU64::new(0),
@@ -468,8 +502,11 @@ pub fn run(spec: ServerSpec) -> i32 {
         thread::spawn(move || ender.retire_loop());
     }
     for stream in listener.incoming() {
+        // Stopping: a connection now is turned away (the bridge starts a new server), and the
+        // process ends once its engines are stopped, by whoever is stopping it.
         if common.stopping.load(Ordering::Relaxed) {
-            break;
+            drop(stream);
+            continue;
         }
         if let Ok(stream) = stream {
             let server = server.clone();
@@ -558,7 +595,7 @@ impl Workspace {
         }
         while !self.ended() {
             // Any start satisfies a library change asked for before it.
-            self.switching.store(false, Ordering::Relaxed);
+            self.switching.store(false, Ordering::SeqCst);
             let began = Instant::now();
             let ended = self.run_engine();
             if self.ended() {
@@ -680,6 +717,13 @@ impl Workspace {
         let span = timefmt::span(limit);
         if members.is_empty() {
             self.log(&format!("No session for {span}: stopping the engine to free its memory. The next request starts it again."));
+        } else if let Some(live) = &self.common.spec.live {
+            // Its documents are in the open app, which stays: the sessions have nothing to be told.
+            self.log(&format!(
+                "No request for {span} from the {} session(s) connected: detaching from {}, which stays open. The next request attaches again.",
+                members.len(),
+                live.name
+            ));
         } else {
             self.log(&format!(
                 "No request for {span} from the {} session(s) connected: stopping the engine to free its memory and let the app be updated. The next request starts it again.",
@@ -808,6 +852,9 @@ impl Workspace {
             Err(e) => return format!("Could not start the engine {program}: {e}"),
         };
         let pid = child.id();
+        if !child.contained() {
+            self.log("The engine could not be put in a job of its own: programs it starts may outlive it");
+        }
         let (Some(mut stdin), Some(stdout), Some(stderr)) = (child.child.stdin.take(), child.child.stdout.take(), child.child.stderr.take()) else {
             child.finish(Duration::ZERO);
             return "Could not open the engine's pipes".to_string();
@@ -817,8 +864,17 @@ impl Workspace {
         lock(&self.engine).pid = pid;
         self.log(&format!("Engine started (pid {pid}): {}", proc::display_command(&command_line)));
         *lock(&self.child) = Some(child);
+        // A library change, or the end of a private workspace, that came while this engine was
+        // being started found nothing to end: the engine was started for an older state of things,
+        // so it goes at once and the engine loop starts the right one (or stops).
+        if self.switching.load(Ordering::SeqCst) || self.ended() {
+            self.kill_engine();
+        }
         let watched = self.clone();
         thread::spawn(move || watched.watch_exit(pid));
+        let generation = lock(&self.engine).generation;
+        let watched = self.clone();
+        thread::spawn(move || watched.watch_start(generation, start_deadline()));
 
         let (to_engine, lines) = mpsc::channel::<Vec<u8>>();
         *lock(&self.engine_in) = Some(to_engine);
@@ -911,6 +967,32 @@ impl Workspace {
         child.end_tree();
         drop(guard);
         code.or_else(|| child.finish(Duration::ZERO))
+    }
+
+    /// Ends an engine that hasn't answered the hub's `initialize` within `deadline` (it hangs, or
+    /// waits for a desktop app that doesn't answer): it is a failed start, so the usual pause and
+    /// retry apply, and the idle stop and the server's exit aren't kept waiting by a start that
+    /// never ends.
+    fn watch_start(&self, generation: u64, deadline: Duration) {
+        let until = Instant::now() + deadline;
+        loop {
+            {
+                let engine = lock(&self.engine);
+                if engine.generation != generation || engine.state != EngineState::Starting || self.ended() {
+                    return;
+                }
+            }
+            if Instant::now() >= until {
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        let why = format!("The engine did not get ready within {}: it was ended", timefmt::span(deadline));
+        let engine = lock(&self.engine);
+        if engine.generation == generation && engine.state == EngineState::Starting {
+            *lock(&self.exit_note) = Some(why);
+            self.kill_engine();
+        }
     }
 
     /// Notices the engine ending even while a program it started holds its output open (on
@@ -1131,7 +1213,14 @@ impl Workspace {
     /// Returns whether the request was this engine's.
     fn cancel(&self, client: &Client, message: &Map<String, Value>) -> bool {
         let wanted = message.get("params").and_then(|p| p.get("requestId"));
-        let ours = lock(&self.pending).iter().find(|(_, p)| p.client.id == client.id && Some(&p.orig_id) == wanted).map(|(n, _)| *n);
+        // No longer under way: an engine doesn't answer a cancelled request (and one that still
+        // does is answered to nobody), so it mustn't keep the engine from its idle stop or count
+        // when the engine's own requests are routed.
+        let ours = {
+            let mut pending = lock(&self.pending);
+            let found = pending.iter().find(|(_, p)| p.client.id == client.id && Some(&p.orig_id) == wanted).map(|(n, _)| *n);
+            found.filter(|n| pending.remove(n).is_some())
+        };
         let Some(n) = ours else { return false };
         let mut message = message.clone();
         if let Some(params) = message.get_mut("params").and_then(Value::as_object_mut) {
@@ -1329,6 +1418,8 @@ impl Workspace {
             }
         }
         let previous = std::mem::replace(&mut lock(&self.engine).library, library.clone());
+        // (`restart_engine` sets `switching` before it ends the engine; an engine started meanwhile
+        // sees it and goes, see `run_engine`.)
         self.log(&format!("Opening library: {}", library.as_deref().unwrap_or("(none, temporary session)")));
         match self.restart_engine() {
             Ok(()) => Ok(()),
@@ -1343,7 +1434,7 @@ impl Workspace {
 
     fn restart_engine(&self) -> Result<(), String> {
         let before = lock(&self.engine).generation;
-        self.switching.store(true, Ordering::Relaxed);
+        self.switching.store(true, Ordering::SeqCst);
         self.kill_engine();
         *lock(&self.wake) = true;
         self.wake_changed.notify_all();
@@ -1519,8 +1610,9 @@ impl Server {
         }
         let _ = stream.set_read_timeout(None);
 
-        let (out, lines) = mpsc::channel::<Vec<u8>>();
+        let (out, lines) = mpsc::sync_channel::<Vec<u8>>(SESSION_QUEUE);
         let Ok(mut write_half) = stream.try_clone() else { return };
+        let Ok(conn) = stream.try_clone() else { return };
         thread::spawn(move || {
             for line in lines {
                 if write_half.write_all(&line).is_err() {
@@ -1531,6 +1623,8 @@ impl Server {
         let client = Arc::new(Client {
             id: self.next_client.fetch_add(1, Ordering::Relaxed) + 1,
             out,
+            conn,
+            overflowed: AtomicBool::new(false),
             name: Mutex::new(String::new()),
             initialized: AtomicBool::new(false),
             capabilities: Mutex::new(Map::new()),
@@ -1558,6 +1652,9 @@ impl Server {
         }
 
         lock(&self.common.clients).retain(|c| c.id != client.id);
+        if client.overflowed.load(Ordering::SeqCst) {
+            self.common.log.write(&format!("Session {} stopped reading what it was sent: disconnected", client.id));
+        }
         // Its requests may be with any engine: it may have moved while they were under way.
         for workspace in self.workspaces() {
             workspace.forget_session(&client);
@@ -1612,10 +1709,6 @@ impl Server {
         }
         workspace.touch();
         if method == "tools/call" {
-            if let Some(owed) = lock(&client.owed).take() {
-                client.send_value(&rpc::result(&id, tool_result(true, &owed)));
-                return;
-            }
             let params = message.get("params");
             let tool = params.and_then(|p| p.get("name")).and_then(Value::as_str).unwrap_or("");
             let arguments = params.and_then(|p| p.get("arguments")).cloned().unwrap_or_else(|| json!({}));
@@ -1650,6 +1743,14 @@ impl Server {
             }
         }
 
+        // The one-time notice (the engine was stopped, or came back empty after a restart) is for
+        // the first call that reaches the engine; the hub's own tools don't depend on it.
+        if method == "tools/call" {
+            if let Some(owed) = lock(&client.owed).take() {
+                client.send_value(&rpc::result(&id, tool_result(true, &owed)));
+                return;
+            }
+        }
         // Every server adds tools of its own: the workspace or library tools, or a live server's
         // app_open.
         let add_tools = method == "tools/list" && first_page;
@@ -1682,6 +1783,11 @@ impl Server {
                 }
             }
         };
+        let asked = params.and_then(|p| p.get("protocolVersion")).and_then(Value::as_str);
+        let offered = reply.get("protocolVersion").and_then(Value::as_str).unwrap_or("");
+        if let Some(asked) = asked.filter(|asked| PROTOCOL_VERSIONS.contains(asked) && *asked < offered) {
+            reply.insert("protocolVersion".to_string(), json!(asked));
+        }
         if let Some(capabilities) = reply.get_mut("capabilities").and_then(Value::as_object_mut) {
             route::keep_routable(capabilities);
             // The lists a live server answers from the last time may change once the app is open:
@@ -1764,8 +1870,15 @@ impl Server {
     fn workspace_of(&self, client: &Client) -> Arc<Workspace> {
         let private = lock(&self.private);
         let name = lock(&client.workspace);
-        // A private workspace ends only once no session uses it, so the session's is there.
-        private.get(name.as_str()).cloned().unwrap_or_else(|| self.shared.clone())
+        if *name == SHARED {
+            return self.shared.clone();
+        }
+        // A private workspace ends only once no session uses it, so the session's is there; if it
+        // ever isn't, the shared engine is better than none, and the log says so.
+        private.get(name.as_str()).cloned().unwrap_or_else(|| {
+            self.common.log.write(&format!("Session {}'s workspace {name} is gone: its requests go to the shared engine", client.id));
+            self.shared.clone()
+        })
     }
 
     fn call_library_tool(&self, workspace: &Arc<Workspace>, tool: &str, arguments: &Value) -> Value {
@@ -1775,7 +1888,7 @@ impl Server {
             self.workspaces()
                 .into_iter()
                 .filter(|other| other.name != workspace.name)
-                .find(|other| lock(&other.engine).library.as_deref().is_some_and(|open| same_path(open, path)))
+                .find(|other| lock(&other.engine).library.as_deref().is_some_and(|open| same_place(open, path)))
                 .map(|other| other.name.clone())
         };
         workspace.call_library_tool(tool, arguments, &held_elsewhere)
@@ -1867,8 +1980,12 @@ impl Server {
     fn fresh_name(&self, private: &BTreeMap<String, Arc<Workspace>>) -> String {
         let ended = lock(&self.ended);
         loop {
-            let name = format!("w{}", self.next_workspace.fetch_add(1, Ordering::Relaxed) + 1);
+            let number = self.next_workspace.fetch_add(1, Ordering::Relaxed) + 1;
+            let name = format!("w{number}");
             if !private.contains_key(&name) && !ended.iter().any(|(gone, _)| *gone == name) {
+                // Kept, so that after a restart a new workspace can't take the name of one a
+                // session's bridge is about to put it back in.
+                let _ = files::write_atomic(&workspace_counter(&self.common.spec.app), number.to_string().as_bytes());
                 return name;
             }
         }
@@ -2462,6 +2579,15 @@ fn trim_path(path: &str) -> &str {
         path
     } else {
         trimmed
+    }
+}
+
+/// Whether two paths are the same folder: by what the system resolves them to (case, `..`, links)
+/// when both exist, else by their text.
+fn same_place(a: &str, b: &str) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => same_path(a, b),
     }
 }
 

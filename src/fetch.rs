@@ -163,7 +163,10 @@ fn fetch_into(app: &CatalogApp, staging: &Path, base: &str, asset: &str, program
         return Err(format!("could not unpack {asset}: {}", out.text));
     }
     let file = find_file(&unpacked, program).ok_or_else(|| format!("{asset} has no {program} in it."))?;
-    if !app.mac_team.is_empty() {
+    if app.mac_team.is_empty() {
+        return Err(format!("the catalog names no developer for {}, so who signed {program} can't be checked; nothing was installed.", app.name));
+    }
+    {
         let verified = proc::run(Path::new("/usr/bin/codesign"), &[OsStr::new("--verify"), OsStr::new("--strict"), file.as_os_str()]);
         let signer = proc::run(Path::new("/usr/bin/codesign"), &[OsStr::new("-dv"), file.as_os_str()]);
         let team = format!("TeamIdentifier={}", app.mac_team);

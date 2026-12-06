@@ -125,6 +125,15 @@ impl Owned {
         self.child.id()
     }
 
+    /// Whether everything it starts ends with it: always on Unix (its process group), on Windows
+    /// when its job could be made.
+    pub fn contained(&self) -> bool {
+        #[cfg(windows)]
+        return self.job.is_some();
+        #[cfg(not(windows))]
+        true
+    }
+
     /// Ends the program and every program it started, at once.
     pub fn end_tree(&mut self) {
         #[cfg(unix)]

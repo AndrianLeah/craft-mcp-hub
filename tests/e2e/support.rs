@@ -162,6 +162,8 @@ pub struct TestHub {
     ports: Mutex<Vec<u16>>,
     /// Engines attached to a desktop app keep running when the app goes away.
     outlives_app: std::sync::atomic::AtomicBool,
+    /// How long the servers give an engine to get ready, when not the usual minute.
+    start_deadline_ms: Mutex<Option<u64>>,
     bridges: AtomicUsize,
 }
 
@@ -181,6 +183,7 @@ impl TestHub {
             user,
             ports: Mutex::new(Vec::new()),
             outlives_app: std::sync::atomic::AtomicBool::new(false),
+            start_deadline_ms: Mutex::new(None),
             bridges: AtomicUsize::new(0),
         }
     }
@@ -224,6 +227,10 @@ impl TestHub {
         if self.outlives_app.load(Ordering::Relaxed) {
             command.env(engine::OUTLIVES_APP_VAR, "1");
         }
+        match *lock(&self.start_deadline_ms) {
+            Some(ms) => command.env("CRAFTHUB_START_DEADLINE_MS", ms.to_string()),
+            None => command.env_remove("CRAFTHUB_START_DEADLINE_MS"),
+        };
         command
     }
 
@@ -231,6 +238,16 @@ impl TestHub {
     /// ended.
     pub fn engines_start_a_child(&self) {
         fs::write(self.record.with_extension("child"), "").expect("the stand-in engine can be told to start a child");
+    }
+
+    /// Has the engines started from now on never answer `initialize`.
+    pub fn engines_never_get_ready(&self) {
+        fs::write(self.record.with_extension("mute"), "").expect("the stand-in engine can be told to hang");
+    }
+
+    /// Has the servers started from now on give an engine this long to get ready.
+    pub fn engines_must_be_ready_within(&self, ms: u64) {
+        *lock(&self.start_deadline_ms) = Some(ms);
     }
 
     /// Has the engines started from now on stay when their input closes.
@@ -545,8 +562,13 @@ impl Session {
 
     /// The MCP handshake. Returns the server's answer to `initialize`.
     pub fn initialize(&mut self, client: &str) -> Value {
-        let answer =
-            self.call("initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": client, "version": "1.0" } }));
+        self.initialize_with(client, json!({}))
+    }
+
+    /// Initializes, saying what the client can do (`{"sampling": {}}`).
+    pub fn initialize_with(&mut self, client: &str, capabilities: Value) -> Value {
+        let answer = self
+            .call("initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": capabilities, "clientInfo": { "name": client, "version": "1.0" } }));
         let result = answer.get("result").cloned().unwrap_or_else(|| panic!("{client} could not initialize: {answer}"));
         self.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
         result

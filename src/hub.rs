@@ -3,7 +3,7 @@
 
 use crate::catalog::{self, Catalog, CatalogApp};
 use crate::clients::{self, Snapshot};
-use crate::config::{AppConfig, Config, CustomClient, LiveConfig, LIVE_SUFFIX};
+use crate::config::{self, AppConfig, Config, CustomClient, LiveConfig, LIVE_SUFFIX};
 use crate::control::{self, CheckOk, Probe, Status};
 use crate::profiles::{self, LiveProfile, Profile};
 use crate::{discover, fetch, paths, proc, timefmt, VERSION};
@@ -332,6 +332,8 @@ impl Hub {
         }
         let given = saved.map(|s| &s.cli).filter(|cli| !cli.is_empty());
         let cli = match given {
+            // A catalog app's tool given by hand that has since moved: found again where it is now.
+            Some(cli) if !cli_exists(cli) && !saved.is_some_and(|s| s.custom) => listed.and_then(discover::find_cli),
             Some(cli) => cli_exists(cli).then(|| cli.clone()),
             None => listed.and_then(discover::find_cli),
         };
@@ -596,11 +598,32 @@ pub fn stale(app: &App, status: &Status) -> bool {
     // A live server also opens the desktop app the way it was told when it started.
     let opens = app.live.is_some().then(|| proc::display_command(&app.desktop_command().unwrap_or_default()));
     let opened = status.live.as_ref().map(|live| live.open.clone());
-    status.version != VERSION
-        || status.engine.command != expected
-        || status.engine.idle_stop != idle_stop
-        || status.engine.quiet_stop != quiet_stop
-        || opens != opened
+    // An engine that may use any file and has no file access without folders is given every
+    // drive (Windows): a USB stick or a disc coming or going changes them, which is no reason to
+    // restart it and lose what it has open.
+    let every_drive = cfg!(windows) && app.files().is_some_and(|files| files.every_drive && files.drive.is_none());
+    let same_command = match app.profile.root_flags.first().filter(|_| every_drive) {
+        Some(flag) => without_drives(&status.engine.command, flag) == without_drives(&expected, flag),
+        None => status.engine.command == expected,
+    };
+    status.version != VERSION || !same_command || status.engine.idle_stop != idle_stop || status.engine.quiet_stop != quiet_stop || opens != opened
+}
+
+/// A command line without the drives (`C:\`) given after `flag`.
+fn without_drives(command: &str, flag: &str) -> String {
+    let tokens: Vec<&str> = command.split(' ').collect();
+    let drive = |token: &str| token.len() == 3 && token.as_bytes()[0].is_ascii_alphabetic() && token.ends_with(":\\");
+    let mut kept = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        if tokens[i] == flag && tokens.get(i + 1).is_some_and(|next| drive(next)) {
+            i += 2;
+            continue;
+        }
+        kept.push(tokens[i]);
+        i += 1;
+    }
+    kept.join(" ")
 }
 
 /// What an idle engine is, in a sentence. A server whose engine stopped with no session connected
@@ -663,7 +686,7 @@ pub fn port_conflict(config: &Config, id: &str, port: u16) -> Option<String> {
 pub fn free_port(config: &Config, preferred: Option<u16>) -> u16 {
     let given = config.ports();
     let taken = |port: u16| given.contains(&port);
-    if let Some(port) = preferred.filter(|p| !taken(*p)) {
+    if let Some(port) = preferred.filter(|p| !taken(*p) && !control::port_in_use(*p)) {
         return port;
     }
     let reserved = profiles::reserved_ports();
@@ -685,6 +708,11 @@ pub struct AddOptions {
 }
 
 /// Whether `id` can be an app's id: lowercase letters, digits and dashes, not starting with a dash.
+/// A path as a full one, against the current folder; as given when that can't be done.
+fn absolute(path: &str) -> String {
+    std::path::absolute(path).map_or_else(|_| path.to_string(), |full| full.to_string_lossy().into_owned())
+}
+
 pub fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 40 && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') && !id.starts_with('-')
 }
@@ -697,7 +725,7 @@ pub fn add(id: &str, options: AddOptions) -> Result<App, String> {
     if id.ends_with(LIVE_SUFFIX) {
         return Err(format!("`{id}` can't be an app id: names ending in {LIVE_SUFFIX} are for the apps' live servers (`crafthub on <app>{LIVE_SUFFIX}`)."));
     }
-    let mut hub = Hub::load();
+    let hub = Hub::load();
     let listed = hub.catalog.get(id).cloned();
     let mut saved = hub.config.apps.get(id).cloned().unwrap_or_default();
     let mut profile = profiles::builtin(id).cloned().unwrap_or_default();
@@ -707,7 +735,8 @@ pub fn add(id: &str, options: AddOptions) -> Result<App, String> {
             if !Path::new(path).is_file() {
                 return Err(format!("There is no file at {path}."));
             }
-            saved.cli = vec![path.clone()];
+            // Kept as a full path: the server starts it from another folder.
+            saved.cli = vec![absolute(path)];
             // A catalog app installed somewhere unusual keeps its own profile.
             saved.custom = listed.is_none();
             saved.cli.clone()
@@ -725,7 +754,7 @@ pub fn add(id: &str, options: AddOptions) -> Result<App, String> {
         if !Path::new(&desktop).is_file() {
             return Err(format!("There is no file at {desktop}."));
         }
-        saved.desktop = Some(desktop);
+        saved.desktop = Some(absolute(&desktop));
     }
 
     // A custom app, or one whose profile isn't verified, is started the way a known app is
@@ -736,7 +765,7 @@ pub fn add(id: &str, options: AddOptions) -> Result<App, String> {
         profile.settings.clear();
     } else if saved.custom || profile.probe {
         let default_port = profile.port;
-        profile = profiles::probe(&cli);
+        profile = profiles::probe(&cli)?;
         profile.port = default_port;
     }
     if saved.custom || options.like.is_some() || profiles::builtin(id).is_none_or(|p| p.probe) {
@@ -754,18 +783,22 @@ pub fn add(id: &str, options: AddOptions) -> Result<App, String> {
         }
     }
 
+    // The settings as they are now, under the lock: a download above may have taken minutes, and
+    // the panel or another command may have changed them meanwhile.
+    let _lock = config::lock()?;
+    let mut config = Config::load();
     let wanted = options.port.or((saved.port != 0).then_some(saved.port));
     saved.port = match wanted {
         Some(port) => {
-            if let Some(conflict) = port_conflict(&hub.config, id, port) {
+            if let Some(conflict) = port_conflict(&config, id, port) {
                 return Err(conflict);
             }
             port
         }
-        None => free_port(&hub.config, if saved.custom { None } else { profile.port }),
+        None => free_port(&config, if saved.custom { None } else { profile.port }),
     };
-    hub.config.apps.insert(id.to_string(), saved);
-    hub.config.save()?;
+    config.apps.insert(id.to_string(), saved);
+    config.save()?;
     Hub::load().app(id).ok_or_else(|| unknown(id))
 }
 
@@ -923,6 +956,7 @@ fn set_up(id: &str) -> Result<App, String> {
 /// Gives an app's live server its ports, keeping the ones it has unless others are asked for. The
 /// app must have been added. Returns the live server.
 fn set_up_live(base: &str, port: Option<u16>, control: Option<u16>) -> Result<App, String> {
+    let lock = config::lock()?;
     let hub = Hub::load();
     let app = hub.app(base).ok_or_else(|| unknown(base))?;
     if app.profile.live.is_none() {
@@ -960,6 +994,7 @@ fn set_up_live(base: &str, port: Option<u16>, control: Option<u16>) -> Result<Ap
     if had != Some(live) {
         config.save()?;
     }
+    drop(lock);
     Hub::load().app(&id).ok_or_else(|| unknown(&id))
 }
 
@@ -1000,15 +1035,17 @@ pub fn turn_off(id: &str) -> Result<(), String> {
 /// Starts registering apps with a client, beginning with the ones that are on. Returns their ids.
 pub fn enable_client(id: &str) -> Result<Vec<String>, String> {
     let client = clients::get(id).ok_or_else(|| unknown_client(id))?;
-    let hub = Hub::load();
-    let on: Vec<String> = hub.apps().into_iter().filter(|app| clients::registered_anywhere(&app.id)).map(|app| app.id).collect();
-    let mut config = hub.config;
-    let mut ids: Vec<String> = clients::enabled(&config).iter().map(|c| c.id.to_string()).collect();
-    if !ids.iter().any(|enabled| enabled == id) {
-        ids.push(id.to_string());
+    let on: Vec<String> = Hub::load().apps().into_iter().filter(|app| clients::registered_anywhere(&app.id)).map(|app| app.id).collect();
+    {
+        let _lock = config::lock()?;
+        let mut config = Config::load();
+        let mut ids: Vec<String> = clients::enabled(&config).iter().map(|c| c.id.to_string()).collect();
+        if !ids.iter().any(|enabled| enabled == id) {
+            ids.push(id.to_string());
+        }
+        config.clients = Some(ids);
+        config.save()?;
     }
-    config.clients = Some(ids);
-    config.save()?;
     let failures: Vec<String> = on.iter().filter_map(|app| client.register(app).err().map(|why| format!("{app}: {why}"))).collect();
     if failures.is_empty() {
         Ok(on)
@@ -1024,9 +1061,12 @@ pub fn disable_client(id: &str) -> Result<(), String> {
     let hub = Hub::load();
     let apps = hub.apps();
     let failures: Vec<String> = apps.iter().filter_map(|app| client.unregister(&app.id).err().map(|why| format!("{}: {why}", app.id))).collect();
-    let mut config = hub.config;
-    config.clients = Some(clients::enabled(&config).iter().map(|c| c.id.to_string()).filter(|enabled| enabled != id).collect());
-    config.save()?;
+    {
+        let _lock = config::lock()?;
+        let mut config = Config::load();
+        config.clients = Some(clients::enabled(&config).iter().map(|c| c.id.to_string()).filter(|enabled| enabled != id).collect());
+        config.save()?;
+    }
     for app in apps.iter().filter(|app| app.port != 0 && !clients::registered_anywhere(&app.id)) {
         control::shutdown(app.port, &app.id);
     }
@@ -1082,6 +1122,7 @@ pub fn add_client(id: &str, options: ClientOptions) -> Result<(), String> {
         typed: options.typed,
         restart: options.restart,
     };
+    let _lock = config::lock()?;
     let mut config = Config::load();
     config.custom_clients.insert(id.to_string(), described);
     // It must be a file the hub can read, or registering the first app would fail later.
@@ -1104,6 +1145,7 @@ pub fn remove_client(id: &str) -> Result<(), String> {
         return Err(unknown_client(id));
     }
     disable_client(id)?;
+    let _lock = config::lock()?;
     let mut config = Config::load();
     config.custom_clients.remove(id);
     config.save()
@@ -1129,6 +1171,7 @@ fn was_running(app: &App) -> bool {
 }
 
 fn edit(id: &str, change: impl FnOnce(&mut AppConfig)) -> Result<(), String> {
+    let _lock = config::lock()?;
     let mut config = Config::load();
     let saved = config.apps.get_mut(id).ok_or_else(|| format!("{id} has not been added yet: `crafthub add {id}`."))?;
     change(saved);
@@ -1175,6 +1218,10 @@ pub fn set_roots(id: &str, dirs: &[String], save: Option<&str>) -> Result<(), St
     if let Some(base) = live_base(id) {
         return set_roots(&base, dirs, save);
     }
+    // Kept as full paths: the engine runs from another folder.
+    let dirs: Vec<String> = dirs.iter().map(|dir| absolute(dir)).collect();
+    let save = save.map(absolute);
+    let (dirs, save) = (dirs.as_slice(), save.as_deref());
     let app = Hub::load().app(id).ok_or_else(|| unknown(id))?;
     if !app.confinable() {
         return Err(format!("The {} engine can't be restricted to a folder: its command-line tool has no option for it.", app.name));
@@ -1258,6 +1305,10 @@ pub fn remove(id: &str) -> Result<(), String> {
         turn_off(&live_id(id))?;
     }
     turn_off(id)?;
+    // What its live server kept: the control token it shares with the app, and its tools.
+    let _ = std::fs::remove_file(live_token_file(id));
+    let _ = std::fs::remove_file(live_cache_file(id));
+    let _lock = config::lock()?;
     let mut config = Config::load();
     config.apps.remove(id);
     config.save()
@@ -1543,6 +1594,10 @@ custom = true
         assert_eq!(port_taken(&config, "wordcraft-live", 7906), None);
         // A new app doesn't get them either.
         assert_eq!(free_port(&config, Some(7905)), free_port(&config, None));
+        // Nor one another program listens on.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let busy = listener.local_addr().unwrap().port();
+        assert_ne!(free_port(&config, Some(busy)), busy);
     }
 
     #[test]
@@ -1586,6 +1641,17 @@ custom = true
         assert!(stale(&changed, &status));
         let never = App { idle_stop: None, ..app };
         assert!(stale(&never, &status));
+    }
+
+    #[test]
+    fn the_drives_given_for_any_file_dont_count_as_a_change() {
+        let before = r#""C:\Program Files\FigCraft\figcraft-cli.exe" mcp --allow C:\ --allow F:\"#;
+        let with_usb = r#""C:\Program Files\FigCraft\figcraft-cli.exe" mcp --allow C:\ --allow E:\ --allow F:\"#;
+        assert_eq!(without_drives(before, "--allow"), without_drives(with_usb, "--allow"));
+        // A folder isn't a drive, and another flag isn't the one for reading.
+        let folder = r#""C:\Program Files\FigCraft\figcraft-cli.exe" mcp --allow C:\Work"#;
+        assert_ne!(without_drives(before, "--allow"), without_drives(folder, "--allow"));
+        assert_eq!(without_drives("x --save F:\\", "--allow"), "x --save F:\\");
     }
 
     #[test]

@@ -16,7 +16,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// What the hub keeps in its folder.
-const HUB_FILES: [&str; 9] = ["config.toml", "token", "logs", "backup", "catalog.toml", "catalog.toml.sig", "tools", "bin", "update-check.json"];
+const HUB_FILES: [&str; 11] =
+    ["config.toml", "token", "logs", "backup", "catalog.toml", "catalog.toml.sig", "tools", "bin", "update-check.json", "live", "run"];
 const PROGRAMS: [&str; 2] = ["crafthub", "crafthub-panel"];
 
 /// The folder the install script puts the programs in on macOS and Linux.
@@ -159,6 +160,8 @@ pub fn run_with(mut progress: impl FnMut(Stage)) -> Vec<(Stage, String, Result<(
                 outcome = Err(why);
             }
         }
+        // Languages the person added are theirs; an empty folder for them isn't.
+        let _ = fs::remove_dir(home.join("lang"));
         // Half-written files a crash left behind.
         for entry in fs::read_dir(&home).into_iter().flatten().flatten() {
             if entry.file_name().to_string_lossy().ends_with(".crafthub-tmp") {
