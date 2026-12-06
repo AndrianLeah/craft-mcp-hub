@@ -427,8 +427,10 @@ fn same_file(a: &str, b: &Path) -> bool {
 fn hub_entry_elsewhere(server: &Value, app: &str) -> bool {
     let command = server.get("command").and_then(Value::as_str).unwrap_or("");
     let args: Vec<&str> = server.get("args").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
-    let stem = Path::new(command).file_stem().map(|stem| stem.to_string_lossy().to_ascii_lowercase());
-    stem.as_deref() == Some("crafthub") && args == ["connect", app]
+    // The program's name, after the last separator of either kind: a path is split the same way
+    // whatever system reads it (a backslash is no separator to `Path` on macOS and Linux).
+    let name = command.rsplit(['/', '\\']).next().unwrap_or(command).to_ascii_lowercase();
+    matches!(name.as_str(), "crafthub" | "crafthub.exe") && args == ["connect", app]
 }
 
 pub fn registration(servers: &Map<String, Value>, app: &str) -> Registration {
