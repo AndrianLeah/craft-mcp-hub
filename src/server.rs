@@ -131,6 +131,10 @@ const HELLO_LIMIT: u64 = 4096;
 /// How long a session's `initialize` or request waits for an engine that is starting.
 const START_TIMEOUT: Duration = Duration::from_secs(25);
 
+/// How recently another session must have worked in a shared engine for a session starting to
+/// use it to be told (see `busy_notice`).
+const BUSY_WINDOW: Duration = Duration::from_secs(2 * 60);
+
 /// The MCP versions a session may ask for: one older than the engine's gets its own back (they
 /// are dates, so they compare as text).
 const PROTOCOL_VERSIONS: [&str; 3] = ["2024-11-05", "2025-03-26", "2025-06-18"];
@@ -172,8 +176,15 @@ const PRIVATE_IDLE: Duration = Duration::from_secs(10 * 60);
 /// How many ended private workspaces are remembered, to say so when one is asked for.
 const ENDED_KEPT: usize = 50;
 
-const LIBRARY_INSTRUCTIONS: &str = "Shared hub server: this engine is shared by every AI client session on this computer. \
-It starts with no library open (an empty, temporary session) so the desktop app stays free to open its libraries. \
+/// What every session of a windowless server is told, after the engine's own instructions.
+const SHARED_INSTRUCTIONS: &str = "Shared hub server: this app's engine is shared by every AI session on this computer, with its open documents, \
+selection and undo history. If a call answers that another session is working in the app, ask the user whether to wait until it has finished \
+or to work apart on a private engine of your own (workspace_open), as they prefer. When you have finished working with the app in this chat, \
+save what you made, then call app_release: unless another session has used it recently, the engine stops at once, freeing its memory and \
+letting the app be updated, instead of after the idle wait.";
+
+const LIBRARY_INSTRUCTIONS: &str =
+    "This engine starts with no library open (an empty, temporary session) so the desktop app stays free to open its libraries. \
 To work on the user's photos call library_list to see their libraries, then library_open with the one they mean; \
 library_close releases it. Opening another library restarts the engine for every session that uses it.";
 
@@ -200,7 +211,9 @@ fn live_instructions(live: &LiveSpec) -> String {
         "Live hub server: these tools drive {name} open on the user's screen, so the user watches each change and can correct it by hand. \
          The first tool call that needs the app opens it (app_open opens it at once); it stays open, and closing it is the user's call. \
          Documents made through the windowless `{base}` server are not in this app: to bring one here, save it to a file there, then \
-         open that file with this server's tools. Use this server when the user wants to see or check the work in the app.",
+         open that file with this server's tools. Use this server when the user wants to see or check the work in the app. \
+         If a call answers that another session is working in the app, ask the user whether to wait until it has finished. When you \
+         have finished working in the app, call app_release: this server lets go of it, and the app stays open with its documents.",
         name = live.name,
         base = live.base
     )
@@ -266,6 +279,12 @@ struct Client {
     /// What the session's next tool call is told instead of being run: after the server
     /// restarted, that its workspace came back empty.
     owed: Mutex<Option<String>>,
+    /// When it last asked the engine to do something (a tool call, reading a resource, a
+    /// prompt); never yet, or let go with app_release, is `None`. Connecting and listing don't
+    /// count: an AI client may connect to every app it knows and never use most of them.
+    last_work: Mutex<Option<Instant>>,
+    /// It has been told that another session is working in its workspace: only once.
+    told_busy: AtomicBool,
 }
 
 impl Client {
@@ -700,20 +719,7 @@ impl Workspace {
         // Decided again: a session may have arrived meanwhile.
         let (decision, limit, members) = self.idle_now(limits);
         let (Idle::Stop, Some(limit)) = (decision, limit) else { return };
-        let generation = {
-            let mut engine = lock(&self.engine);
-            if engine.state != EngineState::Ready {
-                return;
-            }
-            // From here on a request finds the engine idle and wakes it, so nothing is sent to the
-            // engine that is exiting. A wake left over from earlier must not start it again.
-            engine.state = EngineState::Idle;
-            engine.init = None;
-            *lock(&self.wake) = false;
-            self.idling.store(true, Ordering::SeqCst);
-            engine.generation
-        };
-        self.engine_changed.notify_all();
+        let Some(generation) = self.begin_stop() else { return };
         let span = timefmt::span(limit);
         if members.is_empty() {
             self.log(&format!("No session for {span}: stopping the engine to free its memory. The next request starts it again."));
@@ -736,26 +742,7 @@ impl Workspace {
                 ));
             }
         }
-        *lock(&self.engine_in) = None;
-        let deadline = Instant::now() + EXIT_GRACE;
-        loop {
-            // The engine loop takes the child once it has exited, and a request may already have
-            // started the next engine.
-            let taken = lock(&self.child).is_none();
-            if taken || lock(&self.engine).generation != generation {
-                return;
-            }
-            if Instant::now() >= deadline {
-                break;
-            }
-            thread::sleep(Duration::from_millis(20));
-        }
-        // Held while ending it, so no newer engine can start in between and be ended instead.
-        let engine = lock(&self.engine);
-        if engine.generation == generation {
-            self.log(&format!("The engine did not exit within {}: ending it", timefmt::span(EXIT_GRACE)));
-            self.kill_engine();
-        }
+        self.finish_stop(generation);
     }
 
     /// After the engine was stopped for being idle (or, for a live server, ended with the desktop
@@ -1284,6 +1271,72 @@ impl Workspace {
         json!({ "name": self.name, "state": engine.state.as_str(), "pid": engine.pid, "sessions": sessions, "library": engine.library })
     }
 
+    /// The other sessions using this engine that are working in it: with a request under way, or
+    /// one sent within `within` (`None`: any time since they connected). Their client names.
+    fn others_working(&self, client: &Client, within: Option<Duration>) -> Vec<String> {
+        let busy: std::collections::HashSet<u64> = lock(&self.pending).values().map(|pending| pending.client.id).collect();
+        self.members()
+            .into_iter()
+            .filter(|other| other.id != client.id)
+            .filter(|other| busy.contains(&other.id) || lock(&other.last_work).is_some_and(|at| within.is_none_or(|within| at.elapsed() < within)))
+            .map(|other| lock(&other.name).split_whitespace().next().unwrap_or("another client").to_string())
+            .collect()
+    }
+
+    /// Stops the engine now, if it is running, as an idle stop does: the next request starts it
+    /// again. Returns whether it was running.
+    fn stop_now(&self, why: &str) -> bool {
+        let _one_at_a_time = lock(&self.switch_gate);
+        let Some(generation) = self.begin_stop() else { return false };
+        self.log(why);
+        self.finish_stop(generation);
+        true
+    }
+
+    /// Marks a ready engine as stopped: from here on a request finds it idle and wakes it, so
+    /// nothing is sent to the engine that is exiting. Its generation, or `None` if it isn't ready.
+    fn begin_stop(&self) -> Option<u64> {
+        let generation = {
+            let mut engine = lock(&self.engine);
+            if engine.state != EngineState::Ready {
+                return None;
+            }
+            engine.state = EngineState::Idle;
+            engine.init = None;
+            // A wake left over from earlier must not start it again.
+            *lock(&self.wake) = false;
+            self.idling.store(true, Ordering::SeqCst);
+            engine.generation
+        };
+        self.engine_changed.notify_all();
+        Some(generation)
+    }
+
+    /// Asks the engine to exit, the way an MCP client does (by closing its input), and ends it,
+    /// with what it started, if it doesn't.
+    fn finish_stop(&self, generation: u64) {
+        *lock(&self.engine_in) = None;
+        let deadline = Instant::now() + EXIT_GRACE;
+        loop {
+            // The engine loop takes the child once it has exited, and a request may already have
+            // started the next engine.
+            let taken = lock(&self.child).is_none();
+            if taken || lock(&self.engine).generation != generation {
+                return;
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        // Held while ending it, so no newer engine can start in between and be ended instead.
+        let engine = lock(&self.engine);
+        if engine.generation == generation {
+            self.log(&format!("The engine did not exit within {}: ending it", timefmt::span(EXIT_GRACE)));
+            self.kill_engine();
+        }
+    }
+
     /// Whether to end this private workspace now (see [`retire_decision`]).
     fn retire_now(&self, limit: Duration) -> Idle {
         let (sessions, in_flight) = (self.sessions(), self.in_flight());
@@ -1578,6 +1631,7 @@ impl Common {
                 "annotations": { "title": format!("Open {}", live.name), "readOnlyHint": true, "openWorldHint": false },
             }));
         }
+        tools.push(release_tool_def(self.spec.live.as_ref().map(|live| live.name.as_str())));
         tools
     }
 }
@@ -1631,6 +1685,8 @@ impl Server {
             connected: AtomicBool::new(true),
             workspace: Mutex::new(SHARED.to_string()),
             owed: Mutex::new(None),
+            last_work: Mutex::new(None),
+            told_busy: AtomicBool::new(false),
         });
         lock(&self.common.clients).push(client.clone());
 
@@ -1712,6 +1768,10 @@ impl Server {
             let params = message.get("params");
             let tool = params.and_then(|p| p.get("name")).and_then(Value::as_str).unwrap_or("");
             let arguments = params.and_then(|p| p.get("arguments")).cloned().unwrap_or_else(|| json!({}));
+            if tool == "app_release" {
+                client.send_value(&rpc::result(&id, self.call_app_release(client)));
+                return;
+            }
             if matches!(tool, "workspace_list" | "workspace_open" | "workspace_leave") {
                 client.send_value(&rpc::result(&id, self.call_workspace_tool(client, tool, &arguments)));
                 return;
@@ -1719,6 +1779,26 @@ impl Server {
             if self.common.spec.library_tools && matches!(tool, "library_list" | "library_open" | "library_close") {
                 client.send_value(&rpc::result(&id, self.call_library_tool(&workspace, tool, &arguments)));
                 return;
+            }
+        }
+        // The one-time notice (the engine was stopped, or came back empty after a restart) is for
+        // the first call that reaches the engine; the hub's own tools don't depend on it.
+        if method == "tools/call" {
+            if let Some(owed) = lock(&client.owed).take() {
+                client.send_value(&rpc::result(&id, tool_result(true, &owed)));
+                return;
+            }
+            // Another session working on the same shared engine (or in the same window): this one
+            // is told once, so it can ask the user whether to wait or to work apart, rather than
+            // get in the other's way unknowingly. Sessions that joined a private workspace share
+            // it on purpose.
+            if !workspace.is_private() && !client.told_busy.load(Ordering::SeqCst) {
+                let others = workspace.others_working(client, Some(BUSY_WINDOW));
+                if !others.is_empty() {
+                    client.told_busy.store(true, Ordering::SeqCst);
+                    client.send_value(&rpc::result(&id, tool_result(true, &self.busy_notice(&others))));
+                    return;
+                }
             }
         }
         let first_page = message.get("params").and_then(|p| p.get("cursor")).is_none_or(Value::is_null);
@@ -1743,13 +1823,8 @@ impl Server {
             }
         }
 
-        // The one-time notice (the engine was stopped, or came back empty after a restart) is for
-        // the first call that reaches the engine; the hub's own tools don't depend on it.
-        if method == "tools/call" {
-            if let Some(owed) = lock(&client.owed).take() {
-                client.send_value(&rpc::result(&id, tool_result(true, &owed)));
-                return;
-            }
+        if matches!(method.as_str(), "tools/call" | "resources/read" | "prompts/get") {
+            *lock(&client.last_work) = Some(Instant::now());
         }
         // Every server adds tools of its own: the workspace or library tools, or a live server's
         // app_open.
@@ -1804,6 +1879,9 @@ impl Server {
             }
         }
         let mut notes: Vec<String> = Vec::new();
+        if self.common.spec.live.is_none() {
+            notes.push(SHARED_INSTRUCTIONS.to_string());
+        }
         if self.common.spec.library_tools {
             notes.push(LIBRARY_INSTRUCTIONS.to_string());
         }
@@ -2068,6 +2146,7 @@ impl Server {
             }
             let from = private.get(current.as_str()).cloned().unwrap_or_else(|| self.shared.clone());
             *current = to.name.clone();
+            client.told_busy.store(false, Ordering::SeqCst);
             from
         };
         // The bridge keeps it, to put the session back in it after the server restarts.
@@ -2155,6 +2234,24 @@ impl Server {
             }
             private.remove(&workspace.name);
         }
+        self.retired(workspace, format!("No session for {}: the private workspace ends, with its unsaved documents", timefmt::span(limit)));
+    }
+
+    /// Ends a private workspace nobody is in, now: its last session let it go.
+    fn end_workspace_now(&self, workspace: &Arc<Workspace>) -> bool {
+        {
+            let mut private = lock(&self.private);
+            if workspace.sessions() > 0 || !private.contains_key(&workspace.name) {
+                return false;
+            }
+            private.remove(&workspace.name);
+        }
+        self.retired(workspace, "Its last session let it go: the private workspace ends".to_string());
+        true
+    }
+
+    /// A private workspace taken out of the list: remembered as ended, and its engine stopped.
+    fn retired(&self, workspace: &Arc<Workspace>, why: String) {
         let mut ended = lock(&self.ended);
         ended.push_back((workspace.name.clone(), timefmt::now_secs()));
         while ended.len() > ENDED_KEPT {
@@ -2162,8 +2259,75 @@ impl Server {
         }
         drop(ended);
         let retired = workspace.clone();
-        let why = format!("No session for {}: the private workspace ends, with its unsaved documents", timefmt::span(limit));
         thread::spawn(move || retired.retire(&why));
+    }
+
+    /// The app's name as sessions know it: the desktop app's for a live server.
+    fn app_name(&self) -> String {
+        self.common.spec.live.as_ref().map_or_else(|| self.common.spec.app.clone(), |live| live.name.clone())
+    }
+
+    /// What a session is told, once, when another is working on the same shared engine.
+    fn busy_notice(&self, others: &[String]) -> String {
+        let who = others.join(", ");
+        let app = self.app_name();
+        match &self.common.spec.live {
+            Some(_) => format!(
+                "Another AI session ({who}) is working in {app} right now, in the same window. Ask the user whether to wait until it has finished. \
+                 Then send the call again: this notice comes only once."
+            ),
+            None => format!(
+                "Another AI session ({who}) is working in {app} right now, and shares its open documents, selection and undo history with you. \
+                 Ask the user whether to wait until it has finished, or to work apart on a private engine of your own (workspace_open). \
+                 Then send the call again: this notice comes only once."
+            ),
+        }
+    }
+
+    /// `app_release`: the session has finished with the app. Unless another session has used it
+    /// recently, its engine stops now instead of after the idle wait; a private workspace it
+    /// leaves empty ends now.
+    fn call_app_release(&self, client: &Arc<Client>) -> Value {
+        // It no longer counts as using the app, and has nothing more to be told.
+        *lock(&client.last_work) = None;
+        lock(&client.owed).take();
+        let workspace = self.workspace_of(client);
+        let app = self.app_name();
+        if workspace.is_private() {
+            let name = workspace.name.clone();
+            let _ = self.move_to(client, &self.shared.clone());
+            let text = if self.end_workspace_now(&workspace) {
+                format!("Released: workspace `{name}` has ended, with its engine. This session is back on the shared engine.")
+            } else {
+                format!("Released: this session left workspace `{name}`, which goes on with its other sessions. It is back on the shared engine.")
+            };
+            return tool_result(false, &text);
+        }
+        // Sessions that used it within the quiet limit are still using it; those that worked longer
+        // ago would have it stopped for them by now anyway, and are told on their next call.
+        let others = workspace.others_working(client, self.common.spec.quiet_stop);
+        if !others.is_empty() {
+            return tool_result(
+                false,
+                &format!("Released. {} also used {app} recently, so it keeps running for them; it stops by itself once nobody uses it.", others.join(", ")),
+            );
+        }
+        let text = match &self.common.spec.live {
+            Some(_) => format!("Released: this server has let go of {app}, which stays open with its documents. The next call attaches to it again."),
+            None => format!("Released: the {app} engine has stopped, freeing its memory and letting the app be updated. The next call starts it again, without the documents that were open."),
+        };
+        let earlier: Vec<Arc<Client>> = workspace.members().into_iter().filter(|other| other.id != client.id && lock(&other.last_work).is_some()).collect();
+        if !workspace.stop_now(&format!("Session {} released the app: stopping the engine", client.id)) {
+            return tool_result(false, &format!("Released: the {app} engine wasn't running."));
+        }
+        if self.common.spec.live.is_none() {
+            for other in earlier {
+                *lock(&other.owed) = Some(format!(
+                    "The {app} engine was stopped, as another session had finished with it: documents that were open in it are gone. Send the call again to start a new one."
+                ));
+            }
+        }
+        tool_result(false, &text)
     }
 
     fn handle_own(self: &Arc<Self>, client: &Arc<Client>, id: Option<Value>, method: &str, params: Option<&Value>) {
@@ -2527,6 +2691,26 @@ fn library_tool_defs() -> Vec<Value> {
             "annotations": { "readOnlyHint": false, "destructiveHint": false }
         }),
     ]
+}
+
+/// `app_release`, for a windowless server, or for the live server of the app named.
+fn release_tool_def(live: Option<&str>) -> Value {
+    let description = match live {
+        Some(name) => format!(
+            "Call when you have finished working in {name} in this chat. Unless another session has used it recently, this server lets go of the app \
+             now instead of after the idle wait; the app stays open on the user's screen with its documents. The next call attaches to it again."
+        ),
+        None => "Call when you have finished working with this app in this chat, after saving what you made. Unless another session has used it \
+                 recently, its engine stops now instead of after the idle wait, freeing its memory and letting the app be updated; anything unsaved \
+                 in it is lost. A private workspace you are alone in ends. The next call starts the app again."
+            .to_string(),
+    };
+    json!({
+        "name": "app_release",
+        "description": description,
+        "inputSchema": { "type": "object", "properties": {} },
+        "annotations": { "title": "Done with this app", "readOnlyHint": false, "destructiveHint": live.is_none(), "idempotentHint": true }
+    })
 }
 
 /// Why a library can't be opened in this workspace: another one has it.

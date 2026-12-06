@@ -94,7 +94,7 @@ The apps normally work without a window, so you see the result once it is saved.
 
 ### Two assistants, separate work
 
-All your chats share each app: the same open documents, the same undo. When two assistants should work on different things at the same time, ask one of them to *work apart*: it gets a copy of the app of its own, and another chat can join it by its name. To bring a document across, save it, then open it in the other one.
+All your chats share each app: the same open documents, the same undo. So when your assistant starts working in an app another chat is busy in, it first asks you whether to wait for that one or to work apart. Working apart, it gets a copy of the app of its own, and another chat can join it by its name. You can also ask for it yourself: *"work apart in FigCraft"*. To bring a document across, save it, then open it in the other one.
 
 ### Which files the apps may use
 
@@ -104,6 +104,7 @@ Each app can open and save any file you can, until you keep it to some folders: 
 
 Apps don't run longer than they are used:
 
+- **Your assistant is done:** it can free the app at once, unless another chat is still using it. Ask it to *"free the app when you're done"* if it doesn't.
 - **No chat for 10 minutes:** the app stops, and starts again by itself when a chat needs it.
 - **A chat left open that asks nothing for 30 minutes:** the app stops anyway, because some assistants keep their chats connected for as long as they run. Anything unsaved in it is lost, and your assistant is told; its next request starts the app again. **Ask your assistant to save as it goes.**
 
