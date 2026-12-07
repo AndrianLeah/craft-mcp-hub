@@ -101,6 +101,7 @@ crafthub panel     # open the control panel
 | `crafthub restart <app>` | Restart an app's server (`all` for every server that is running) |
 | `crafthub close-library <app>` | Close the photo library an app has open |
 | `crafthub root <app> [<folder>…]` | Show or set the [files](#files-the-apps-may-use) an app's engine may use |
+| `crafthub app-folders [add\|remove <folder>]` | Show, add or remove the [folders the hub also looks in for apps](#adding-apps) (portable apps) |
 | `crafthub tools [<app>]` | Fetch the command-line tools of apps installed without one (macOS) |
 | `crafthub clients [on\|off <client>]` | Show the AI clients, or enable or disable one |
 | `crafthub clients add <id> --file <path>` | Describe a client the hub doesn't know (`remove <id>` forgets it) |
@@ -159,6 +160,13 @@ crafthub clients off vscode   # take the hub's servers out of it again
 ## Adding apps
 
 - **A newly installed app:** press **Add** in the panel (it says *Not added*), or run `crafthub add <app>`; `crafthub setup` adds all new ones.
+- **A portable app, or one installed somewhere unusual:** the hub finds the apps where installers put them (Program Files, `%LOCALAPPDATA%\Programs`, `/Applications`, Flatpak and the like). For an app elsewhere, such as one the ArtCraft launcher unpacked as a portable app, tell it the folder: **Look in a folder…** in the panel, or
+
+  ```sh
+  crafthub app-folders add "D:\Portable\ArtCraft"
+  ```
+
+  It looks for each app's command-line tool (`photocraft-cli.exe`) in that folder and in the folders inside it, three levels down, skipping hidden folders and stopping after 5,000 folders, so even a whole drive is fine. These folders come first: an app there is used rather than an installed copy. They are kept in `app_folders` in `~/.crafthub/config.toml`; `crafthub app-folders` lists them with the apps in each, and `crafthub app-folders remove <folder>` takes one away.
 - **An app the launcher doesn't list yet:** the hub has its own short list, [`assets/extra-apps.toml`](assets/extra-apps.toml) (for now [ShapeCraft](https://github.com/jackharvest/shapecraft)). An entry steps aside by itself once its app joins the launcher; a pull request adding one is welcome.
 - **A fork or your own build**, as long as its command-line tool has an `mcp` command. In the panel: **Add a custom app…** in its **···** menu, then drop the tool on the window. Or:
 

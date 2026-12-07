@@ -361,9 +361,9 @@ impl Hub {
         let given = saved.map(|s| &s.cli).filter(|cli| !cli.is_empty());
         let cli = match given {
             // A catalog app's tool given by hand that has since moved: found again where it is now.
-            Some(cli) if !cli_exists(cli) && !saved.is_some_and(|s| s.custom) => listed.and_then(discover::find_cli),
+            Some(cli) if !cli_exists(cli) && !saved.is_some_and(|s| s.custom) => listed.and_then(|listed| discover::find_cli(listed, &self.config.app_folders)),
             Some(cli) => cli_exists(cli).then(|| cli.clone()),
-            None => listed.and_then(discover::find_cli),
+            None => listed.and_then(|listed| discover::find_cli(listed, &self.config.app_folders)),
         };
         let custom = listed.is_none() || saved.is_some_and(|s| s.custom);
         let fetchable = cli.is_none() && given.is_none() && listed.is_some_and(discover::cli_fetchable);
@@ -754,12 +754,12 @@ pub struct AddOptions {
     pub settings: Vec<String>,
 }
 
-/// Whether `id` can be an app's id: lowercase letters, digits and dashes, not starting with a dash.
 /// A path as a full one, against the current folder; as given when that can't be done.
 fn absolute(path: &str) -> String {
     std::path::absolute(path).map_or_else(|_| path.to_string(), |full| full.to_string_lossy().into_owned())
 }
 
+/// Whether `id` can be an app's id: lowercase letters, digits and dashes, not starting with a dash.
 pub fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 40 && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') && !id.starts_with('-')
 }
@@ -852,13 +852,16 @@ pub fn add(id: &str, options: AddOptions) -> Result<App, String> {
 
 /// The app's command-line tool: the one installed, else (macOS) the one the hub fetches for it.
 fn ensure_cli(listed: &CatalogApp) -> Result<Vec<String>, String> {
-    if let Some(cli) = discover::find_cli(listed) {
+    if let Some(cli) = discover::find_cli(listed, &Config::load().app_folders) {
         return Ok(cli);
     }
     if discover::cli_fetchable(listed) {
         return fetch::fetch_cli(listed).map(|program| vec![program.to_string_lossy().into_owned()]);
     }
-    Err(format!("{} is not installed (its command-line tool was not found). If it is somewhere unusual, pass --cli <path>.", listed.name))
+    Err(format!(
+        "{} is not installed (its command-line tool was not found). If it is somewhere unusual, as a portable app is, add its folder with `crafthub app-folders add <folder>`, or pass --cli <path>.",
+        listed.name
+    ))
 }
 
 /// Fetches the tool again when the launcher has updated the desktop app since it was fetched, and
@@ -889,7 +892,7 @@ pub fn fetch_tools(only: Option<&str>) -> Result<Vec<Fetched>, String> {
     Ok(apps
         .into_iter()
         .filter_map(|listed| {
-            let found = discover::find_cli(listed);
+            let found = discover::find_cli(listed, &hub.config.app_folders);
             let fetched_here = found.as_ref().and_then(|cli| cli.first()).is_some_and(|p| Path::new(p).starts_with(paths::tools_dir()));
             let outcome = if found.is_some() && !(fetched_here && fetch::outdated(listed)) {
                 only?;
@@ -912,7 +915,7 @@ pub fn update_tool(id: &str) -> Result<bool, String> {
     if hub.config.apps.get(id).is_some_and(|saved| !saved.cli.is_empty()) {
         return Ok(false);
     }
-    let found = discover::find_cli(listed);
+    let found = discover::find_cli(listed, &hub.config.app_folders);
     let fetched_here = found.as_ref().and_then(|cli| cli.first()).is_some_and(|p| Path::new(p).starts_with(paths::tools_dir()));
     let needed = match &found {
         None => discover::cli_fetchable(listed),
@@ -1229,6 +1232,75 @@ fn edit(id: &str, change: impl FnOnce(&mut AppConfig)) -> Result<(), String> {
     let saved = config.apps.get_mut(id).ok_or_else(|| format!("{id} has not been added yet: `crafthub add {id}`."))?;
     change(saved);
     config.save()
+}
+
+/// Whether two folders are the same one as written: letters in any case on Windows, with or
+/// without a separator at the end.
+fn same_folder(a: &str, b: &str) -> bool {
+    let trim = |path: &str| path.trim_end_matches(['/', '\\']).to_string();
+    let (a, b) = (trim(a), trim(b));
+    if cfg!(windows) {
+        a.eq_ignore_ascii_case(&b)
+    } else {
+        a == b
+    }
+}
+
+/// The names of the apps of the catalog whose command-line tool is in these folders, or in the
+/// folders in them.
+pub fn apps_in(folders: &[String]) -> Vec<String> {
+    let hub = Hub::load();
+    let ids = discover::apps_under(folders, &hub.catalog.apps);
+    hub.catalog.apps.iter().filter(|app| ids.contains(&app.id)).map(|app| app.name.clone()).collect()
+}
+
+/// Sets the folders the hub also looks in for apps (portable apps, apps installed somewhere
+/// unusual), kept as full paths. A folder that isn't there any more can stay or go, but a new one
+/// must be there. Returns the names of the apps found in them.
+pub fn set_app_folders(folders: &[String]) -> Result<Vec<String>, String> {
+    Config::load().writable()?;
+    let saved = Config::load().app_folders;
+    let mut kept: Vec<String> = Vec::new();
+    for folder in folders {
+        let full = if saved.iter().any(|old| old == folder) { folder.clone() } else { absolute(folder) };
+        if !saved.iter().any(|old| same_folder(old, &full)) && !Path::new(&full).is_dir() {
+            return Err(format!("There is no folder at {full}."));
+        }
+        if !kept.iter().any(|other| same_folder(other, &full)) {
+            kept.push(full);
+        }
+    }
+    {
+        let _lock = config::lock()?;
+        let mut config = Config::load();
+        config.app_folders = kept.clone();
+        config.save()?;
+    }
+    discover::forget_all();
+    Ok(apps_in(&kept))
+}
+
+/// Adds a folder the hub also looks in for apps. Returns the names of the apps found in it.
+pub fn add_app_folder(folder: &str) -> Result<Vec<String>, String> {
+    let full = absolute(folder);
+    if !Path::new(&full).is_dir() {
+        return Err(format!("There is no folder at {full}."));
+    }
+    let mut folders = Config::load().app_folders;
+    folders.push(full.clone());
+    set_app_folders(&folders)?;
+    Ok(apps_in(&[full]))
+}
+
+/// Stops looking for apps in a folder, as written or as a full path.
+pub fn remove_app_folder(folder: &str) -> Result<(), String> {
+    let full = absolute(folder);
+    let folders = Config::load().app_folders;
+    let kept: Vec<String> = folders.iter().filter(|saved| !same_folder(saved, folder) && !same_folder(saved, &full)).cloned().collect();
+    if kept.len() == folders.len() {
+        return Err(format!("The hub doesn't look for apps in {folder}: `crafthub app-folders` lists the folders it looks in."));
+    }
+    set_app_folders(&kept).map(|_| ())
 }
 
 /// Moves an app's server to another port. Client sessions follow: they look the port up each time.

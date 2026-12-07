@@ -8,6 +8,7 @@
 use crate::catalog::CatalogApp;
 use crate::paths;
 use std::collections::HashMap;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -89,28 +90,119 @@ fn flatpak(_app: &CatalogApp) -> Option<Vec<String>> {
     None
 }
 
-/// How to run the app's command-line tool, or `None` when the app isn't installed.
+/// How long what was found is kept. Looking through every install folder and PATH for every app
+/// adds up when the panel refreshes every couple of seconds, and apps aren't installed that often.
+const KEEP: Duration = Duration::from_secs(15);
+
+/// How to run the app's command-line tool, or `None` when the app isn't installed. `folders` are
+/// the folders the user named for apps (`app_folders` in the settings), looked in first.
 ///
-/// The answer is kept for a few seconds. Looking through every install folder and PATH for every
-/// app adds up when the panel refreshes every couple of seconds, and apps aren't installed that often.
-type Found = HashMap<String, (Instant, Option<Vec<String>>)>;
+/// The answer is kept for a few seconds, for the same folders.
+type Found = HashMap<String, (Instant, Vec<String>, Option<Vec<String>>)>;
 static FOUND: Mutex<Option<Found>> = Mutex::new(None);
 
-pub fn find_cli(app: &CatalogApp) -> Option<Vec<String>> {
-    const KEEP: Duration = Duration::from_secs(15);
-
+pub fn find_cli(app: &CatalogApp, folders: &[String]) -> Option<Vec<String>> {
     let mut found = FOUND.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let found = found.get_or_insert_with(HashMap::new);
-    if let Some((at, cli)) = found.get(&app.id) {
+    if let Some((at, looked_in, cli)) = found.get(&app.id) {
         // A tool that was found must still be there; one that wasn't is looked for again later.
         let still_valid = cli.as_ref().is_none_or(|cli| cli.first().is_some_and(|program| Path::new(program).is_file()));
-        if at.elapsed() < KEEP && still_valid {
+        if at.elapsed() < KEEP && still_valid && looked_in == folders {
             return cli.clone();
         }
     }
-    let cli = search(app);
-    found.insert(app.id.clone(), (Instant::now(), cli.clone()));
+    let cli = search(app, folders);
+    found.insert(app.id.clone(), (Instant::now(), folders.to_vec(), cli.clone()));
     cli
+}
+
+/// How far into a folder the user named the tools are looked for: the folder, and three levels
+/// of folders in it (`D:\Portable\ArtCraft\PhotoCraft\bin`).
+const FOLDER_DEPTH: usize = 3;
+/// The folders looked through at most in each folder named, so that naming a whole drive can't
+/// keep the hub busy.
+const FOLDER_LIMIT: usize = 5000;
+
+/// Whether a file's name, in lowercase, is a command-line tool's: `<binary>-cli`.
+fn tool_name(lowercase: &str) -> bool {
+    lowercase.strip_suffix(".exe").unwrap_or(lowercase).ends_with("-cli")
+}
+
+/// The command-line tools in these folders and the folders in them, by file name in lowercase:
+/// the first folder's first, of each name the one nearest the top, and of copies as deep the
+/// newest file, as an update may leave the old copy next to the new one. Nothing is read from the
+/// folders' names. Links to folders aren't followed.
+fn tools_under(folders: &[String]) -> HashMap<String, PathBuf> {
+    // Each tool with the folder it was found in (its place in `folders`), how deep, and when it changed.
+    let mut found: HashMap<String, (usize, usize, Option<std::time::SystemTime>, PathBuf)> = HashMap::new();
+    for (index, folder) in folders.iter().enumerate() {
+        let (mut level, mut looked) = (vec![PathBuf::from(folder)], 0);
+        for depth in 0..=FOLDER_DEPTH {
+            let mut next = Vec::new();
+            for dir in level {
+                if looked == FOLDER_LIMIT {
+                    break;
+                }
+                looked += 1;
+                let Ok(entries) = fs::read_dir(&dir) else { continue };
+                for entry in entries.flatten() {
+                    let Ok(kind) = entry.file_type() else { continue };
+                    let name = entry.file_name().to_string_lossy().to_lowercase();
+                    if kind.is_dir() {
+                        // Hidden folders and the system's ($Recycle.Bin) hold no apps.
+                        if depth < FOLDER_DEPTH && !name.starts_with('.') && !name.starts_with('$') {
+                            next.push(entry.path());
+                        }
+                    } else if tool_name(&name) && entry.path().is_file() {
+                        let changed = fs::metadata(entry.path()).and_then(|meta| meta.modified()).ok();
+                        let newer = match found.get(&name) {
+                            None => true,
+                            Some((at, deep, when, _)) => *at == index && *deep == depth && changed > *when,
+                        };
+                        if newer {
+                            found.insert(name, (index, depth, changed, entry.path()));
+                        }
+                    }
+                }
+            }
+            level = next;
+        }
+    }
+    found.into_iter().map(|(name, (_, _, _, path))| (name, path)).collect()
+}
+
+/// [`tools_under`], kept for a few seconds for the same folders: the panel asks for every app.
+fn tools_in(folders: &[String]) -> HashMap<String, PathBuf> {
+    type Index = (Instant, Vec<String>, HashMap<String, PathBuf>);
+    static INDEX: Mutex<Option<Index>> = Mutex::new(None);
+    let mut index = INDEX.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((at, looked_in, tools)) = index.as_ref() {
+        if at.elapsed() < KEEP && looked_in == folders {
+            return tools.clone();
+        }
+    }
+    let tools = tools_under(folders);
+    *index = Some((Instant::now(), folders.to_vec(), tools.clone()));
+    tools
+}
+
+/// The app's tool among these, by the names it may have.
+fn tool_among(app: &CatalogApp, tools: &HashMap<String, PathBuf>) -> Option<PathBuf> {
+    cli_names(app).iter().find_map(|name| tools.get(&paths::exe_name(name).to_lowercase()).cloned())
+}
+
+/// The ids of the apps whose command-line tool is in these folders or the folders in them, looked
+/// for now: to say what a folder holds when it is named.
+pub fn apps_under(folders: &[String], apps: &[CatalogApp]) -> Vec<String> {
+    let tools = tools_under(folders);
+    apps.iter().filter(|app| tool_among(app, &tools).is_some()).map(|app| app.id.clone()).collect()
+}
+
+/// Forgets every tool found, so the next look sees the folders as they are now.
+pub fn forget_all() {
+    if let Ok(mut found) = FOUND.lock() {
+        *found = None;
+    }
 }
 
 /// The folder the hub downloads the app's command-line tool into.
@@ -182,7 +274,13 @@ pub fn cli_fetchable(app: &CatalogApp) -> bool {
     !app.repo.is_empty() && mac_bundle(app).is_some()
 }
 
-fn search(app: &CatalogApp) -> Option<Vec<String>> {
+fn search(app: &CatalogApp, folders: &[String]) -> Option<Vec<String>> {
+    // The folders the user named first: they said where their apps are.
+    if !folders.is_empty() {
+        if let Some(file) = tool_among(app, &tools_in(folders)) {
+            return Some(vec![file.to_string_lossy().into_owned()]);
+        }
+    }
     let names = cli_names(app);
     let fetched = tool_dir(app);
     for dir in install_dirs(app).into_iter().chain(std::iter::once(fetched)) {
@@ -204,6 +302,98 @@ fn search(app: &CatalogApp) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A made-up folder of portable apps, with a tool at each depth, in a hidden folder and in the
+    /// system's, and a file that isn't a tool.
+    fn portable_folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("crafthub-portable-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for (folder, tool) in [
+            ("", "deckcraft-cli"),
+            ("ArtCraft/PdfCraft", "pdfcraft-cli"),
+            ("ArtCraft/GridCraft/bin", "gridcraft-cli"),
+            ("a/b/c", "lightcraft-cli"),
+            ("a/b/c/d", "wordcraft-cli"),
+            (".hidden", "figcraft-cli"),
+            ("$Recycle.Bin", "vectorcraft-cli"),
+            ("ArtCraft/PhotoCraft", "photocraft"),
+        ] {
+            let folder = dir.join(folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join(paths::exe_name(tool)), b"").unwrap();
+        }
+        dir
+    }
+
+    fn app(id: &str) -> CatalogApp {
+        CatalogApp { id: id.into(), binary: id.into(), ..Default::default() }
+    }
+
+    /// The tools in a folder named for apps are found three folders down at most, not in hidden
+    /// folders or the system's, and only files named like a tool count.
+    #[test]
+    fn a_folder_named_for_apps_is_looked_through_three_levels_down() {
+        let dir = portable_folder("levels");
+        let folders = vec![dir.to_string_lossy().into_owned()];
+        let apps: Vec<CatalogApp> =
+            ["deckcraft", "pdfcraft", "gridcraft", "lightcraft", "wordcraft", "figcraft", "vectorcraft", "photocraft"].map(app).to_vec();
+        assert_eq!(apps_under(&folders, &apps), ["deckcraft", "pdfcraft", "gridcraft", "lightcraft"]);
+        let found = search(&app("gridcraft"), &folders).expect("found");
+        assert_eq!(Path::new(&found[0]), dir.join("ArtCraft/GridCraft/bin").join(paths::exe_name("gridcraft-cli")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The tool nearest the top wins, and of two folders the first one's.
+    #[test]
+    fn the_tool_nearest_the_top_of_the_first_folder_wins() {
+        let (first, second) = (portable_folder("first"), portable_folder("second"));
+        let tool = paths::exe_name("pdfcraft-cli");
+        std::fs::write(second.join(&tool), b"").unwrap();
+        let both = |a: &Path, b: &Path| vec![a.to_string_lossy().into_owned(), b.to_string_lossy().into_owned()];
+        assert_eq!(tool_among(&app("pdfcraft"), &tools_under(&both(&second, &first))), Some(second.join(&tool)));
+        assert_eq!(tool_among(&app("pdfcraft"), &tools_under(&both(&first, &second))), Some(first.join("ArtCraft/PdfCraft").join(&tool)));
+        for dir in [first, second] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// Of several copies of a tool as deep in a folder, the newest file is used: the folders' names
+    /// say nothing, so the newest wins whichever name comes first or last.
+    #[test]
+    fn of_copies_as_deep_the_newest_file_wins_whatever_the_folders_are_called() {
+        let tool = paths::exe_name("designcraft-cli");
+        let now = std::time::SystemTime::now();
+        for newest in 0..3 {
+            let dir = std::env::temp_dir().join(format!("crafthub-portable-copies-{newest}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let mut placed = Vec::new();
+            for (index, name) in ["a", "m", "z"].iter().enumerate() {
+                let folder = dir.join(name);
+                std::fs::create_dir_all(&folder).unwrap();
+                let file = std::fs::File::create(folder.join(&tool)).unwrap();
+                let age = if index == newest { 60 } else { 3600 * (index as u64 + 1) };
+                file.set_modified(now - std::time::Duration::from_secs(age)).unwrap();
+                placed.push(folder.join(&tool));
+            }
+            let folders = vec![dir.to_string_lossy().into_owned()];
+            assert_eq!(tool_among(&app("designcraft"), &tools_under(&folders)), Some(placed[newest].clone()), "the newest in {}", ["a", "m", "z"][newest]);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// What was found is kept for the same folders only: a folder named, or taken away, is seen at
+    /// once.
+    #[test]
+    fn a_folder_named_or_taken_away_is_seen_at_once() {
+        let dir = portable_folder("named");
+        let made_up = app("zz-portable-only");
+        std::fs::write(dir.join(paths::exe_name("zz-portable-only-cli")), b"").unwrap();
+        let folders = vec![dir.to_string_lossy().into_owned()];
+        assert_eq!(find_cli(&made_up, &[]), None);
+        assert_eq!(find_cli(&made_up, &folders), Some(vec![dir.join(paths::exe_name("zz-portable-only-cli")).to_string_lossy().into_owned()]));
+        assert_eq!(find_cli(&made_up, &[]), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn tool_names_follow_the_catalog() {

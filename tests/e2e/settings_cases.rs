@@ -34,6 +34,7 @@ pub const ALL: &[Test] = &[
     ("uninstall_with_settings_that_cant_be_read_still_cleans_the_clients", uninstall_with_settings_that_cant_be_read_still_cleans_the_clients),
     ("paths_with_spaces_and_accents_reach_the_engine_whole", paths_with_spaces_and_accents_reach_the_engine_whole),
     ("a_library_outside_the_apps_folders_is_refused", a_library_outside_the_apps_folders_is_refused),
+    ("apps_in_a_folder_named_for_them_are_found_and_run_from_there", apps_in_a_folder_named_for_them_are_found_and_run_from_there),
 ];
 
 // ---------------------------------------------------------------- helpers
@@ -742,6 +743,63 @@ fn paths_with_spaces_and_accents_reach_the_engine_whole() {
     assert_eq!(opened["isError"], false, "{opened}");
     assert_eq!(hub.engine_args(), ["mcp", "--automation-read-root", docs_arg, "--automation-write-root", docs_arg, "--library", library]);
     not_stale(&hub, "spaced");
+}
+
+// ---------------------------------------------------------------- folders named for apps
+
+/// Apps in a folder the person named (portable apps, as the ArtCraft launcher unpacks them) are
+/// found there, a few folders down and before where apps are installed, and run from there; the
+/// folder is kept whole and once, and when it is taken away the apps in it aren't found any more.
+fn apps_in_a_folder_named_for_them_are_found_and_run_from_there() {
+    let hub = TestHub::new("apps_in_a_folder_named_for_them_are_found_and_run_from_there");
+    use_test_client(&hub);
+    let said = hub.run(&["app-folders"]);
+    assert!(said.contains("crafthub app-folders add <folder>"), "{said}");
+
+    let portable = hub.user.join("Portable");
+    let program = portable.join("ArtCraft").join("GridCraft").join(crafthub::paths::exe_name("gridcraft-cli"));
+    fs::create_dir_all(program.parent().unwrap()).unwrap();
+    place_engine(&hub, &program);
+    // Deeper than the hub looks: not found there.
+    let deep = portable.join("a").join("b").join("c").join("d").join(crafthub::paths::exe_name("pdfcraft-cli"));
+    fs::create_dir_all(deep.parent().unwrap()).unwrap();
+    place_engine(&hub, &deep);
+
+    let said = hub.run(&["app-folders", "add", arg(&portable)]);
+    assert!(said.contains("Found: GridCraft."), "{said}");
+    let gridcraft = listed(&hub, "gridcraft");
+    assert_eq!(gridcraft["engine"][0], json!(arg(&program)), "{gridcraft}");
+    assert_eq!(gridcraft["state"], "New", "{gridcraft}");
+    let pdfcraft = listed(&hub, "pdfcraft");
+    assert_ne!(pdfcraft["engine"][0], json!(arg(&deep)), "{pdfcraft}");
+
+    // It runs from there.
+    hub.add_catalog_app("gridcraft");
+    hub.run(&["on", "gridcraft"]);
+    let checked = hub.run(&["check", "gridcraft"]);
+    assert!(checked.contains("OK"), "{checked}");
+    assert_eq!(hub.engine_starts().len(), 1);
+
+    // Named again, it is kept once; it is listed with what it holds.
+    hub.run(&["app-folders", "add", arg(&portable)]);
+    let saved = settings(&hub).get("app_folders").cloned();
+    assert_eq!(saved, Some(toml::Value::Array(vec![toml::Value::String(arg(&portable).to_string())])));
+    let said = hub.run(&["app-folders"]);
+    assert!(said.contains(&format!("{}  (GridCraft)", arg(&portable))), "{said}");
+    assert!(hub.run(&["list"]).contains(&format!("Also looks for apps in: {}", arg(&portable))));
+    // A folder that isn't there is refused, and changes nothing.
+    let said = hub.run_failing(&["app-folders", "add", arg(&hub.user.join("nowhere"))]);
+    assert!(said.contains("There is no folder at"), "{said}");
+    assert_eq!(settings(&hub).get("app_folders").cloned(), saved);
+
+    // Taken away: GridCraft isn't found there any more.
+    hub.run(&["off", "gridcraft"]);
+    let said = hub.run(&["app-folders", "remove", arg(&portable)]);
+    assert!(said.contains("no longer looked in for apps"), "{said}");
+    assert_ne!(listed(&hub, "gridcraft")["engine"][0], json!(arg(&program)));
+    assert!(settings(&hub).get("app_folders").is_none());
+    let said = hub.run_failing(&["app-folders", "remove", arg(&portable)]);
+    assert!(said.contains("doesn't look for apps in"), "{said}");
 }
 
 /// `crafthub list` shows the app on, and doesn't ask for a restart to apply its settings.

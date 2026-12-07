@@ -185,13 +185,17 @@ impl Panel {
                         .wrap(),
                     );
                     ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
                         if ui.add(Flat::new(tr!("Get the ArtCraft launcher"), Look::Ink)).on_hover_text(LAUNCHER_URL).clicked() {
                             ui.ctx().open_url(egui::OpenUrl::new_tab(LAUNCHER_URL));
                         }
                         if ui.add_enabled(!working, Flat::new(tr!("Look again"), Look::OnBand)).clicked() {
                             panel.send(Job::LookAgain);
+                        }
+                        let elsewhere = ui.add_enabled(!working, Flat::new(tr!("Look in a folder…"), Look::OnBand));
+                        if elsewhere.on_hover_text(tr!("For portable apps, or apps installed somewhere else")).clicked() {
+                            panel.open_app_folders();
                         }
                     });
                 } else if panel.first_run {
@@ -239,6 +243,7 @@ impl Panel {
                 for (tab, label) in [(Tab::Overview, tr!("Overview")), (Tab::Details, tr!("Details"))] {
                     let (rect, response) = ui.allocate_exact_size(vec2(92.0, 30.0), Sense::click());
                     response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, self.tab == tab, &label));
+                    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
                     let fill = if self.tab == tab {
                         theme::IVORY
                     } else if response.hovered() {
@@ -271,7 +276,7 @@ impl Panel {
         ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
         paint_more(ui.painter(), rect.center(), theme::INK);
         button.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tr!("More")));
-        let button = button.on_hover_text(tr!("More"));
+        let button = button.on_hover_text(tr!("More")).on_hover_cursor(egui::CursorIcon::PointingHand);
         if button.clicked() {
             ui.memory_mut(|memory| memory.toggle_popup(id));
         }
@@ -295,6 +300,10 @@ impl Panel {
             let note = tr!("a fork or your own build");
             if menu_item(ui, &tr!("Add a custom app…"), th().text, Some(&note), !working && loaded).clicked() {
                 self.custom = Some(CustomForm::default());
+            }
+            let note = tr!("for portable apps, or apps installed somewhere else");
+            if menu_item(ui, &tr!("Where to look for apps…"), th().text, Some(&note), !working && loaded).clicked() {
+                self.open_app_folders();
             }
             ui.separator();
             menu_heading(ui, &tr!("LANGUAGE"));
@@ -552,6 +561,7 @@ impl Panel {
         // In an area of its own: placing it in the map's would move the map's end back up.
         let mut place = ui.new_child(UiBuilder::new().max_rect(add_rect));
         let add = place.add(add_assistant_link()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        add.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Link, true, tr!("+ Add an assistant")));
         self.add_assistant_menu(&mut place, &add, busy.is_some());
 
         // The apps in use.
@@ -618,6 +628,7 @@ impl Panel {
             }
             // Whole, on the next line when it doesn't fit after the last assistant.
             let add = ui.add(add_assistant_link()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            add.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Link, true, tr!("+ Add an assistant")));
             self.add_assistant_menu(ui, &add, busy);
         });
         ui.add_space(6.0);
@@ -818,9 +829,14 @@ impl Panel {
                 ui.label(words(tr!("They show up here as soon as you install them."), SMALL_SIZE, th().muted));
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let refresh = ui.add_enabled(!working, egui::Label::new(words(tr!("Refresh the list"), 12.5, th().jade_text)).sense(Sense::click()));
+                ui.spacing_mut().item_spacing.x = 14.0;
+                let refresh = link(ui, words(tr!("Refresh the list"), 12.5, th().jade_text), !working);
                 if refresh.on_hover_text(tr!("Fetch the launcher's current list of apps from getartcraft.com")).clicked() {
                     self.send(Job::UpdateCatalog);
+                }
+                let elsewhere = link(ui, words(tr!("Look in a folder…"), 12.5, th().jade_text), !working);
+                if elsewhere.on_hover_text(tr!("For portable apps, or apps installed somewhere else")).clicked() {
+                    self.open_app_folders();
                 }
             });
         });
@@ -832,9 +848,8 @@ impl Panel {
                 ui.label(words(format!("{name} · {tagline}"), 12.5, th().text));
             }
             if shown < overview.not_installed.len() {
-                let more =
-                    ui.add(egui::Label::new(words(tr!("and {n} more", n = overview.not_installed.len() - shown), 12.5, th().muted)).sense(Sense::click()));
-                if more.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                let more = link(ui, words(tr!("and {n} more", n = overview.not_installed.len() - shown), 12.5, th().muted), true);
+                if more.clicked() {
                     self.absent_all = true;
                 }
             }
@@ -847,15 +862,15 @@ impl Panel {
         egui::Frame::new().fill(th().wash).corner_radius(12).inner_margin(Margin { left: 16, right: 12, top: 8, bottom: 8 }).show(ui, |ui| {
             ui.set_width(ui.available_width());
             let links = |panel: &mut Panel, ui: &mut Ui| {
-                if ui.add(egui::Label::new(words(tr!("See what's new"), 12.5, th().jade_text)).sense(Sense::click())).on_hover_text(&newer.url).clicked() {
+                if link(ui, words(tr!("See what's new"), 12.5, th().jade_text), true).on_hover_text(&newer.url).clicked() {
                     ui.ctx().open_url(egui::OpenUrl::new_tab(&newer.url));
                 }
-                let copy = ui.add(egui::Label::new(words(tr!("Copy the update command"), 12.5, th().jade_text)).sense(Sense::click()));
+                let copy = link(ui, words(tr!("Copy the update command"), 12.5, th().jade_text), true);
                 if copy.on_hover_text(update_check::how_to_update()).clicked() {
                     ui.ctx().copy_text(update_check::how_to_update().to_string());
                     lock(&panel.shared).note = Some(Note::done(tr!("Update command copied."), tr!("Paste it into a terminal, then come back here.")));
                 }
-                let later = ui.add(egui::Label::new(words(tr!("Later"), 12.5, th().muted)).sense(Sense::click()));
+                let later = link(ui, words(tr!("Later"), 12.5, th().muted), true);
                 if later.on_hover_text(tr!("Hide this until the panel is opened again")).clicked() {
                     panel.newer_dismissed = true;
                 }
@@ -968,10 +983,7 @@ impl Panel {
                             if !note.next.is_empty() {
                                 ui.label(words(note.next.clone(), 13.0, th().toast_text.gamma_multiply(0.7)));
                             }
-                            note.link.as_ref().is_some_and(|(label, _)| {
-                                let link = ui.add(egui::Label::new(words(label.clone(), 13.5, th().jade).underline()).sense(Sense::click()));
-                                link.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
-                            })
+                            note.link.as_ref().is_some_and(|(label, _)| link(ui, words(label.clone(), 13.5, th().jade).underline(), true).clicked())
                         };
                         if stacked {
                             let width = ui.available_width() - cross;
@@ -987,7 +999,7 @@ impl Panel {
                         if !lasts {
                             let cross = ui.add(egui::Label::new(words("×", 15.0, th().toast_text.gamma_multiply(0.7))).sense(Sense::click()));
                             cross.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tr!("Close")));
-                            close = cross.clicked();
+                            close = cross.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
                         }
                     });
                 });
@@ -1031,11 +1043,7 @@ impl Panel {
             ui.vertical_centered(|ui| {
                 ui.label(words(tr!("No app matches."), 14.0, th().muted));
                 ui.add_space(6.0);
-                if ui
-                    .add(egui::Label::new(words(tr!("Show every app"), 13.0, th().jade_text)).sense(Sense::click()))
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
-                {
+                if link(ui, words(tr!("Show every app"), 13.0, th().jade_text), true).clicked() {
                     self.clear_details_filters();
                 }
             });

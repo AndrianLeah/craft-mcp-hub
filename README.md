@@ -90,6 +90,8 @@ At the top it says what is happening in words, for example *"3 assistants are wo
 
 The **···** at the top right acts on every app at once, and holds the language, the theme (light, dark, or as your system) and **Uninstall…**. Closing the panel stops nothing.
 
+Using portable apps, or apps installed somewhere else? Press **Look in a folder…** under the apps not installed, and add the folder they are in.
+
 ### Watch it work in the app
 
 The apps normally work without a window, so you see the result once it is saved. To watch your assistant as it works, and correct things by hand, open the app's **···** menu in **Details** and choose **Also with the app open**. Then say which one you mean in the chat, for example *"in FigCraft Live"*. The app opens on your screen the first time it is needed, and stays open until you close it. [Which apps can do this](TECHNICAL.md#live-servers).
