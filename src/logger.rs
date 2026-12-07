@@ -1,6 +1,6 @@
 //! Plain-text log files in the hub's `logs` folder.
 
-use crate::{paths, timefmt};
+use crate::{paths, sync, timefmt};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -35,7 +35,7 @@ impl Logger {
     }
 
     pub fn write(&self, msg: &str) {
-        let mut open = self.open.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut open = sync::lock(&self.open);
         if open.as_ref().is_some_and(|log| log.size > MAX_SIZE) {
             // Closed before it is renamed: Windows doesn't rename a file that is open.
             *open = None;

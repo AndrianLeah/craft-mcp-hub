@@ -3,6 +3,7 @@
 //! fixed time.
 
 use crate::engine;
+use crafthub::sync::lock;
 use serde_json::{json, Value};
 use std::collections::{HashSet, VecDeque};
 use std::fs::{self, File};
@@ -12,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -30,10 +31,6 @@ pub fn wait_for<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
         thread::sleep(Duration::from_millis(20));
     }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// A path as an argument. The test folders are made by the tests, so they are always Unicode.
@@ -654,4 +651,22 @@ impl Raw {
             }
         }
     }
+}
+
+/// Has the hub register its apps with an AI client of the test's own, instead of the real ones,
+/// so that an app turned on is registered somewhere, as the bridge checks before starting a server.
+/// Returns that client's settings file.
+pub fn use_test_client(hub: &TestHub) -> PathBuf {
+    let client_file = hub.user.join("e2e-client").join("mcp.json");
+    fs::create_dir_all(client_file.parent().unwrap()).unwrap();
+    hub.run(&["clients", "off", "claude-code"]);
+    hub.run(&["clients", "add", "e2e", "--file", arg(&client_file)]);
+    hub.run(&["clients", "on", "e2e"]);
+    client_file
+}
+
+/// The servers in a JSON client's settings file.
+pub fn servers_in(file: &Path) -> Value {
+    let text = fs::read_to_string(file).unwrap_or_default();
+    serde_json::from_str::<Value>(&text).unwrap_or_else(|e| panic!("not JSON ({e}): {text}"))["mcpServers"].clone()
 }

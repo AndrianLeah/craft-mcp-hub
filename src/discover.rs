@@ -6,7 +6,7 @@
 //! follow the catalog (Flatpak id, package name) and the usual conventions.
 
 use crate::catalog::CatalogApp;
-use crate::paths;
+use crate::{paths, sync};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -102,7 +102,7 @@ type Found = HashMap<String, (Instant, Vec<String>, Option<Vec<String>>)>;
 static FOUND: Mutex<Option<Found>> = Mutex::new(None);
 
 pub fn find_cli(app: &CatalogApp, folders: &[String]) -> Option<Vec<String>> {
-    let mut found = FOUND.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut found = sync::lock(&FOUND);
     let found = found.get_or_insert_with(HashMap::new);
     if let Some((at, looked_in, cli)) = found.get(&app.id) {
         // A tool that was found must still be there; one that wasn't is looked for again later.
@@ -175,7 +175,7 @@ fn tools_under(folders: &[String]) -> HashMap<String, PathBuf> {
 fn tools_in(folders: &[String]) -> HashMap<String, PathBuf> {
     type Index = (Instant, Vec<String>, HashMap<String, PathBuf>);
     static INDEX: Mutex<Option<Index>> = Mutex::new(None);
-    let mut index = INDEX.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut index = sync::lock(&INDEX);
     if let Some((at, looked_in, tools)) = index.as_ref() {
         if at.elapsed() < KEEP && looked_in == folders {
             return tools.clone();

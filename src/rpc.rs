@@ -9,13 +9,16 @@ pub fn read_line<R: BufRead>(reader: &mut R) -> Option<String> {
     let mut buf = Vec::new();
     match reader.read_until(b'\n', &mut buf) {
         Ok(0) | Err(_) => None,
-        Ok(_) => {
-            while matches!(buf.last(), Some(b'\n' | b'\r')) {
-                buf.pop();
-            }
-            Some(String::from_utf8_lossy(&buf).into_owned())
-        }
+        Ok(_) => Some(line_text(buf)),
     }
+}
+
+/// A line as read, without its line ending; invalid UTF-8 is replaced.
+pub fn line_text(mut buf: Vec<u8>) -> String {
+    while matches!(buf.last(), Some(b'\n' | b'\r')) {
+        buf.pop();
+    }
+    String::from_utf8_lossy(&buf).into_owned()
 }
 
 pub fn result(id: &Value, result: Value) -> Value {

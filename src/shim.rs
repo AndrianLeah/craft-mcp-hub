@@ -13,13 +13,14 @@ use crate::control::{self, Conn};
 use crate::hub::Hub;
 use crate::logger::Logger;
 use crate::rpc;
+use crate::sync::lock;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{BufReader, Write};
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -57,10 +58,6 @@ impl Head {
     fn of(line: &str) -> Head {
         serde_json::from_str(line).unwrap_or_default()
     }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Runs the bridge until the client closes its side. Returns the process exit code.

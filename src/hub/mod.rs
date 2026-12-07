@@ -1,0 +1,761 @@
+//! The apps as the hub sees them, and what can be done with them: add, turn on and off, move to
+//! another port, check.
+
+use crate::catalog::{self, Catalog, CatalogApp};
+use crate::clients::{self, Snapshot};
+use crate::config::{self, AppConfig, Config, CustomClient, LiveConfig, LIVE_SUFFIX};
+use crate::control::{self, CheckOk, Probe, Status};
+use crate::profiles::{self, LiveProfile, Profile};
+use crate::{discover, fetch, paths, proc, timefmt, VERSION};
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
+
+mod actions;
+mod folders;
+mod live;
+mod state;
+pub use actions::*;
+pub use folders::*;
+pub use live::*;
+pub use state::*;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    Official,
+    Community,
+    /// Added by the user: a fork or a build the catalog doesn't know.
+    Custom,
+}
+
+#[derive(Debug, Clone)]
+pub struct App {
+    pub id: String,
+    pub name: String,
+    pub tagline: String,
+    pub origin: Origin,
+    pub color: [u8; 3],
+    /// How to run the app's command-line tool; `None` when the app isn't installed.
+    pub cli: Option<Vec<String>>,
+    /// The desktop app is installed but its command-line tool isn't, and the hub can fetch it (macOS,
+    /// where the ArtCraft launcher installs only the desktop app).
+    pub fetchable: bool,
+    pub profile: Profile,
+    /// The port of the app's server: the configured one, else the default it would get.
+    pub port: u16,
+    /// Whether the app has been added to the hub.
+    pub configured: bool,
+    /// How long its engine may sit with no session before the server stops it; `None` never.
+    pub idle_stop: Option<Duration>,
+    /// How long its engine may go without a request while sessions stay connected.
+    pub quiet_stop: Option<Duration>,
+    /// The folders chosen for the engine; `None` or an empty list for any file.
+    roots: Option<Vec<String>>,
+    /// For an engine that saves into one folder only: the one chosen, if any.
+    save_root: Option<String>,
+    /// For an app's live server (`<app>-live`): the desktop app it drives.
+    pub live: Option<Live>,
+}
+
+/// The files an app's engine may use, as they were chosen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Files {
+    /// The folders it is kept to, and everything in them; none for any file.
+    pub folders: Vec<String>,
+    /// For any file: the engine has no file access without folders, so it is given every drive
+    /// of the computer instead, or one drive when it takes one folder only.
+    pub every_drive: bool,
+    /// That one drive: the home folder's.
+    pub drive: Option<String>,
+    /// For an engine that saves into one folder only: that folder.
+    pub save: Option<String>,
+}
+
+impl Files {
+    pub fn any(&self) -> bool {
+        self.folders.is_empty()
+    }
+
+    /// In a few words: "any file you can open", "only D:\Photos".
+    pub fn describe(&self) -> String {
+        let what = match self.folders.as_slice() {
+            [] if self.every_drive => match &self.drive {
+                Some(drive) => format!("any file on {drive}"),
+                None => "any file on this computer's drives".to_string(),
+            },
+            [] => "any file you can open".to_string(),
+            folders => format!("only {}", folders.join(", ")),
+        };
+        match &self.save {
+            Some(save) if self.folders.len() != 1 => format!("{what}; it saves only into {save}"),
+            _ => what,
+        }
+    }
+}
+
+/// What an app's live server drives: the desktop app, open on the person's screen, which the hub
+/// opens with a control port and the app's command-line tool attaches to.
+#[derive(Debug, Clone)]
+pub struct Live {
+    /// The app this is the live server of.
+    pub base: String,
+    /// The port of the desktop app's control server.
+    pub control: u16,
+    /// How to start the desktop app; `None` when it wasn't found.
+    pub desktop: Option<Vec<String>>,
+    /// How the tool attaches to it.
+    pub attach: LiveProfile,
+}
+
+impl App {
+    pub fn installed(&self) -> bool {
+        self.cli.is_some()
+    }
+
+    /// Whether the app can be turned on: installed, or its tool can be fetched first.
+    pub fn available(&self) -> bool {
+        self.installed() || self.fetchable
+    }
+
+    /// Whether the engine can be told which folders it may read and write. For a live server: the
+    /// desktop app, when the hub opens it.
+    pub fn confinable(&self) -> bool {
+        !self.profile.root_flags.is_empty() && self.live.as_ref().is_none_or(|live| live.attach.roots)
+    }
+
+    /// The app whose settings this server uses: the app itself, or the one this is the live server of.
+    pub fn base_id(&self) -> &str {
+        self.live.as_ref().map_or(&self.id, |live| &live.base)
+    }
+
+    /// Whether the app's tool can also drive its desktop app, through a live server.
+    pub fn can_go_live(&self) -> bool {
+        self.live.is_none() && self.profile.live.is_some()
+    }
+
+    /// The files the engine may use: `None` for an engine that can't be confined.
+    ///
+    /// Until folders are chosen it is any file, as when the app's tool runs on its own.
+    pub fn files(&self) -> Option<Files> {
+        if !self.confinable() {
+            return None;
+        }
+        let profile = &self.profile;
+        let mut folders = self.roots.clone().unwrap_or_default();
+        if !profile.multi_root {
+            folders.truncate(1);
+        }
+        let every_drive = folders.is_empty() && profile.root_required;
+        let drive = (every_drive && !profile.multi_root).then(paths::home_drive);
+        // An engine left free to use any file has no folder to save into.
+        let save = (profile.single_write_root && (!folders.is_empty() || every_drive)).then(|| match &self.save_root {
+            Some(save) if folders.is_empty() || folders.contains(save) => save.clone(),
+            _ => folders.first().cloned().unwrap_or_else(paths::home_drive),
+        });
+        Some(Files { folders, every_drive, drive, save })
+    }
+
+    /// The folders the engine is given, to read from and to write to: none for any file, unless
+    /// it has no file access without folders.
+    fn given_folders(&self) -> Option<(Vec<String>, Vec<String>)> {
+        let files = self.files()?;
+        let mut read = match files.folders {
+            _ if files.every_drive => files.drive.map_or_else(paths::drives, |drive| vec![drive]),
+            folders => folders,
+        };
+        let write = match &files.save {
+            Some(save) => vec![save.clone()],
+            None => read.clone(),
+        };
+        // What it saves, it may open again.
+        for folder in &write {
+            let covered = read.iter().any(|reading| Path::new(folder).starts_with(reading));
+            if !covered && self.profile.multi_root {
+                read.push(folder.clone());
+            }
+        }
+        Some((read, write))
+    }
+
+    /// Every folder the engine is given, to read or to write; none for any file. They are its
+    /// answer to `roots/list`.
+    pub fn given_roots(&self) -> Vec<String> {
+        let (mut folders, write) = self.given_folders().unwrap_or_default();
+        for folder in write {
+            if !folders.contains(&folder) {
+                folders.push(folder);
+            }
+        }
+        folders
+    }
+
+    /// The engine's folder options for the files it may use.
+    fn root_args(&self) -> Vec<String> {
+        let Some((read, write)) = self.given_folders() else { return Vec::new() };
+        if read.is_empty() && write.is_empty() {
+            // Any file: an engine that keeps to folders of its own is told not to.
+            return self.profile.any_args.clone();
+        }
+        let given = |flag: &String, folders: Vec<String>| folders.into_iter().flat_map(|folder| [flag.clone(), folder]).collect::<Vec<_>>();
+        match self.profile.root_flags.as_slice() {
+            // One flag for both directions.
+            [both] => given(both, self.given_roots()),
+            // Always both directions: an engine given one kind of root has no access of the other kind.
+            [reading, writing, ..] => [given(reading, read), given(writing, write)].concat(),
+            [] => Vec::new(),
+        }
+    }
+
+    /// The full command line of the app's windowless MCP engine; for a live server, the tool
+    /// attached to the desktop app.
+    pub fn engine_command(&self) -> Option<Vec<String>> {
+        let mut command = self.cli.clone()?;
+        if let Some(live) = &self.live {
+            command.extend(live.attach.args_for(live.control));
+            command.extend(self.token_args());
+            return Some(command);
+        }
+        command.extend(self.profile.args.iter().cloned());
+        command.extend(self.root_args());
+        Some(command)
+    }
+
+    /// For a live server: how the hub opens the desktop app, with its control server on the
+    /// control port and, when it takes them, the app's folders. `None` when it wasn't found.
+    pub fn desktop_command(&self) -> Option<Vec<String>> {
+        let live = self.live.as_ref()?;
+        let mut command = live.desktop.clone()?;
+        command.extend(["--control".to_string(), live.control.to_string()]);
+        if live.attach.roots {
+            command.extend(self.root_args());
+        }
+        command.extend(self.token_args());
+        Some(command)
+    }
+
+    /// What the engine and the desktop app are given in their environment: for an app whose
+    /// control server starts only with a token there, the token, made the first time.
+    pub fn control_env(&self) -> Vec<(String, String)> {
+        match self.live.as_ref().and_then(|live| live.attach.token_env.as_ref()) {
+            Some(name) => live_token(self.base_id()).map(|token| vec![(name.clone(), token)]).unwrap_or_default(),
+            None => Vec::new(),
+        }
+    }
+
+    /// The control token's file, given to both the desktop app and the tool, for apps whose
+    /// control server wants one.
+    fn token_args(&self) -> Vec<String> {
+        match self.live.as_ref().and_then(|live| live.attach.token_file.as_ref()) {
+            Some(flag) => vec![flag.clone(), live_token_file(self.base_id()).to_string_lossy().into_owned()],
+            None => Vec::new(),
+        }
+    }
+
+    /// The app's settings files that list its recent libraries.
+    pub fn recent_files(&self) -> Vec<PathBuf> {
+        let base = paths::app_config_dir();
+        self.profile.settings.iter().flat_map(|folder| ["ui.json", "recent-catalogs.json"].map(|file| base.join(folder).join(file))).collect()
+    }
+}
+
+/// A stable colour for an app the catalog gives none.
+fn color_for(id: &str) -> [u8; 3] {
+    const PALETTE: [[u8; 3]; 6] = [[195, 139, 255], [91, 209, 230], [245, 185, 53], [61, 214, 140], [255, 107, 74], [140, 155, 255]];
+    PALETTE[id.bytes().fold(0usize, |sum, b| sum.wrapping_mul(31).wrapping_add(b as usize)) % PALETTE.len()]
+}
+
+pub struct Hub {
+    pub config: Config,
+    pub catalog: Catalog,
+}
+
+impl Hub {
+    pub fn load() -> Hub {
+        Hub { config: Config::load(), catalog: catalog::load() }
+    }
+
+    fn resolve(&self, id: &str) -> Option<App> {
+        if let Some(live) = id.strip_suffix(LIVE_SUFFIX).and_then(|base| self.resolve_live(base)) {
+            return Some(live);
+        }
+        self.resolve_app(id)
+    }
+
+    /// An app's live server: there is one for every app whose tool can attach to its desktop app;
+    /// it is configured once its ports have been given.
+    fn resolve_live(&self, base: &str) -> Option<App> {
+        let app = self.resolve_app(base)?;
+        let attach = app.profile.live.clone()?;
+        let saved = self.config.apps.get(base);
+        let ports = saved.and_then(|saved| saved.live);
+        let (port, control) = preferred_live_ports(app.port);
+        let given = saved.and_then(|saved| saved.desktop.clone()).filter(|program| Path::new(program).is_file()).map(|program| vec![program]);
+        let desktop = given.or_else(|| app.cli.as_deref().and_then(|cli| discover::find_desktop(self.catalog.get(base), cli)));
+        Some(App {
+            id: live_id(base),
+            name: format!("{} Live", app.name),
+            tagline: format!("Drives the {} window open on your screen", app.name),
+            port: ports.map_or(port.unwrap_or(0), |ports| ports.port),
+            configured: ports.is_some(),
+            live: Some(Live { base: base.to_string(), control: ports.map_or(control.unwrap_or(0), |ports| ports.control), desktop, attach }),
+            ..app
+        })
+    }
+
+    fn resolve_app(&self, id: &str) -> Option<App> {
+        let listed = self.catalog.get(id);
+        let saved = self.config.apps.get(id);
+        if listed.is_none() && saved.is_none() {
+            return None;
+        }
+        let mut profile = profiles::builtin(id).cloned().unwrap_or_default();
+        if let Some(saved) = saved {
+            profile.settings = saved.settings.clone().unwrap_or(profile.settings);
+            // How to start the tool was saved when it was worked out from its help: once the hub
+            // has a verified profile for the app, that one knows it better.
+            if saved.custom || profiles::builtin(id).is_none_or(|builtin| builtin.probe) {
+                if let Some(args) = &saved.args {
+                    profile.args = args.clone();
+                    profile.probe = false;
+                }
+                profile.library = saved.library.unwrap_or(profile.library);
+                profile.root_flags = saved.root_flags.clone().unwrap_or(profile.root_flags);
+                profile.multi_root = saved.multi_root.unwrap_or(profile.multi_root);
+                profile.root_required = saved.root_required.unwrap_or(profile.root_required);
+                profile.any_args = saved.any_args.clone().unwrap_or(profile.any_args);
+                profile.live = saved.attach.clone().or(profile.live);
+            }
+        }
+        let given = saved.map(|s| &s.cli).filter(|cli| !cli.is_empty());
+        let cli = match given {
+            // A catalog app's tool given by hand that has since moved: found again where it is now.
+            Some(cli) if !cli_exists(cli) && !saved.is_some_and(|s| s.custom) => listed.and_then(|listed| discover::find_cli(listed, &self.config.app_folders)),
+            Some(cli) => cli_exists(cli).then(|| cli.clone()),
+            None => listed.and_then(|listed| discover::find_cli(listed, &self.config.app_folders)),
+        };
+        let custom = listed.is_none() || saved.is_some_and(|s| s.custom);
+        let fetchable = cli.is_none() && given.is_none() && listed.is_some_and(discover::cli_fetchable);
+        Some(App {
+            id: id.to_string(),
+            name: saved.and_then(|s| s.name.clone()).or_else(|| listed.map(|l| l.name.clone())).filter(|n| !n.is_empty()).unwrap_or_else(|| id.to_string()),
+            tagline: listed.map(|l| l.tagline.clone()).unwrap_or_default(),
+            origin: match listed {
+                _ if custom => Origin::Custom,
+                Some(CatalogApp { kind, .. }) if kind == "community" => Origin::Community,
+                _ => Origin::Official,
+            },
+            color: listed.and_then(|l| l.color).unwrap_or_else(|| color_for(id)),
+            cli,
+            fetchable,
+            port: saved.map(|s| s.port).or(profile.port).unwrap_or(0),
+            profile,
+            configured: saved.is_some(),
+            idle_stop: self.config.idle_stop(id),
+            quiet_stop: self.config.quiet_stop(id),
+            // `root` is how one folder was saved before an engine could have several.
+            roots: saved.and_then(|s| s.roots.clone().or_else(|| s.root.clone().map(|root| vec![root]))),
+            save_root: saved.and_then(|s| s.save_root.clone()),
+            live: None,
+        })
+    }
+
+    pub fn app(&self, id: &str) -> Option<App> {
+        self.resolve(id)
+    }
+
+    /// Every app: the catalog's in its order, then the custom ones. An app's live server follows
+    /// it once it has been set up.
+    pub fn apps(&self) -> Vec<App> {
+        let listed = self.catalog.apps.iter().map(|a| a.id.as_str());
+        let custom = self.config.apps.keys().map(String::as_str).filter(|id| self.catalog.get(id).is_none());
+        listed
+            .chain(custom)
+            .filter_map(|id| self.resolve_app(id))
+            .flat_map(|app| {
+                let set_up = self.config.apps.get(&app.id).is_some_and(|saved| saved.live.is_some());
+                let live = if set_up { self.resolve_live(&app.id) } else { None };
+                std::iter::once(app).chain(live)
+            })
+            .collect()
+    }
+}
+
+fn cli_exists(cli: &[String]) -> bool {
+    cli.first().is_some_and(|program| Path::new(program).is_file() || paths::find_in_path(program).is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    #[test]
+    fn a_live_token_is_made_once_and_kept() {
+        let dir = std::env::temp_dir().join(format!("crafthub-live-token-test-{}", std::process::id()));
+        let file = dir.join("filmcraft.token");
+        let first = token_in(&file).expect("a token is made");
+        assert!(first.len() == 64 && first.bytes().all(|b| b.is_ascii_hexdigit()), "{first}");
+        assert_eq!(token_in(&file).as_deref(), Some(first.as_str()), "the same one the next time");
+        // One cut short is replaced.
+        std::fs::write(&file, "abc").unwrap();
+        let again = token_in(&file).expect("a token is made");
+        assert_ne!(again, first);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), again);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn app_ids_are_plain() {
+        assert!(valid_id("chromaforge"));
+        assert!(valid_id("craft-anything"));
+        assert!(!valid_id("Chroma Forge"));
+        assert!(!valid_id("-x"));
+        assert!(!valid_id(""));
+    }
+
+    /// An app uninstalled after it was added waits with the apps not installed; one some AI client
+    /// still has says which, and how to take it out, as their chats can't start it.
+    #[test]
+    fn an_app_uninstalled_while_on_says_which_clients_still_have_it() {
+        let mut app = app_with("wordcraft", None);
+        app.cli = None;
+        let ours = json!({ "command": paths::hub_exe().to_string_lossy(), "args": ["connect", "wordcraft"] });
+        let with = |servers: Value| servers.as_object().cloned().unwrap();
+        let (desktop, codex) = (clients::get("claude-desktop").unwrap(), clients::get("codex").unwrap());
+
+        let nowhere = Snapshot::of_servers(vec![(desktop, with(json!({}))), (codex, with(json!({ "photocraft": ours.clone() })))]);
+        let gone = state(&app, &nowhere);
+        assert_eq!((gone.kind, gone.detail.as_str()), (StateKind::NotInstalled, "its command-line tool is gone"));
+        assert!(gone.left_in.is_empty() && !gone.is_on());
+
+        let left = Snapshot::of_servers(vec![(desktop, with(json!({ "wordcraft": ours.clone() }))), (codex, with(json!({ "photocraft": ours })))]);
+        let left_in = state(&app, &left);
+        assert_eq!(left_in.kind, StateKind::NotInstalled);
+        assert_eq!(left_in.left_in, ["Claude Desktop"]);
+        assert_eq!(left_in.detail, "its command-line tool is gone, but it is still in Claude Desktop: `crafthub off wordcraft` takes it out");
+
+        // Never added: nothing to say, wherever its name is.
+        app.configured = false;
+        let never = state(&app, &left);
+        assert!(never.detail.is_empty() && never.left_in.is_empty());
+    }
+
+    /// An app with its built-in profile, kept to these folders (`None`: none chosen).
+    fn app_with(id: &str, roots: Option<Vec<String>>) -> App {
+        App {
+            id: id.into(),
+            name: id.into(),
+            tagline: String::new(),
+            origin: Origin::Official,
+            color: [0, 0, 0],
+            cli: Some(vec![format!("{id}-cli")]),
+            fetchable: false,
+            profile: profiles::builtin(id).unwrap().clone(),
+            port: 7801,
+            configured: true,
+            idle_stop: None,
+            quiet_stop: None,
+            roots,
+            save_root: None,
+            live: None,
+        }
+    }
+
+    fn two_folders() -> Option<Vec<String>> {
+        Some(vec!["/photos".into(), "/more".into()])
+    }
+
+    /// Each folder after its flag.
+    fn given(flag: &str, folders: &[String]) -> Vec<String> {
+        folders.iter().flat_map(|folder| [flag.to_string(), folder.clone()]).collect()
+    }
+
+    #[test]
+    fn engine_command_adds_profile_arguments_and_roots() {
+        // An engine that takes several folders gets each of them, for reading and for writing.
+        let mut vectorcraft = app_with("vectorcraft", two_folders());
+        assert_eq!(
+            vectorcraft.engine_command().unwrap(),
+            [
+                "vectorcraft-cli",
+                "mcp",
+                "--headless",
+                "--automation-read-root",
+                "/photos",
+                "--automation-read-root",
+                "/more",
+                "--automation-write-root",
+                "/photos",
+                "--automation-write-root",
+                "/more"
+            ]
+        );
+        assert_eq!(vectorcraft.given_roots(), ["/photos", "/more"]);
+        // Any file, chosen or not yet: no folder options, as when its tool runs on its own.
+        for roots in [None, Some(Vec::new())] {
+            vectorcraft.roots = roots;
+            assert_eq!(vectorcraft.engine_command().unwrap(), ["vectorcraft-cli", "mcp", "--headless"]);
+            assert!(vectorcraft.files().unwrap().any());
+            assert_eq!(vectorcraft.files().unwrap().describe(), "any file you can open");
+            assert!(vectorcraft.given_roots().is_empty());
+        }
+        // An engine that takes one folder gets the first.
+        let wordcraft = app_with("wordcraft", two_folders());
+        assert_eq!(wordcraft.engine_command().unwrap(), ["wordcraft-cli", "mcp", "--automation-read-root", "/photos", "--automation-write-root", "/photos"]);
+        assert_eq!(wordcraft.files().unwrap().describe(), "only /photos");
+        // An engine with no such option is left alone.
+        let gridcraft = app_with("gridcraft", two_folders());
+        assert_eq!(gridcraft.files(), None);
+        assert_eq!(gridcraft.engine_command().unwrap(), ["gridcraft-cli", "mcp"]);
+    }
+
+    #[test]
+    fn an_engine_that_needs_folders_gets_every_drive_for_any_file() {
+        let drives = paths::drives();
+        let figcraft = app_with("figcraft", None);
+        assert!(figcraft.files().unwrap().every_drive);
+        assert_eq!(figcraft.files().unwrap().describe(), "any file on this computer's drives");
+        assert_eq!(figcraft.engine_command().unwrap()[2..], [given("--automation-read-root", &drives), given("--automation-write-root", &drives)].concat());
+
+        // PhotoCraft reads from every drive and saves into one folder: the home folder's drive,
+        // until another one is chosen.
+        let mut photocraft = app_with("photocraft", None);
+        let home = paths::home_drive();
+        assert_eq!(photocraft.files().unwrap().save, Some(home.clone()));
+        assert_eq!(
+            photocraft.engine_command().unwrap()[2..],
+            [given("--automation-read-root", &drives), given("--automation-write-root", std::slice::from_ref(&home))].concat()
+        );
+        photocraft.save_root = Some("/saved".into());
+        assert_eq!(photocraft.engine_command().unwrap().last().map(String::as_str), Some("/saved"));
+        assert!(photocraft.files().unwrap().describe().ends_with("it saves only into /saved"));
+
+        // WordCraft takes one folder only: the home folder's drive.
+        let wordcraft = app_with("wordcraft", None);
+        assert_eq!(wordcraft.files().unwrap().describe(), format!("any file on {home}"));
+        assert_eq!(wordcraft.engine_command().unwrap()[2..], ["--automation-read-root", &home, "--automation-write-root", &home]);
+        assert_eq!(wordcraft.given_roots(), [home]);
+    }
+
+    #[test]
+    fn a_verified_profile_wins_over_what_was_worked_out_from_the_help() {
+        // TextureCraft was added before its profile was verified: how to start it came from its help.
+        let config = toml::from_str(
+            "[apps.texturecraft]
+port = 7817
+args = [\"mcp\", \"--old\"]
+root_flags = []
+root_required = false
+             attach = { args = [\"mcp\", \"--old\", \"{port}\"] }
+",
+        )
+        .unwrap();
+        let empty = || Catalog { apps: Vec::new(), source: String::new(), signed: false, skipped: Vec::new() };
+        let hub = Hub { config, catalog: empty() };
+        let texturecraft = hub.resolve_app("texturecraft").unwrap();
+        assert_eq!(&texturecraft.profile, profiles::builtin("texturecraft").unwrap());
+        // A custom app keeps what was saved.
+        let mut config: Config = toml::from_str(
+            "[apps.texturecraft]
+port = 7817
+args = [\"mcp\", \"--old\"]
+custom = true
+",
+        )
+        .unwrap();
+        config.apps.get_mut("texturecraft").unwrap().cli = vec!["texturecraft-cli".into()];
+        let hub = Hub { config, catalog: empty() };
+        assert_eq!(hub.resolve_app("texturecraft").unwrap().profile.args, ["mcp", "--old"]);
+    }
+
+    #[test]
+    fn an_engine_that_saves_into_one_folder_reads_from_all_of_them() {
+        let mut photocraft = app_with("photocraft", two_folders());
+        // Not one of the folders: the first one.
+        photocraft.save_root = Some("/saved".into());
+        assert_eq!(photocraft.files().unwrap().save.as_deref(), Some("/photos"));
+        assert_eq!(
+            photocraft.engine_command().unwrap()[2..],
+            ["--automation-read-root", "/photos", "--automation-read-root", "/more", "--automation-write-root", "/photos"]
+        );
+        photocraft.save_root = Some("/more".into());
+        assert_eq!(photocraft.engine_command().unwrap()[6..], ["--automation-write-root", "/more"]);
+        assert_eq!(photocraft.files().unwrap().describe(), "only /photos, /more; it saves only into /more");
+        // With one folder, saving there goes without saying.
+        photocraft.roots = Some(vec!["/photos".into()]);
+        assert_eq!(photocraft.files().unwrap().describe(), "only /photos");
+    }
+
+    #[test]
+    fn an_engine_with_one_folder_flag_gets_it_once_per_folder() {
+        let mut solidcraft = app_with("solidcraft", Some(vec!["/designs".into(), "/parts".into()]));
+        assert_eq!(solidcraft.engine_command().unwrap(), ["solidcraft-cli", "mcp", "--headless", "--allow-path", "/designs", "--allow-path", "/parts"]);
+        // Any file: it is told to leave the folders it keeps to without any.
+        solidcraft.roots = None;
+        assert_eq!(solidcraft.engine_command().unwrap(), ["solidcraft-cli", "mcp", "--headless", "--allow-any-path"]);
+        assert!(solidcraft.given_roots().is_empty());
+    }
+
+    /// FigCraft's live server, as the hub resolves it, with its desktop app at `/apps/figcraft`.
+    fn figcraft_live(roots: Option<Vec<String>>) -> App {
+        let base = app_with("figcraft", roots);
+        App {
+            id: "figcraft-live".into(),
+            name: "FigCraft Live".into(),
+            port: 7905,
+            live: Some(Live {
+                base: "figcraft".into(),
+                control: 7705,
+                desktop: Some(vec!["/apps/figcraft".into()]),
+                attach: base.profile.live.clone().unwrap(),
+            }),
+            ..base
+        }
+    }
+
+    #[test]
+    fn a_live_server_attaches_to_the_app_it_opens_with_the_folders() {
+        let live = figcraft_live(Some(vec!["/design".into()]));
+        assert_eq!(live.base_id(), "figcraft");
+        assert!(!live.can_go_live());
+        // The tool attaches on the control port, and is not given the folders: it would refuse them.
+        assert_eq!(live.engine_command().unwrap(), ["figcraft-cli", "mcp", "--attach", "7705"]);
+        // The desktop app is, as it enforces them in this mode.
+        assert_eq!(
+            live.desktop_command().unwrap(),
+            ["/apps/figcraft", "--control", "7705", "--automation-read-root", "/design", "--automation-write-root", "/design"]
+        );
+        // Any file: FigCraft takes no file at all without folders, so it is opened with every drive.
+        let drives = paths::drives();
+        assert_eq!(
+            figcraft_live(Some(Vec::new())).desktop_command().unwrap()[3..],
+            [given("--automation-read-root", &drives), given("--automation-write-root", &drives)].concat()
+        );
+
+        // A desktop app with no folder option can't be confined: the files column says so.
+        let mut wordcraft = figcraft_live(Some(vec!["/docs".into()]));
+        wordcraft.profile = profiles::builtin("wordcraft").unwrap().clone();
+        wordcraft.live.as_mut().unwrap().attach = wordcraft.profile.live.clone().unwrap();
+        assert!(!wordcraft.confinable());
+        assert_eq!(wordcraft.files(), None);
+        assert_eq!(wordcraft.desktop_command().unwrap(), ["/apps/figcraft", "--control", "7705"]);
+
+        // No desktop app found: the server can't open it, but attaches to one opened by hand.
+        let mut missing = figcraft_live(None);
+        missing.live.as_mut().unwrap().desktop = None;
+        assert_eq!(missing.desktop_command(), None);
+        assert!(missing.engine_command().is_some());
+    }
+
+    #[test]
+    fn a_live_server_shares_the_control_token_with_its_app() {
+        let mut photocraft = figcraft_live(Some(vec!["/photos".into()]));
+        photocraft.profile = profiles::builtin("photocraft").unwrap().clone();
+        let live = photocraft.live.as_mut().unwrap();
+        live.base = "photocraft".into();
+        live.attach = photocraft.profile.live.clone().unwrap();
+        let token = live_token_file("photocraft").to_string_lossy().into_owned();
+        let engine = photocraft.engine_command().unwrap();
+        assert_eq!(engine[1..], ["mcp", "--bridge", "127.0.0.1:7705", "--control-token-file", token.as_str()]);
+        let desktop = photocraft.desktop_command().unwrap();
+        assert!(desktop.ends_with(&["--control-token-file".to_string(), token.clone()]), "{desktop:?}");
+    }
+
+    #[test]
+    fn live_ports_are_given_out_once() {
+        let config: Config =
+            toml::from_str("[apps.figcraft]\nport = 7805\n\n[apps.figcraft.live]\nport = 7905\ncontrol = 7705\n\n[apps.wordcraft]\nport = 7806\n").unwrap();
+        assert_eq!(preferred_live_ports(7806), (Some(7906), Some(7706)));
+        assert_eq!(preferred_live_ports(1100), (Some(1200), None));
+        assert!(port_taken(&config, "wordcraft-live", 7905).is_some_and(|why| why.contains("figcraft-live")));
+        let why = port_taken(&config, "wordcraft-live control", 7705).unwrap();
+        assert!(why.contains("desktop app of figcraft-live"), "{why}");
+        // Its own ports are its own.
+        assert_eq!(port_taken(&config, "figcraft-live", 7905), None);
+        assert_eq!(port_taken(&config, "figcraft-live control", 7705), None);
+        assert_eq!(port_taken(&config, "wordcraft-live", 7906), None);
+        // A new app doesn't get them either.
+        assert_eq!(free_port(&config, Some(7905)), free_port(&config, None));
+        // Nor one another program listens on.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let busy = listener.local_addr().unwrap().port();
+        assert_ne!(free_port(&config, Some(busy)), busy);
+    }
+
+    #[test]
+    fn an_idle_engine_is_ready_for_the_next_session() {
+        let app = App {
+            name: "GridCraft".into(),
+            port: 7803,
+            idle_stop: Some(Duration::from_secs(600)),
+            quiet_stop: Some(Duration::from_secs(1800)),
+            ..app_with("gridcraft", None)
+        };
+        let engine = control::EngineStatus {
+            state: "idle".into(),
+            command: proc::display_command(&app.engine_command().unwrap()),
+            idle_stop: 600,
+            quiet_stop: 1800,
+            ..Default::default()
+        };
+        let status = Status { app: app.id.clone(), version: VERSION.into(), engine, ..Default::default() };
+
+        let state = running_state(&app, Probe::Up(Box::new(status.clone())));
+        assert_eq!(state.kind, StateKind::Ready);
+        assert_eq!(state.label, "Ready");
+        assert_eq!(state.detail, "idle: starts on the next request");
+        assert!(state.tip.contains("10 minutes"), "{}", state.tip);
+        assert!(!state.stale);
+        assert!(state.is_on());
+
+        // A server started before the setting changed is told to restart, like for other settings.
+        let changed = App { idle_stop: Some(Duration::from_secs(1800)), ..app.clone() };
+        assert!(stale(&changed, &status));
+        let never = App { idle_stop: None, ..app };
+        assert!(stale(&never, &status));
+    }
+
+    #[test]
+    fn the_drives_given_for_any_file_dont_count_as_a_change() {
+        let before = r#""C:\Program Files\FigCraft\figcraft-cli.exe" mcp --allow C:\ --allow F:\"#;
+        let with_usb = r#""C:\Program Files\FigCraft\figcraft-cli.exe" mcp --allow C:\ --allow E:\ --allow F:\"#;
+        assert_eq!(without_drives(before, "--allow"), without_drives(with_usb, "--allow"));
+        // A folder isn't a drive, and another flag isn't the one for reading.
+        let folder = r#""C:\Program Files\FigCraft\figcraft-cli.exe" mcp --allow C:\Work"#;
+        assert_ne!(without_drives(before, "--allow"), without_drives(folder, "--allow"));
+        assert_eq!(without_drives("x --save F:\\", "--allow"), "x --save F:\\");
+    }
+
+    #[test]
+    fn an_app_whose_sessions_work_on_private_engines_says_so() {
+        let app = App {
+            name: "VectorCraft".into(),
+            port: 7802,
+            idle_stop: Some(Duration::from_secs(600)),
+            quiet_stop: Some(Duration::from_secs(1800)),
+            ..app_with("vectorcraft", None)
+        };
+        let command = proc::display_command(&app.engine_command().unwrap());
+        let private = |name: &str, pid: u32| control::WorkspaceStatus { name: name.into(), state: "ready".into(), pid, sessions: 1, ..Default::default() };
+        let status = |state: &str, sessions: usize, workspaces: Vec<control::WorkspaceStatus>| Status {
+            app: app.id.clone(),
+            version: VERSION.into(),
+            engine: control::EngineStatus { state: state.into(), command: command.clone(), idle_stop: 600, quiet_stop: 1800, ..Default::default() },
+            sessions,
+            workspaces,
+            ..Default::default()
+        };
+
+        let ready = running_state(&app, Probe::Up(Box::new(status("ready", 3, vec![private("w1", 4120)]))));
+        assert_eq!((ready.kind, ready.detail.as_str()), (StateKind::On, "3 sessions · 1 private engine"));
+        assert!(ready.tip.ends_with(" · private engines: w1 (pid 4120)"), "{}", ready.tip);
+
+        // The shared engine stopped for being idle: the app is still on, for the private ones.
+        let idle = running_state(&app, Probe::Up(Box::new(status("idle", 2, vec![private("w1", 4120), private("w2", 4388)]))));
+        assert_eq!((idle.kind, idle.detail.as_str()), (StateKind::On, "2 sessions · 2 private engines"));
+        assert_eq!(idle.tip, "The shared engine is stopped while idle; the private engines run: w1 (pid 4120), w2 (pid 4388).");
+
+        let alone = running_state(&app, Probe::Up(Box::new(status("ready", 1, Vec::new()))));
+        assert_eq!(alone.detail, "1 session");
+    }
+}

@@ -4,7 +4,7 @@
 //! a client's file broken or left with a dead entry, an engine given folders it shouldn't have.
 
 use crate::scenarios::Test;
-use crate::support::{arg, free_port, port_in_use, wait_for, TestHub};
+use crate::support::{arg, free_port, port_in_use, servers_in, use_test_client, wait_for, TestHub};
 use serde_json::{json, Value};
 use std::fs;
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
@@ -51,13 +51,6 @@ fn place_engine(hub: &TestHub, to: &Path) {
     }
 }
 
-fn use_test_client(hub: &TestHub) -> PathBuf {
-    hub.run(&["clients", "off", "claude-code"]);
-    let file = hub.user.join("e2e-client").join("mcp.json");
-    add_client(hub, "e2e", &file, true);
-    file
-}
-
 /// Describes a JSON client to the hub, with its settings file there, and enables it if asked.
 fn add_client(hub: &TestHub, id: &str, file: &Path, enable: bool) {
     fs::create_dir_all(file.parent().expect("a settings file has a folder")).unwrap();
@@ -65,12 +58,6 @@ fn add_client(hub: &TestHub, id: &str, file: &Path, enable: bool) {
     if enable {
         hub.run(&["clients", "on", id]);
     }
-}
-
-/// The servers in a JSON client's settings file.
-fn servers_in(file: &Path) -> Value {
-    let text = fs::read_to_string(file).unwrap_or_default();
-    serde_json::from_str::<Value>(&text).unwrap_or_else(|e| panic!("not JSON ({e}): {text}"))["mcpServers"].clone()
 }
 
 fn config_file(hub: &TestHub) -> PathBuf {
