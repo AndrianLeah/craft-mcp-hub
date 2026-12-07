@@ -1,0 +1,282 @@
+//! The jade band on top: the hub's name, the tabs and the hub's menu, then what is happening in
+//! words and in numbers.
+
+use super::*;
+
+/// The numbers on the band: apps working, chats, and what needs the person. Measured, then
+/// placed against the right edge of where they go, or the left when they sit under the headline.
+pub(super) fn figures_row(ui: &mut Ui, overview: &Overview, small: bool, right_aligned: bool) {
+    let number_size = if small { 26.0 } else { 30.0 };
+    let gap = if small { 16.0 } else { 20.0 };
+    let mut parts: Vec<(String, String, Option<Color32>)> =
+        vec![(overview.apps_working().to_string(), tr!("apps working"), None), (overview.chats().to_string(), tr!("chats"), None)];
+    if overview.problems() > 0 {
+        parts.push((overview.problems().to_string(), tr!("need you"), Some(theme::LIGHT.red)));
+    }
+    let laid: Vec<_> = parts
+        .iter()
+        .map(|(number, label, mark)| {
+            let number = galley(ui, number, number_size, theme::INK);
+            let label = galley(ui, label, 12.0, theme::BAND_TEXT);
+            let label_width = label.size().x + if mark.is_some() { 13.0 } else { 0.0 };
+            let width = number.size().x.max(label_width);
+            (number, label, *mark, width)
+        })
+        .collect();
+    let total: f32 = laid.iter().map(|part| part.3).sum::<f32>() + laid.len().saturating_sub(1) as f32 * (2.0 * gap + 1.0);
+    let height = number_size + 20.0;
+    let available = ui.available_rect_before_wrap();
+    let left = if right_aligned { available.right() - total } else { available.left() };
+    let top = if right_aligned { available.center().y - height / 2.0 } else { available.top() };
+    let rect = Rect::from_min_size(pos2(left, top), vec2(total, height));
+    let painter = ui.painter();
+    let mut x = rect.left();
+    for (i, (number, label, mark, width)) in laid.into_iter().enumerate() {
+        if i > 0 {
+            x += gap;
+            painter.rect_filled(Rect::from_min_size(pos2(x, rect.top() + 4.0), vec2(1.0, height - 8.0)), CornerRadius::ZERO, theme::INK.gamma_multiply(0.18));
+            x += 1.0 + gap;
+        }
+        painter.galley(pos2(x, rect.top()), number, theme::INK);
+        let mut label_x = x;
+        if let Some(mark) = mark {
+            painter.circle_filled(pos2(x + 4.0, rect.bottom() - 8.0), 4.0, mark);
+            label_x += 13.0;
+        }
+        painter.galley(pos2(label_x, rect.bottom() - 15.0), label, theme::BAND_TEXT);
+        x += width;
+    }
+    if !right_aligned {
+        ui.allocate_rect(rect, Sense::hover());
+    }
+}
+
+impl Panel {
+    /// The jade band: the hub's name, the tabs and the menu, then what is happening in words and
+    /// in numbers.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn band(
+        &mut self,
+        ui: &mut Ui,
+        overview: &Overview,
+        loaded: bool,
+        present: bool,
+        new_apps: usize,
+        busy: Option<&Busy>,
+        client_rows: &[ClientRow],
+    ) {
+        let small = ui.available_width() < 600.0;
+        let working = busy.is_some();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            if let Some(icon) = &self.icon {
+                ui.add(egui::Image::new((icon.id(), vec2(30.0, 30.0))).corner_radius(7));
+            }
+            ui.label(words("Craft MCP Hub", 14.5, theme::INK));
+            let tabs = loaded && present;
+            if tabs && !small {
+                ui.add_space(6.0);
+                self.tabs(ui);
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.hub_menu(ui, new_apps, loaded, working));
+        });
+        ui.add_space(16.0);
+        let headline = if !loaded {
+            tr!("Looking for the ArtCraft apps on this computer…")
+        } else if !present {
+            tr!("No ArtCraft apps on this computer yet")
+        } else if self.first_run {
+            tr!("Found {apps} on this computer", apps = apps(new_apps))
+        } else {
+            model::headline(overview)
+        };
+        let figures = loaded && present && !self.first_run;
+        let stacked = ui.available_width() < 760.0;
+        let hero = |panel: &mut Panel, ui: &mut Ui| {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
+                ui.add(egui::Label::new(words(headline.clone(), if small { 23.0 } else { 28.0 }, theme::INK)).wrap());
+                if let Some(busy) = busy {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let (rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                        paint_turning(ui, rect.center(), 6.0, theme::INK);
+                        ui.label(words(busy.text.clone(), 13.5, theme::INK));
+                        if let Some((step, of)) = busy.step {
+                            ui.label(words(tr!("{step} of {total}", step = step, total = of), 13.5, theme::BAND_TEXT));
+                        }
+                    });
+                } else if !loaded {
+                } else if !present {
+                    ui.add(
+                        egui::Label::new(words(
+                            tr!("Install one with the ArtCraft launcher: it shows up here by itself, ready to set up."),
+                            13.5,
+                            theme::BAND_TEXT,
+                        ))
+                        .wrap(),
+                    );
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                        if ui.add(Flat::new(tr!("Get the ArtCraft launcher"), Look::Ink)).on_hover_text(LAUNCHER_URL).clicked() {
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(LAUNCHER_URL));
+                        }
+                        if ui.add_enabled(!working, Flat::new(tr!("Look again"), Look::OnBand)).clicked() {
+                            panel.send(Job::LookAgain);
+                        }
+                        let elsewhere = ui.add_enabled(!working, Flat::new(tr!("Look in a folder…"), Look::OnBand));
+                        if elsewhere.on_hover_text(tr!("For portable apps, or apps installed somewhere else")).clicked() {
+                            panel.open_app_folders();
+                        }
+                    });
+                } else if panel.first_run {
+                    ui.add(egui::Label::new(words(tr!("Set them all up in one go, or add them one by one below."), 13.5, theme::BAND_TEXT)).wrap());
+                    ui.add_space(4.0);
+                    let set_up = Flat::new(tr!("Set up everything"), Look::Ink);
+                    if ui.add_enabled(!working, set_up).on_hover_text(tr!("Add and turn on every app found")).clicked() {
+                        panel.send(Job::SetUpNew);
+                    }
+                } else {
+                    ui.add(egui::Label::new(words(model::in_words(overview), 13.5, theme::BAND_TEXT)).wrap());
+                }
+            });
+        };
+        if figures && !stacked {
+            let full = ui.available_rect_before_wrap();
+            let numbers = 300.0;
+            let left = Rect::from_min_max(full.min, pos2(full.right() - numbers - 24.0, full.bottom()));
+            let mut words_side = ui.new_child(UiBuilder::new().max_rect(left).layout(Layout::top_down(Align::Min)));
+            hero(self, &mut words_side);
+            let height = words_side.min_rect().height().max(52.0);
+            let right = Rect::from_min_max(pos2(full.right() - numbers, full.top()), pos2(full.right(), full.top() + height));
+            let mut numbers_side = ui.new_child(UiBuilder::new().max_rect(right).layout(Layout::right_to_left(Align::Center)));
+            figures_row(&mut numbers_side, overview, small, true);
+            ui.allocate_rect(Rect::from_min_size(full.min, vec2(full.width(), height)), Sense::hover());
+        } else {
+            hero(self, ui);
+            if figures {
+                ui.add_space(14.0);
+                figures_row(ui, overview, small, false);
+            }
+        }
+        if small && loaded && present {
+            ui.add_space(12.0);
+            self.tabs(ui);
+        }
+        let _ = client_rows;
+    }
+
+    /// Overview | Details: the same size and place either way; the open one is ivory.
+    pub(super) fn tabs(&mut self, ui: &mut Ui) {
+        egui::Frame::new().fill(theme::BAND_SOFT).corner_radius(10).inner_margin(Margin::same(2)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                for (tab, label) in [(Tab::Overview, tr!("Overview")), (Tab::Details, tr!("Details"))] {
+                    let (rect, response) = ui.allocate_exact_size(vec2(92.0, 30.0), Sense::click());
+                    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, self.tab == tab, &label));
+                    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let fill = if self.tab == tab {
+                        theme::IVORY
+                    } else if response.hovered() {
+                        theme::BAND_SOFT_HOVER
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+                    ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
+                    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, &label, FontId::proportional(13.5), theme::INK);
+                    if response.clicked() {
+                        self.tab = tab;
+                    }
+                }
+            });
+        });
+    }
+
+    /// The hub's own ⋯: what acts on every app, a custom app, the language and theme, uninstalling.
+    pub(super) fn hub_menu(&mut self, ui: &mut Ui, new_apps: usize, loaded: bool, working: bool) {
+        let id = egui::Id::new("hub menu");
+        let open = ui.memory(|memory| memory.is_popup_open(id));
+        let (rect, button) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
+        let fill = if open {
+            theme::IVORY
+        } else if button.hovered() {
+            theme::BAND_SOFT_HOVER
+        } else {
+            theme::BAND_SOFT
+        };
+        ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
+        paint_more(ui.painter(), rect.center(), theme::INK);
+        button.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tr!("More")));
+        let button = button.on_hover_text(tr!("More")).on_hover_cursor(egui::CursorIcon::PointingHand);
+        if button.clicked() {
+            ui.memory_mut(|memory| memory.toggle_popup(id));
+        }
+        let rows = lock(&self.shared).rows.clone();
+        let (any_added, any_on) = (rows.iter().any(|row| row.app.configured && row.app.installed()), rows.iter().any(|row| row.state.is_on()));
+        popup(ui, id, &button, button.rect.right_bottom() + vec2(0.0, 6.0), egui::Align2::RIGHT_TOP, 290.0, |ui| {
+            if new_apps > 0 && menu_item(ui, &tr!("Set up new apps ({n})", n = new_apps), th().text, None, !working).clicked() {
+                self.send(Job::SetUpNew);
+            }
+            if menu_item(ui, &tr!("Turn all on"), th().text, None, !working && any_added).clicked() {
+                self.send(Job::AllOn);
+            }
+            if menu_item(ui, &tr!("Turn all off"), th().text, None, !working && any_on).clicked() {
+                self.send(Job::AllOff);
+            }
+            let note = tr!("a full round trip through every app that is on");
+            if menu_item(ui, &tr!("Check all"), th().text, Some(&note), !working && any_on).clicked() {
+                self.send(Job::CheckAll);
+            }
+            ui.separator();
+            let note = tr!("a fork or your own build");
+            if menu_item(ui, &tr!("Add a custom app…"), th().text, Some(&note), !working && loaded).clicked() {
+                self.custom = Some(CustomForm::default());
+            }
+            let note = tr!("for portable apps, or apps installed somewhere else");
+            if menu_item(ui, &tr!("Where to look for apps…"), th().text, Some(&note), !working && loaded).clicked() {
+                self.open_app_folders();
+            }
+            ui.separator();
+            menu_heading(ui, &tr!("LANGUAGE"));
+            let current = lang::current();
+            for language in self.languages.clone() {
+                let chosen = language.code == current;
+                let color = if chosen { th().jade_text } else { th().text };
+                if menu_item(ui, &language.name, color, None, true).clicked() && !chosen {
+                    lang::choose(&language.code);
+                    self.send(Job::SetLanguage(language.code.clone()));
+                }
+            }
+            let folder = lang::folder();
+            let note = tr!("put its file in {folder}", folder = home_as_tilde(&folder));
+            if menu_item(ui, &tr!("Another language…"), th().text, Some(&note), true).clicked() {
+                let _ = std::fs::create_dir_all(&folder);
+                ui.ctx().open_url(egui::OpenUrl::new_tab(format!("file:///{}", folder.display())));
+            }
+            ui.separator();
+            menu_heading(ui, &tr!("THEME"));
+            let chosen = self.theme.clone();
+            for (value, label) in [(None, tr!("As the system")), (Some("light"), tr!("Light")), (Some("dark"), tr!("Dark"))] {
+                let is = chosen.as_deref() == value;
+                let color = if is { th().jade_text } else { th().text };
+                if menu_item(ui, &label, color, None, true).clicked() && !is {
+                    self.theme = value.map(str::to_string);
+                    ui.ctx().set_theme(theme::preference(value));
+                    self.send(Job::SetTheme(self.theme.clone()));
+                }
+            }
+            ui.separator();
+            let note = tr!("shows what it will do and asks first");
+            if menu_item(ui, &tr!("Uninstall…"), th().red_text, Some(&note), !working).clicked() {
+                self.uninstall = Some((uninstall::summary(), uninstall::plan()));
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.add_space(12.0);
+                ui.label(words(tr!("Unofficial: not made by ArtCraft · version {version}", version = crafthub::VERSION), 11.0, th().caption));
+            });
+            ui.add_space(4.0);
+        });
+    }
+}

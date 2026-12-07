@@ -210,6 +210,49 @@ pub(super) fn state_in_details(row: &Row) -> (String, Color32) {
 }
 
 impl Panel {
+    /// What runs for each app, who uses it, for how long, as which process; every action for an
+    /// app in its ···.
+    pub(crate) fn details_tab(&mut self, ui: &mut Ui, rows: &[Row], overview: &Overview, busy: Option<&Busy>) {
+        let focus = self.details_focus.take();
+        // An app opened from the overview always shows: the filters let it.
+        if focus.is_some() {
+            self.clear_details_filters();
+        }
+        // In alphabetical order, an app's window right after it.
+        let base_name =
+            |row: &Row| rows.iter().find(|other| other.app.id == row.app.base_id()).map_or_else(|| row.app.name.clone(), |base| base.app.name.clone());
+        let mut present: Vec<&Row> = rows.iter().filter(|row| model::present(row)).collect();
+        present.sort_by_key(|row| (base_name(row).to_lowercase(), row.app.live.is_some()));
+        self.details_filters(ui, &present, overview);
+        ui.add_space(12.0);
+        let (search, states, by) = (self.details_search.clone(), self.details_show.clone(), self.details_by.clone());
+        let shown: Vec<&Row> = present.into_iter().filter(|row| model::shows(row, overview, &states, &search, &by)).collect();
+        if shown.is_empty() {
+            ui.add_space(20.0);
+            ui.vertical_centered(|ui| {
+                ui.label(words(tr!("No app matches."), 14.0, th().muted));
+                ui.add_space(6.0);
+                if link(ui, words(tr!("Show every app"), 13.0, th().jade_text), true).clicked() {
+                    self.clear_details_filters();
+                }
+            });
+            return;
+        }
+        for row in shown {
+            let focused = focus.as_deref() == Some(row.app.base_id()) && row.app.live.is_none();
+            let frame = egui::Frame::new().fill(th().surface).corner_radius(12).inner_margin(Margin { left: 16, right: 14, top: 10, bottom: 10 });
+            let frame = if focused { frame.stroke(Stroke::new(1.5_f32, th().jade)) } else { frame };
+            let shown = frame.show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                self.detail_block(ui, row, busy);
+            });
+            if focused {
+                shown.response.scroll_to_me(Some(Align::TOP));
+            }
+            ui.add_space(8.0);
+        }
+    }
+
     pub(super) fn open_details(&mut self, id: &str) {
         self.tab = Tab::Details;
         self.details_focus = Some(id.to_string());
