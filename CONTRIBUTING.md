@@ -20,7 +20,7 @@ cargo clippy --all-targets -- -D warnings
 cargo fmt
 ```
 
-CI runs the first three on Windows, macOS and Linux, and a pull request has to pass them.
+CI runs the first three on Windows, macOS and Linux, and checks once that `cargo fmt` would change nothing (`cargo fmt --check`); a pull request has to pass them all.
 
 `cargo test` includes end-to-end tests ([`tests/e2e`](tests/e2e)): they run the real `crafthub`, its shared server and the bridge AI clients launch, against a stand-in engine, as a client would. Each test has its own hub folder, home folder and ports, so your own setup and AI clients are never touched. `cargo test --test e2e <name>` runs only the tests whose name contains `<name>`; a test that fails prints the server's log. [`scenarios.rs`](tests/e2e/scenarios.rs) has what the hub does day to day; [`settings_cases.rs`](tests/e2e/settings_cases.rs) the settings and the AI clients' files when something is off (settings or a client's file that can't be read, ports already taken, folders that aren't there, paths with spaces, uninstalling); [`session_cases.rs`](tests/e2e/session_cases.rs) sessions and servers when something is off (a token file cut short, a server that goes away, a session that leaves mid-request or stops reading, lines that aren't JSON).
 

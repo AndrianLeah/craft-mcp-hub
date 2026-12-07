@@ -27,6 +27,10 @@ jobs:
       - name: Install Rust
         shell: bash
         run: rustup toolchain install stable --profile minimal --component clippy --no-self-update && rustup default stable
+      # Formatting is the same on every system: checked once, before anything is built.
+      - name: Check the formatting
+        if: runner.os == 'Linux' && runner.arch == 'X64'
+        run: rustup component add rustfmt && cargo fmt --check
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Install what the panel needs to build (Linux)
         if: runner.os == 'Linux'
