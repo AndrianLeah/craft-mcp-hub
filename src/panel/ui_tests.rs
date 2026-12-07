@@ -304,17 +304,31 @@ fn past_the_edges(nodes: &[&Node], width: f32) -> Vec<String> {
 /// Runs `check` in a test program of its own, the panel in `language` ("" for English): the
 /// language is the whole program's, and the other tests read English.
 fn alone(test: &str, language: &str, check: impl FnOnce()) {
-    if std::env::var("CRAFTHUB_PANEL_TEST_ALONE").as_deref() == Ok(test) {
+    alone_with(&format!("ui_tests::{test}"), &[], || {
         if !language.is_empty() {
             lang::choose(language);
         }
+        check();
+    });
+}
+
+/// Whether this program is the one running the test at `path` (`module::test`) alone.
+pub(crate) fn running_alone(path: &str) -> bool {
+    std::env::var("CRAFTHUB_PANEL_TEST_ALONE").as_deref() == Ok(path)
+}
+
+/// Runs the test at `path` in a test program of its own, with these variables set, and fails when
+/// it fails; in that program, runs `check`.
+pub(crate) fn alone_with(path: &str, env: &[(&str, &std::ffi::OsStr)], check: impl FnOnce()) {
+    if running_alone(path) {
         check();
         return;
     }
     let exe = std::env::current_exe().expect("the test program");
     let run = std::process::Command::new(exe)
-        .args(["--exact", &format!("ui_tests::{test}"), "--nocapture", "--test-threads=1"])
-        .env("CRAFTHUB_PANEL_TEST_ALONE", test)
+        .args(["--exact", path, "--nocapture", "--test-threads=1"])
+        .env("CRAFTHUB_PANEL_TEST_ALONE", path)
+        .envs(env.iter().copied())
         .output()
         .expect("the run of its own");
     let said = format!("{}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));

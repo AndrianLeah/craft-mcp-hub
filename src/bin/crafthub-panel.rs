@@ -152,7 +152,7 @@ struct ClientRow {
 
 /// How the status line starts: a tick for what is done, a dot for a problem, or for news that is
 /// neither.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tone {
     Done,
     Problem,
