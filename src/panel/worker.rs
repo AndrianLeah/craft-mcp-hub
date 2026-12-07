@@ -387,3 +387,177 @@ pub(super) fn run(job: Job, shared: &Mutex<Shared>, ctx: &egui::Context) {
     drop(state);
     ctx.request_repaint();
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsStr;
+
+    /// Runs `check` in a test program of its own with a hub folder of its own, where no AI client
+    /// is enabled and Claude Code's settings are elsewhere: what the jobs do stays in that folder,
+    /// and this computer's hub, AI clients and servers are left alone.
+    fn in_a_scratch_hub(test: &str, check: impl FnOnce()) {
+        let path = format!("worker::tests::{test}");
+        if crate::ui_tests::running_alone(&path) {
+            check();
+            return;
+        }
+        let home = std::env::temp_dir().join(format!("crafthub-worker-test-{}-{test}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("config.toml"), "clients = []\n").unwrap();
+        let (claude, no_claude) = (home.join("claude"), home.join("no-claude"));
+        let env: [(&str, &OsStr); 5] = [
+            ("CRAFTHUB_HOME", home.as_os_str()),
+            ("CLAUDE_CONFIG_DIR", claude.as_os_str()),
+            ("CRAFTHUB_CLAUDE", no_claude.as_os_str()),
+            ("CRAFTHUB_NO_UPDATE_CHECK", OsStr::new("1")),
+            ("CRAFTHUB_LANG", OsStr::new("en")),
+        ];
+        crate::ui_tests::alone_with(&path, &env, || {});
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Runs `job` as the panel's worker does, on `shared`.
+    fn done(job: Job, shared: &Mutex<Shared>) {
+        run(job, shared, &egui::Context::default());
+    }
+
+    /// A scene's apps, under ids no catalog has: the jobs fail on them as on an app the hub doesn't
+    /// know, and never reach a real app installed on this computer.
+    fn made_up(scene: &str) -> Shared {
+        let mut shared = demo::shared(scene);
+        for (index, row) in shared.rows.iter_mut().enumerate() {
+            row.app.id = format!("testcraft-{index}");
+        }
+        shared
+    }
+
+    fn note(shared: &Mutex<Shared>) -> (Tone, String, String) {
+        let state = lock(shared);
+        let note = state.note.as_ref().expect("a note");
+        (note.tone, note.text.clone(), note.next.clone())
+    }
+
+    #[test]
+    fn a_failed_action_opens_the_window_that_says_why() {
+        in_a_scratch_hub("a_failed_action_opens_the_window_that_says_why", || {
+            let shared = Mutex::new(Shared::default());
+            done(Job::TurnOn("testcraft".into()), &shared);
+            let state = lock(&shared);
+            assert!(state.busy.is_none(), "the row stops waiting");
+            let note = state.note.as_ref().expect("a note");
+            assert!(note.tone == Tone::Problem && note.text == "testcraft couldn't turn on.", "{}", note.text);
+            assert!(matches!(note.link, Some((_, Link::Error))), "the note leads to the window");
+            let failure = state.failure.as_ref().expect("the window");
+            assert_eq!(failure.title, "testcraft couldn't turn on");
+            assert_eq!(failure.app.as_deref(), Some("testcraft"));
+            assert!(failure.text.contains("testcraft"), "{}", failure.text);
+            assert!(failure.fix.is_none(), "no port to offer for an app the hub doesn't know");
+            assert_eq!(state.last_failure.as_ref().map(|last| last.title.as_str()), Some("testcraft couldn't turn on"));
+            drop(state);
+
+            done(Job::SetPort("testcraft".into(), 17999), &shared);
+            let title = lock(&shared).failure.as_ref().map(|failure| failure.title.clone());
+            assert_eq!(title.as_deref(), Some("testcraft couldn't move to port 17999"));
+        });
+    }
+
+    #[test]
+    fn acting_on_every_app_when_there_is_none_says_so() {
+        in_a_scratch_hub("acting_on_every_app_when_there_is_none_says_so", || {
+            let shared = Mutex::new(Shared::default());
+            done(Job::AllOn, &shared);
+            assert_eq!(note(&shared), (Tone::Plain, "There is no app to turn on yet.".into(), "Add one first.".into()));
+            done(Job::AllOff, &shared);
+            assert_eq!(note(&shared), (Tone::Plain, "No app was on.".into(), String::new()));
+            done(Job::CheckAll, &shared);
+            assert_eq!(note(&shared), (Tone::Plain, "No app is on.".into(), "Turn one on first.".into()));
+            let state = lock(&shared);
+            assert!(state.failure.is_none() && state.busy.is_none());
+        });
+    }
+
+    #[test]
+    fn acting_on_every_app_says_which_ones_failed() {
+        in_a_scratch_hub("acting_on_every_app_says_which_ones_failed", || {
+            let shared = Mutex::new(made_up("main"));
+            let names = |keep: &dyn Fn(&Row) -> bool| -> Vec<(String, String)> {
+                lock(&shared).rows.iter().filter(|row| keep(row)).map(|row| (row.app.id.clone(), row.app.name.clone())).collect()
+            };
+            let to_turn_on = names(&|row| row.app.configured && row.app.installed());
+            let on = names(&|row| row.state.is_on());
+            assert!(to_turn_on.len() > 1 && on.len() > 1, "the scene has several apps of each");
+
+            done(Job::AllOn, &shared);
+            let failure = lock(&shared).failure.clone().expect("the window");
+            assert_eq!(failure.title, "Not every app could turn on");
+            assert!(lock(&shared).busy.is_none(), "the rows stop waiting");
+            let said: Vec<&str> = failure.text.split("\n\n").collect();
+            assert_eq!(said.len(), to_turn_on.len(), "one paragraph per app: {}", failure.text);
+            for ((_, name), line) in to_turn_on.iter().zip(&said) {
+                assert!(line.starts_with(&format!("{name}: ")), "{line}");
+            }
+
+            // The checks fail on every app that is on, each kept for its card, and the note leads to
+            // the first one's diagnosis.
+            let shared = Mutex::new(made_up("main"));
+            done(Job::CheckAll, &shared);
+            let state = lock(&shared);
+            for (id, _) in &on {
+                assert!(state.checks.get(id).is_some_and(|check| !check.ok), "{id} is checked");
+            }
+            let note = state.note.as_ref().expect("a note");
+            assert!(note.tone == Tone::Problem && note.text == format!("{} apps don't answer.", on.len()), "{}", note.text);
+            assert!(matches!(&note.link, Some((_, Link::Diagnose(first))) if *first == on[0].0));
+        });
+    }
+
+    #[test]
+    fn what_the_panel_keeps_for_next_time_is_saved_without_a_note() {
+        in_a_scratch_hub("what_the_panel_keeps_for_next_time_is_saved_without_a_note", || {
+            let shared = Mutex::new(Shared::default());
+            done(Job::SetTheme(Some("dark".into())), &shared);
+            done(Job::SetLanguage("it".into()), &shared);
+            let config = Config::load();
+            assert_eq!((config.theme.as_deref(), config.language.as_deref()), (Some("dark"), Some("it")));
+            let state = lock(&shared);
+            assert!(state.note.is_none() && state.failure.is_none() && state.busy.is_none());
+        });
+    }
+
+    #[test]
+    fn the_folders_to_look_in_are_kept_and_what_they_hold_said() {
+        in_a_scratch_hub("the_folders_to_look_in_are_kept_and_what_they_hold_said", || {
+            let empty = paths::hub_home().join("portable apps");
+            std::fs::create_dir_all(&empty).unwrap();
+            let shared = Mutex::new(Shared::default());
+            done(Job::SetAppFolders(vec![empty.to_string_lossy().into_owned()]), &shared);
+            assert_eq!(note(&shared).1, "No ArtCraft app is in these folders yet.");
+            assert_eq!(lock(&shared).app_folders.len(), 1, "the panel shows the folder kept");
+            assert_eq!(Config::load().app_folders.len(), 1);
+
+            done(Job::SetAppFolders(Vec::new()), &shared);
+            assert_eq!(note(&shared), (Tone::Done, "The hub looks for apps where they are installed.".into(), String::new()));
+            assert!(Config::load().app_folders.is_empty() && lock(&shared).app_folders.is_empty());
+            assert!(lock(&shared).busy.is_none(), "the panel stops waiting");
+        });
+    }
+
+    #[test]
+    fn a_diagnosis_runs_only_while_its_window_is_open() {
+        in_a_scratch_hub("a_diagnosis_runs_only_while_its_window_is_open", || {
+            let shared = Mutex::new(Shared::default());
+            done(Job::Diagnose("testcraft".into()), &shared);
+            assert!(lock(&shared).diagnosis.is_none() && lock(&shared).busy.is_none(), "the window was closed: nothing to check");
+
+            lock(&shared).diagnosis =
+                Some(DiagnosisView { id: "testcraft".into(), name: "testcraft".into(), on: false, planned: Vec::new(), checks: Vec::new(), report: None });
+            done(Job::Diagnose("testcraft".into()), &shared);
+            let state = lock(&shared);
+            let report = state.diagnosis.as_ref().and_then(|view| view.report.clone()).expect("a report");
+            assert!(report.contains("not an app the hub knows"), "{report}");
+            assert!(state.note.is_none() && state.busy.is_none(), "the window says it all");
+        });
+    }
+}
