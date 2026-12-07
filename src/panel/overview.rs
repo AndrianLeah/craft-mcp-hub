@@ -1754,7 +1754,7 @@ fn menu_heading(ui: &mut Ui, text: &str) {
 
 /// "52 min", "2 h 10 min", since a time in seconds since the epoch.
 fn since(started: u64) -> String {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let now = crafthub::timefmt::now_secs();
     let minutes = now.saturating_sub(started) / 60;
     match minutes {
         0 => tr!("under a minute"),

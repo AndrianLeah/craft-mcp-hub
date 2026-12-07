@@ -446,11 +446,17 @@ pub fn entry(app: &str) -> Value {
     json!({ "type": "stdio", "command": paths::hub_exe().to_string_lossy(), "args": ["connect", app], "env": {} })
 }
 
+/// An entry's program and its arguments; empty when it has none.
+fn command_and_args(server: &Value) -> (&str, Vec<&str>) {
+    let command = server.get("command").and_then(Value::as_str).unwrap_or("");
+    let args = server.get("args").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+    (command, args)
+}
+
 /// An entry of a hub that has since moved (reinstalled elsewhere, or a copy that is gone): its
 /// program is called `crafthub` and it connects to the app.
 fn hub_entry_elsewhere(server: &Value, app: &str) -> bool {
-    let command = server.get("command").and_then(Value::as_str).unwrap_or("");
-    let args: Vec<&str> = server.get("args").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+    let (command, args) = command_and_args(server);
     // The program's name, after the last separator of either kind: a path is split the same way
     // whatever system reads it (a backslash is no separator to `Path` on macOS and Linux).
     let name = command.rsplit(['/', '\\']).next().unwrap_or(command).to_ascii_lowercase();
@@ -463,8 +469,7 @@ pub fn registration(servers: &Map<String, Value>, app: &str) -> Registration {
 
 fn registration_for(servers: &Map<String, Value>, app: &str, hub: &Path) -> Registration {
     let Some(server) = servers.get(app) else { return Registration::Missing };
-    let command = server.get("command").and_then(Value::as_str).unwrap_or("");
-    let args: Vec<&str> = server.get("args").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+    let (command, args) = command_and_args(server);
     // Also the same program by another path: a link to it, as in a folder on PATH pointing into the app.
     if paths::same_place(command, &hub.to_string_lossy()) && args == ["connect", app] {
         return Registration::Ours;
@@ -646,12 +651,8 @@ fn register_in_claude_code(app: &str) -> Result<(), String> {
 
 // ---------------------------------------------------------------- JSON settings
 
-fn without_bom(text: &str) -> &str {
-    text.trim_start_matches('\u{feff}')
-}
-
 fn json_servers(text: &str, key: &str) -> Option<Map<String, Value>> {
-    let text = without_bom(text);
+    let text = files::without_bom(text);
     if text.trim().is_empty() {
         return Some(Map::new());
     }
@@ -673,7 +674,7 @@ fn indent_of(text: &str) -> &str {
 /// Applies `change` to the servers under `key`, and writes the file back the way it was written:
 /// same key order, indentation and line endings.
 fn edit_json(text: &str, key: &str, change: impl FnOnce(&mut Map<String, Value>)) -> Result<String, String> {
-    let text = without_bom(text);
+    let text = files::without_bom(text);
     let mut root: Value = if text.trim().is_empty() { json!({}) } else { serde_json::from_str(text).map_err(|e| format!("is not plain JSON ({e})"))? };
     let servers = root
         .as_object_mut()
@@ -728,7 +729,7 @@ fn jsonc_options() -> jsonc_parser::ParseOptions {
 }
 
 fn jsonc_servers(text: &str, key: &str) -> Option<Map<String, Value>> {
-    let root: Value = jsonc_parser::parse_to_serde_value(without_bom(text), &jsonc_options()).ok()?;
+    let root: Value = jsonc_parser::parse_to_serde_value(files::without_bom(text), &jsonc_options()).ok()?;
     match root {
         Value::Null => Some(Map::new()),
         root => Some(root.as_object()?.get(key).and_then(Value::as_object).cloned().unwrap_or_default()),
@@ -738,7 +739,7 @@ fn jsonc_servers(text: &str, key: &str) -> Option<Map<String, Value>> {
 /// Applies `change` to the servers under `key` in the file's syntax tree, so that only the entry
 /// it touches is written anew: comments, blank lines, layout and line endings stay as they were.
 fn edit_jsonc(text: &str, key: &str, change: impl FnOnce(&jsonc_parser::cst::CstObject)) -> Result<String, String> {
-    let text = without_bom(text);
+    let text = files::without_bom(text);
     let root = jsonc_parser::cst::CstRootNode::parse(text, &jsonc_options()).map_err(|e| format!("is not valid JSON with comments ({e})"))?;
     let object = root.object_value_or_create().ok_or("does not hold a JSON object")?;
     let servers = object.object_value_or_create(key).ok_or_else(|| format!("has a `{key}` that is not an object"))?;
@@ -786,7 +787,7 @@ fn remove_from_jsonc(text: &str, key: &str, app: &str) -> Result<String, String>
 // ---------------------------------------------------------------- TOML settings (Codex)
 
 fn toml_servers(text: &str, key: &str) -> Option<Map<String, Value>> {
-    let doc = without_bom(text).parse::<toml_edit::DocumentMut>().ok()?;
+    let doc = files::without_bom(text).parse::<toml_edit::DocumentMut>().ok()?;
     let mut servers = Map::new();
     if let Some(table) = doc.get(key).and_then(|item| item.as_table_like()) {
         for (name, server) in table.iter() {
@@ -800,8 +801,9 @@ fn toml_servers(text: &str, key: &str) -> Option<Map<String, Value>> {
 
 /// Applies `change` to the table of servers under `key`; comments and layout of the rest are kept.
 fn edit_toml(text: &str, key: &str, change: impl FnOnce(&mut toml_edit::Table)) -> Result<String, String> {
-    let mut doc =
-        without_bom(text).parse::<toml_edit::DocumentMut>().map_err(|e| format!("is not valid TOML ({})", e.to_string().lines().next().unwrap_or("")))?;
+    let mut doc = files::without_bom(text)
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|e| format!("is not valid TOML ({})", e.to_string().lines().next().unwrap_or("")))?;
     let servers = doc.entry(key).or_insert_with(|| {
         // Implicit: only the `[<key>.<name>]` tables are written, no empty `[<key>]`.
         let mut table = toml_edit::Table::new();

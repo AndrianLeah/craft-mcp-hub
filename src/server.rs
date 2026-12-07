@@ -2890,10 +2890,7 @@ fn session_line(reader: &mut BufReader<TcpStream>, client: &Client) -> Option<St
             Err(_) => return None,
         }
     }
-    while matches!(buf.last(), Some(b'\n' | b'\r')) {
-        buf.pop();
-    }
-    Some(String::from_utf8_lossy(&buf).into_owned())
+    Some(rpc::line_text(buf))
 }
 
 fn is_library(dir: &Path) -> bool {

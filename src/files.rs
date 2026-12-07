@@ -55,6 +55,11 @@ fn write_private(file: &Path, content: &[u8]) -> io::Result<()> {
     file.sync_all()
 }
 
+/// Text without the byte order marks some editors put at its start, which parsers refuse.
+pub fn without_bom(text: &str) -> &str {
+    text.trim_start_matches('\u{feff}')
+}
+
 /// Creates a folder (and its parents) that only the user may enter.
 pub fn create_private_dir(dir: &Path) -> io::Result<()> {
     let mut builder = fs::DirBuilder::new();

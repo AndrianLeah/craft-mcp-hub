@@ -166,7 +166,7 @@ impl Config {
     }
 
     fn parse(text: &str) -> Result<Config, String> {
-        toml::from_str(text.strip_prefix('\u{feff}').unwrap_or(text)).map_err(|e| e.to_string().lines().next().unwrap_or("").to_string())
+        toml::from_str(files::without_bom(text)).map_err(|e| e.to_string().lines().next().unwrap_or("").to_string())
     }
 
     /// The port of a server, by the name it is registered under: an app's, or its live server's.
