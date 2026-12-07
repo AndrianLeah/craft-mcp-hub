@@ -42,7 +42,7 @@ In a fresh `CRAFTHUB_HOME` only Claude Code is enabled, and the other clients' r
 
 ## Pull requests
 
-Keep them small and about one thing, and say what you tested and on which system. Changes to how the hub edits other programs' settings files ([`src/clients.rs`](src/clients.rs), [`src/files.rs`](src/files.rs)) need tests.
+Keep them small and about one thing, and say what you tested and on which system. Changes to how the hub edits other programs' settings files ([`src/clients`](src/clients), [`src/files.rs`](src/files.rs)) need tests.
 
 Text the control panel shows is written as `tr!("…")`, with the words to fill in named (`tr!("{name} is on.", name = app.name)`), and needs its Italian line in [`assets/lang/it.toml`](assets/lang/it.toml): a test checks that every one has it.
 
