@@ -322,6 +322,14 @@ impl TestHub {
         (port, live_port, control)
     }
 
+    /// Adds an app of the catalog, as the hub finds it, on a free port. It is not turned on.
+    /// Returns its port.
+    pub fn add_catalog_app(&self, id: &str) -> u16 {
+        let port = self.on_free_port(|port| ["add", id, "--port", port, "--off"].map(String::from).to_vec());
+        lock(&self.ports).push(port);
+        port
+    }
+
     pub fn add_app_at(&self, id: &str, port: u16) {
         self.run(&["add", id, "--cli", arg(self.engine()), "--port", &port.to_string(), "--off"]);
         lock(&self.ports).push(port);

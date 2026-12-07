@@ -43,6 +43,11 @@ pub struct Config {
     pub custom_clients: BTreeMap<String, CustomClient>,
     #[serde(default)]
     pub apps: BTreeMap<String, AppConfig>,
+    /// Folders the hub also looks in for the apps' command-line tools, before the places apps are
+    /// installed in: portable apps, or apps installed somewhere unusual. The folders inside each
+    /// are looked through too, a few levels down.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub app_folders: Vec<String>,
     /// The control panel's language, by its code (`it`). Not set: the system's, if the panel has
     /// it, else English.
     #[serde(default, skip_serializing_if = "Option::is_none")]

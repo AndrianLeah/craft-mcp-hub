@@ -89,6 +89,12 @@ enum Command {
         #[arg(long, value_name = "FOLDER")]
         save: Option<String>,
     },
+    /// Show the folders the hub also looks in for apps (portable apps, or apps installed somewhere
+    /// unusual), with the apps in each, or add or remove one
+    AppFolders {
+        #[command(subcommand)]
+        action: Option<FolderAction>,
+    },
     /// Test an app's server with a full MCP round trip (`all`, the default, for every app that is on)
     Check { app: Option<String> },
     /// Check everything between the AI client and an app's engine, and say what to do
@@ -153,6 +159,14 @@ enum Command {
 }
 
 #[derive(Subcommand)]
+enum FolderAction {
+    /// Look for apps in this folder too, and in the folders inside it
+    Add { folder: String },
+    /// Stop looking for apps in this folder
+    Remove { folder: String },
+}
+
+#[derive(Subcommand)]
 enum ClientAction {
     /// Register the apps that are on with this client, and new ones from now on
     On { client: String },
@@ -196,6 +210,7 @@ fn main() -> ExitCode {
         Command::Port { id, port } => done(hub::set_port(&id, port), &format!("{id}: port {port}")),
         Command::Control { id, port } => control_port(&id, port),
         Command::Root { id, dirs, anywhere, save } => root(&id, dirs, anywhere, save),
+        Command::AppFolders { action } => app_folders(action),
         Command::Check { app } => check(app.as_deref().unwrap_or("all")),
         Command::Doctor { id } => {
             println!("{}", doctor::report(&id));
@@ -289,6 +304,62 @@ fn each_of(ids: Vec<String>, word: &str, action: fn(&str) -> Result<(), String>)
     ok
 }
 
+/// Names in a sentence: "PhotoCraft", "PhotoCraft and FigCraft", "PhotoCraft, FigCraft and WordCraft".
+fn in_words(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// What a folder named for apps holds, in a few words.
+fn apps_found(found: &[String]) -> String {
+    if found.is_empty() {
+        "no ArtCraft app in it or in the folders inside it".to_string()
+    } else {
+        in_words(found)
+    }
+}
+
+fn app_folders(action: Option<FolderAction>) -> bool {
+    match action {
+        Some(FolderAction::Add { folder }) => match hub::add_app_folder(&folder) {
+            Ok(found) => {
+                let full = std::path::absolute(&folder).map_or(folder.clone(), |full| full.display().to_string());
+                println!("{full}: the hub looks for apps there too. Found: {}.", apps_found(&found));
+                if !found.is_empty() {
+                    println!("`crafthub setup` adds and turns on the ones that aren't in the hub yet.");
+                }
+                true
+            }
+            Err(why) => {
+                eprintln!("{why}");
+                false
+            }
+        },
+        Some(FolderAction::Remove { folder }) => done(hub::remove_app_folder(&folder), &format!("{folder}: no longer looked in for apps")),
+        None => {
+            let folders = Hub::load().config.app_folders;
+            if folders.is_empty() {
+                println!("The hub looks for apps where they are installed. For portable apps, or apps somewhere unusual:");
+                println!("  crafthub app-folders add <folder>    (it looks in the folders inside it too)");
+                return true;
+            }
+            println!("Besides where apps are installed, the hub looks for them in:");
+            for folder in &folders {
+                let there = if std::path::Path::new(folder).is_dir() {
+                    apps_found(&hub::apps_in(std::slice::from_ref(folder)))
+                } else {
+                    "the folder isn't there".to_string()
+                };
+                println!("  {folder}  ({there})");
+            }
+            true
+        }
+    }
+}
+
 fn origin(app: &App) -> &'static str {
     match app.origin {
         Origin::Official => "official",
@@ -331,6 +402,9 @@ fn list(only: Option<&str>, as_json: bool) -> bool {
         println!("AI clients: none enabled (`crafthub clients` lists them)\n");
     } else {
         println!("AI clients: {}\n", client_names.join(", "));
+    }
+    if !hub.config.app_folders.is_empty() {
+        println!("Also looks for apps in: {}\n", hub.config.app_folders.join(", "));
     }
     println!("{:<16} {:<6} {:<14} DETAIL", "APP", "PORT", "STATE");
     for (app, state) in &rows {

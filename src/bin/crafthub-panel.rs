@@ -17,7 +17,7 @@ use crafthub::update_check::{self, Newer};
 use crafthub::{catalog, clients, paths, profiles, uninstall};
 use eframe::egui::{self, pos2, vec2, Align, Color32, CornerRadius, FontId, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
@@ -183,6 +183,7 @@ impl egui::Widget for Flat {
         let (rect, response) = ui.allocate_exact_size(size, Sense::click());
         let enabled = ui.is_enabled();
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, &self.text));
+        let response = if enabled { response.on_hover_cursor(egui::CursorIcon::PointingHand) } else { response };
         if ui.is_rect_visible(rect) {
             // Disabled, egui fades it as it does everything disabled.
             let (fill, border, text) = self.look.colors(enabled && (response.hovered() || response.has_focus()));
@@ -420,6 +421,8 @@ struct Shared {
     uninstalling: Option<Uninstalling>,
     /// A newer Craft MCP Hub on GitHub, once the check has found one.
     newer: Option<Newer>,
+    /// The folders the hub also looks in for apps, as the settings have them.
+    app_folders: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -437,6 +440,8 @@ enum Job {
     /// The folders an app may use (none: any file), and the one it saves into, for an app that
     /// saves into one folder only.
     SetRoots(String, Vec<String>, Option<String>),
+    /// The folders the hub also looks in for apps: all of them, as the window leaves them.
+    SetAppFolders(Vec<String>),
     CloseLibrary(String),
     Diagnose(String),
     /// Moves an app to a free port, then turns it on.
@@ -525,6 +530,7 @@ fn refresh(shared: &Mutex<Shared>) {
     let mut shared = lock(shared);
     shared.rows = rows;
     shared.clients = client_rows;
+    shared.app_folders = hub.config.app_folders.clone();
     shared.loaded = true;
 }
 
@@ -759,6 +765,21 @@ fn run(job: Job, shared: &Mutex<Shared>, ctx: &egui::Context) {
             };
             (Ok(Some(note)), String::new())
         }
+        Job::SetAppFolders(folders) => {
+            busy(None, tr!("Looking for apps in these folders…"), "", None);
+            let names = |found: &[String]| and_list(&found.iter().map(String::as_str).collect::<Vec<_>>());
+            let done = hub::set_app_folders(&folders).map(|found| {
+                Some(match found.as_slice() {
+                    _ if folders.is_empty() => Note::done(tr!("The hub looks for apps where they are installed."), ""),
+                    [] => Note::plain(
+                        tr!("No ArtCraft app is in these folders yet."),
+                        tr!("Choose the folder your apps are in: for portable apps, the one you chose in the ArtCraft launcher."),
+                    ),
+                    found => Note::done(tr!("Found {apps} there.", apps = names(found)), ""),
+                })
+            });
+            (done, tr!("The folders couldn't be kept."))
+        }
         Job::SetLanguage(code) => {
             let saved = crafthub::config::lock().and_then(|_lock| {
                 let mut config = Config::load();
@@ -938,6 +959,9 @@ struct Panel {
     custom: Option<CustomForm>,
     /// The file-folder window: app id, app name, the folder being typed.
     root_edit: Option<RootEdit>,
+    /// The window of the folders the hub also looks in for apps: the folders as they are being
+    /// edited.
+    app_folders_edit: Option<Vec<String>>,
     /// The uninstall confirmation: what uninstalling would do, in short and in full.
     uninstall: Option<(uninstall::Summary, Vec<String>)>,
     /// The diagnosis shows its full report.
@@ -1021,6 +1045,7 @@ impl Panel {
             ports: HashMap::new(),
             custom: None,
             root_edit: None,
+            app_folders_edit: None,
             uninstall: None,
             show_report: false,
             languages: lang::available(),
@@ -1162,6 +1187,7 @@ impl Panel {
             None => self.show_report = false,
         }
         self.files_window(ctx, busy);
+        self.app_folders_window(ctx, busy);
         self.custom_window(ctx, busy);
         self.uninstall_windows(ctx, busy);
         let failure = lock(&self.shared).failure.clone();
@@ -1444,6 +1470,65 @@ impl Panel {
         }
         if save || close || shown.should_close() {
             self.root_edit = None;
+        }
+    }
+
+    /// Opens the window of the folders the hub also looks in for apps, with the folders it has.
+    pub(crate) fn open_app_folders(&mut self) {
+        self.app_folders_edit = Some(lock(&self.shared).app_folders.clone());
+    }
+
+    /// Where else to look for apps: portable apps, or apps installed somewhere unusual. Folders are
+    /// added (chosen or dropped) and taken away, and kept with Save.
+    fn app_folders_window(&mut self, ctx: &egui::Context, busy: bool) {
+        let Some(folders) = &mut self.app_folders_edit else { return };
+        for dropped in ctx.input(|input| input.raw.dropped_files.iter().filter_map(|file| file.path.clone()).collect::<Vec<_>>()) {
+            let dropped = dropped.to_string_lossy().into_owned();
+            if Path::new(&dropped).is_dir() && !folders.contains(&dropped) {
+                folders.push(dropped);
+            }
+        }
+        let (mut close, mut save) = (false, false);
+        let shown = modal(ctx, "app-folders", WINDOW_WIDTH, |ui| {
+            let about = tr!("The hub finds the apps the ArtCraft launcher installs by itself. For portable apps, or apps installed somewhere else, add the folder they are in: the hub looks in it, and in the folders inside it.");
+            close |= modal_head(ui, None, &tr!("Where to look for apps"), &about, true);
+            if folders.is_empty() {
+                ui.label(RichText::new(tr!("No folder yet: the hub looks only where apps are installed.")).size(12.5).color(th().muted));
+            }
+            let mut taken = None;
+            for (index, folder) in folders.iter().enumerate() {
+                if let Some(FolderClick::Remove) = folder_line(ui, folder, None, true) {
+                    taken = Some(index);
+                }
+            }
+            if let Some(index) = taken {
+                folders.remove(index);
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                if window_link(ui, &tr!("+ Add a folder…")).clicked() {
+                    if let Some(folder) = rfd::FileDialog::new().set_title(tr!("A folder with apps")).pick_folder() {
+                        let folder = folder.to_string_lossy().into_owned();
+                        if !folders.contains(&folder) {
+                            folders.push(folder);
+                        }
+                    }
+                }
+                ui.label(RichText::new(tr!("or drop one on this window")).size(12.0).color(th().caption));
+            });
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    save = ui.add_enabled(!busy, window_button(tr!("Save"), Look::Primary)).clicked();
+                    close |= ui.add(window_button(tr!("Cancel"), Look::Raised)).clicked();
+                });
+            });
+        });
+        if save {
+            let _ = self.jobs.send(Job::SetAppFolders(folders.clone()));
+        }
+        if save || close || shown.should_close() {
+            self.app_folders_edit = None;
         }
     }
 
@@ -1930,7 +2015,20 @@ fn left_to_do(ui: &mut Ui, text: &str) {
 
 /// A link in jade words, as the panel's own, for what a window also offers.
 fn window_link(ui: &mut Ui, text: &str) -> egui::Response {
-    ui.add(egui::Label::new(RichText::new(text).color(th().jade_text)).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand)
+    link(ui, RichText::new(text).color(th().jade_text), true)
+}
+
+/// Words that do something when clicked: a hand over them when they can be, and a link to
+/// screen readers.
+fn link(ui: &mut Ui, text: RichText, enabled: bool) -> egui::Response {
+    let name = text.text().to_string();
+    let response = ui.add_enabled(enabled, egui::Label::new(text).sense(Sense::click()));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Link, enabled, &name));
+    if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
 }
 
 /// How wide a window's button is, for its words.
@@ -2013,8 +2111,8 @@ fn folder_line(ui: &mut Ui, folder: &str, saving: Option<bool>, removable: bool)
                 match (saving, mark) {
                     (Some(true), Some(mark)) => drop(ui.label(RichText::new(mark).size(SMALL_SIZE).color(th().jade_text))),
                     (Some(false), Some(mark)) => {
-                        let link = egui::Label::new(RichText::new(mark).size(SMALL_SIZE).color(th().muted).underline()).sense(Sense::click());
-                        let response = ui.add(link).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr!("Save what it makes into this folder"));
+                        let response = link(ui, RichText::new(mark).size(SMALL_SIZE).color(th().muted).underline(), true);
+                        let response = response.on_hover_text(tr!("Save what it makes into this folder"));
                         if response.clicked() {
                             clicked = Some(FolderClick::SaveHere);
                         }
@@ -2313,6 +2411,7 @@ fn menu_item(ui: &mut Ui, text: &str, color: Color32, note: Option<&str>, enable
     let height = if note.is_some() { 42.0 } else { 31.0 };
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), if enabled { Sense::click() } else { Sense::hover() });
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, text));
+    let response = if enabled { response.on_hover_cursor(egui::CursorIcon::PointingHand) } else { response };
     if enabled && response.hovered() {
         ui.painter().rect_filled(rect, CornerRadius::same(6), th().button);
     }
@@ -3093,6 +3192,12 @@ mod demo {
                     running: true,
                 })
             }
+            "app-folders" => {
+                let folders = vec!["D:\\Portable\\ArtCraft".to_string(), "E:\\Apps".to_string()];
+                lock(&panel.shared).app_folders = folders;
+                panel.open_app_folders();
+            }
+            "app-folders-none" => panel.open_app_folders(),
             "custom-start" => panel.custom = Some(CustomForm::default()),
             "custom-chosen" => {
                 panel.custom = Some(CustomForm {

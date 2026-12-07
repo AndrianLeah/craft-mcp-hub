@@ -4,7 +4,7 @@
 //! the hub: what the panel asks for is a job, caught by the test.
 
 use super::*;
-use egui::accesskit::{Node, NodeId, Role, Toggled};
+use egui::accesskit::{Action, Node, NodeId, Role, Toggled};
 use std::collections::HashMap;
 
 /// The panel of a demo scene, driven frame by frame.
@@ -16,6 +16,8 @@ struct Driver {
     nodes: Vec<(NodeId, Node)>,
     /// What the panel put on the clipboard last.
     copied: Option<String>,
+    /// The mouse pointer the panel asked for in the last frame.
+    cursor: egui::CursorIcon,
     /// The web pages it opened.
     opened: Vec<String>,
 }
@@ -32,7 +34,8 @@ impl Driver {
         style_panel(&ctx, Some("light"));
         let (mut panel, jobs) = Panel::with(&ctx, Some(scene));
         change(&mut panel);
-        let mut driver = Driver { ctx, panel, jobs, size: vec2(width, height), nodes: Vec::new(), copied: None, opened: Vec::new() };
+        let mut driver =
+            Driver { ctx, panel, jobs, size: vec2(width, height), nodes: Vec::new(), copied: None, cursor: egui::CursorIcon::Default, opened: Vec::new() };
         driver.settle();
         driver
     }
@@ -54,6 +57,7 @@ impl Driver {
         let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)), events, ..Default::default() };
         let panel = &mut self.panel;
         let output = self.ctx.run(input, |ctx| panel.draw(ctx));
+        self.cursor = output.platform_output.cursor_icon;
         for command in output.platform_output.commands {
             match command {
                 egui::OutputCommand::CopyText(text) => self.copied = Some(text),
@@ -70,6 +74,13 @@ impl Driver {
         for _ in 0..count {
             self.frame(Vec::new());
         }
+    }
+
+    /// The mouse pointer over this point.
+    fn pointer_at(&mut self, at: Pos2) -> egui::CursorIcon {
+        self.frame(vec![egui::Event::PointerMoved(at)]);
+        self.frame(Vec::new());
+        self.cursor
     }
 
     fn click_at(&mut self, at: Pos2) {
@@ -372,6 +383,8 @@ fn sweep_windows_and_menus() {
         "diagnose-client",
         "diagnose-off",
         "uninstall-nothing",
+        "app-folders",
+        "app-folders-none",
     ];
     let menus = ["menu", "app-menu", "assistant", "clients-more", "clients-none", "clients-hidden", "details-states", "details-assistants"];
     for (scene, role) in windows.iter().map(|scene| (scene, Role::Dialog)).chain(menus.iter().map(|scene| (scene, Role::Menu))) {
@@ -517,12 +530,12 @@ fn an_assistant_s_menu_takes_the_apps_out_of_it() {
 fn adding_an_assistant_registers_the_apps_with_it() {
     for width in [480.0, 1000.0] {
         let mut panel = Driver::new("main", width, 900.0);
-        panel.click(Role::Label, "+ Add an assistant");
+        panel.click(Role::Link, "+ Add an assistant");
         assert!(panel.menu_open(), "at {width}");
         panel.click(Role::Button, "VS Code");
         assert_eq!(panel.jobs(), [r#"SetClient("vscode", true)"#], "at {width}");
         // Another assistant: what to ask it is copied, and the note says so.
-        panel.click(Role::Label, "+ Add an assistant");
+        panel.click(Role::Link, "+ Add an assistant");
         panel.click(Role::Button, "Another assistant…");
         assert_eq!(panel.copied.as_deref(), Some("Run `crafthub guide` and set Craft MCP Hub up for yourself."));
         assert!(lock(&panel.panel.shared).note.as_ref().is_some_and(|note| note.text == "Copied what to ask your AI."));
@@ -547,9 +560,9 @@ fn the_apps_not_installed_unfold_and_their_list_refreshes() {
     };
     assert_eq!(shown(&panel), 3, "three at first");
     let more = panel.names().into_iter().find(|name| name.starts_with("and ") && name.ends_with(" more")).expect("and more");
-    panel.click(Role::Label, &more);
+    panel.click(Role::Link, &more);
     assert!(shown(&panel) > 3);
-    panel.click(Role::Label, "Refresh the list");
+    panel.click(Role::Link, "Refresh the list");
     assert_eq!(panel.jobs(), ["UpdateCatalog"]);
 }
 
@@ -557,12 +570,12 @@ fn the_apps_not_installed_unfold_and_their_list_refreshes() {
 fn the_update_notice_copies_the_command_and_waits_for_later() {
     for width in [480.0, 1000.0] {
         let mut panel = Driver::new("main", width, 900.0);
-        panel.click(Role::Label, "Copy the update command");
+        panel.click(Role::Link, "Copy the update command");
         assert_eq!(panel.copied.as_deref(), Some(update_check::how_to_update()), "at {width}");
-        panel.click(Role::Label, "See what's new");
+        panel.click(Role::Link, "See what's new");
         assert_eq!(panel.opened, [update_check::RELEASES_URL.to_string()]);
-        panel.click(Role::Label, "Later");
-        assert!(!panel.has(Role::Label, "Later"), "the notice went away");
+        panel.click(Role::Link, "Later");
+        assert!(!panel.has(Role::Link, "Later"), "the notice went away");
     }
 }
 
@@ -631,7 +644,7 @@ fn while_the_hub_works_its_buttons_wait() {
 #[test]
 fn the_note_after_a_problem_leads_to_the_diagnosis_and_can_be_put_away() {
     let mut panel = Driver::new("feedback-problem", 1000.0, 900.0);
-    panel.click(Role::Label, "See what's wrong");
+    panel.click(Role::Link, "See what's wrong");
     assert_eq!(panel.dialog().as_deref(), Some("diagnosis"));
     assert_eq!(panel.jobs(), [r#"Diagnose("vectorcraft")"#]);
     let mut panel = Driver::new("feedback-problem", 1000.0, 900.0);
@@ -710,7 +723,7 @@ fn the_search_finds_apps_as_you_type_and_its_cross_clears_it() {
         // Show every app, from the empty list, clears every filter.
         panel.click_at(middle(search));
         panel.type_text("zzz");
-        panel.click(Role::Label, "Show every app");
+        panel.click(Role::Link, "Show every app");
         assert_eq!(panel.listed(), every);
     }
 }
@@ -842,6 +855,106 @@ fn the_folders_window_saves_what_is_chosen() {
     assert!(panel.jobs().is_empty());
 }
 
+/// Where to look for apps opens from the apps not installed, from the hub's menu, and from the
+/// screen that says no app was found, with the folders the hub has.
+#[test]
+fn where_to_look_for_apps_opens_from_wherever_apps_are_missing() {
+    for width in [480.0, 1000.0] {
+        let mut panel = Driver::new("main", width, 1400.0);
+        panel.click(Role::Link, "Look in a folder…");
+        assert_eq!(panel.dialog().as_deref(), Some("app-folders"), "from the fold, at {width}");
+        assert!(panel.has(Role::Label, "Where to look for apps"));
+        assert!(panel.has(Role::Label, "No folder yet: the hub looks only where apps are installed."));
+
+        let mut panel = Driver::new("main", width, 900.0);
+        panel.click(Role::Button, "More");
+        panel.click(Role::Button, "Where to look for apps…");
+        assert_eq!(panel.dialog().as_deref(), Some("app-folders"), "from the menu, at {width}");
+
+        let mut panel = Driver::new("first-run-none", width, 900.0);
+        panel.click(Role::Button, "Look in a folder…");
+        assert_eq!(panel.dialog().as_deref(), Some("app-folders"), "from the screen with no app, at {width}");
+        assert!(panel.jobs().is_empty(), "opening it changes nothing");
+    }
+}
+
+/// The folders kept are the ones left in the window when Save is clicked; Cancel, × and Escape
+/// keep the folders as they were.
+#[test]
+fn where_to_look_for_apps_saves_the_folders_left_in_it() {
+    let mut panel = Driver::new("app-folders", 1000.0, 800.0);
+    for folder in ["D:\\Portable\\ArtCraft", "E:\\Apps"] {
+        assert!(panel.has(Role::Label, folder), "{folder}: {:?}", panel.names());
+    }
+    panel.click(Role::Button, "Take it away");
+    panel.click(Role::Button, "Save");
+    assert_eq!(panel.jobs(), [r#"SetAppFolders(["E:\\Apps"])"#]);
+    assert!(panel.dialog().is_none(), "saved, it closes");
+    // Every folder taken away: the hub looks only where apps are installed.
+    let mut panel = Driver::new("app-folders", 480.0, 800.0);
+    panel.click(Role::Button, "Take it away");
+    panel.click(Role::Button, "Take it away");
+    assert!(panel.has(Role::Label, "No folder yet: the hub looks only where apps are installed."));
+    panel.click(Role::Button, "Save");
+    assert_eq!(panel.jobs(), ["SetAppFolders([])"]);
+    for close in ["Cancel", "Close", "Escape"] {
+        let mut panel = Driver::new("app-folders", 1000.0, 800.0);
+        panel.click(Role::Button, "Take it away");
+        if close == "Escape" {
+            panel.key(egui::Key::Escape, egui::Modifiers::NONE);
+        } else {
+            panel.click(Role::Button, close);
+        }
+        assert!(panel.dialog().is_none(), "{close} closes it");
+        assert!(panel.jobs().is_empty(), "{close} changes nothing");
+    }
+}
+
+/// Everything that can be clicked looks like it: over each enabled button, link and clickable
+/// text in sight, the pointer is a hand. In the panel, and in each window and menu.
+#[test]
+fn everything_that_can_be_clicked_shows_a_hand() {
+    let scenes: [(&str, Option<Role>); 10] = [
+        ("main", None),
+        ("details", None),
+        ("first-run-none", None),
+        ("first-run-found", None),
+        ("uninstalled", None),
+        ("app-folders", Some(Role::Dialog)),
+        ("files", Some(Role::Dialog)),
+        ("diagnose-problem", Some(Role::Dialog)),
+        ("menu", Some(Role::Menu)),
+        ("app-menu", Some(Role::Menu)),
+    ];
+    // Text can be clicked too, to select it; only controls do something.
+    let controls = [Role::Button, Role::Link, Role::CheckBox, Role::RadioButton, Role::ComboBox];
+    let mut not_hands = Vec::new();
+    for (scene, group) in scenes {
+        let mut panel = Driver::new(scene, 1000.0, 1400.0);
+        let screen = Rect::from_min_size(Pos2::ZERO, panel.size);
+        let clickable: Vec<(String, Pos2)> = {
+            let nodes: Vec<&Node> = match group {
+                Some(role) => panel.groups(role).into_iter().flat_map(|(_, _, inside)| inside).collect(),
+                None => panel.panel_widgets(),
+            };
+            nodes
+                .into_iter()
+                .filter(|node| controls.contains(&node.role()) && node.supports_action(Action::Click) && !node.is_disabled())
+                .filter_map(|node| Some((Driver::name(node).unwrap_or("?").to_string(), middle(node.bounds()?))))
+                .filter(|(_, at)| screen.shrink(1.0).contains(*at))
+                .collect()
+        };
+        assert!(!clickable.is_empty(), "{scene}: nothing to click?");
+        for (name, at) in clickable {
+            let pointer = panel.pointer_at(at);
+            if pointer != egui::CursorIcon::PointingHand {
+                not_hands.push(format!("{scene}: {name} ({pointer:?})"));
+            }
+        }
+    }
+    assert!(not_hands.is_empty(), "no hand over:\n{}", not_hands.join("\n"));
+}
+
 #[test]
 fn a_custom_app_needs_a_valid_name_before_it_is_added() {
     let panel = Driver::new("custom-start", 1000.0, 800.0);
@@ -891,7 +1004,7 @@ fn the_error_window_offers_its_fix_and_diagnose() {
     assert_eq!(panel.jobs(), [r#"MoveAndTurnOn("photocraft", 7811)"#]);
     assert!(panel.dialog().is_none());
     let mut panel = Driver::new("error", 480.0, 800.0);
-    panel.click(Role::Label, "Diagnose");
+    panel.click(Role::Link, "Diagnose");
     assert_eq!(panel.dialog().as_deref(), Some("diagnosis"));
     assert_eq!(panel.jobs(), [r#"Diagnose("photocraft")"#]);
     let mut panel = Driver::new("error", 1000.0, 800.0);
@@ -906,7 +1019,7 @@ fn diagnose_fixes_what_it_found_and_checks_again() {
     panel.click(Role::Button, "Use port 7812");
     assert_eq!(panel.jobs(), [r#"SetPort("vectorcraft", 7812)"#, r#"Diagnose("vectorcraft")"#]);
     let mut panel = Driver::new("diagnose-problem", 480.0, 800.0);
-    panel.click(Role::Label, "Show the full report");
+    panel.click(Role::Link, "Show the full report");
     assert!(panel.names().iter().any(|name| name.starts_with("DIAGNOSIS")), "the report shows");
     panel.click(Role::Button, "Copy report");
     assert!(panel.copied.as_deref().is_some_and(|text| text.starts_with("DIAGNOSIS  VectorCraft")));

@@ -112,6 +112,9 @@ person which apps you can now use.
   `crafthub root <app> <folder>…` or `crafthub root <app> --anywhere`. PhotoCraft saves into one
   folder only, which `crafthub root photocraft --save <folder>` changes.
 - Each app has its own local port: `crafthub port <app> <port>` moves it.
+- An app installed somewhere unusual, such as a portable app the ArtCraft launcher unpacked into a
+  folder of the person's choice: `crafthub app-folders add <folder>` (it looks in the folders
+  inside it too), then `crafthub setup`.
 - A fork or custom build of an app: `crafthub add <id> --cli <path to its command-line tool>`.
 - Every command: `crafthub --help`, and `crafthub <command> --help`.
 "#,

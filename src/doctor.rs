@@ -300,7 +300,10 @@ fn program(app: &App, out: &mut Vec<String>, checks: &mut Vec<Check>, todo: &mut
         }
         None => {
             out.push(format!("[XX]  Program   the command-line tool of {} was not found", app.name));
-            todo.push(format!("Install or update {} (the ArtCraft launcher does it), or point the hub at it: crafthub add {} --cli <path>.", app.name, app.id));
+            todo.push(format!(
+                "Install or update {} (the ArtCraft launcher does it). If it is a portable app, or installed somewhere unusual, tell the hub the folder it is in: crafthub app-folders add <folder>.",
+                app.name
+            ));
             checks.push(Check::new(Topic::Program, "Program", Mark::Fail, "not found"));
         }
     }
