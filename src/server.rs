@@ -28,6 +28,7 @@ use crate::control::{self, Probe};
 use crate::logger::Logger;
 use crate::route;
 use crate::rpc::{self, clip, read_line};
+use crate::sync::lock;
 use crate::{files, orphans, proc, timefmt, token, VERSION};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -447,10 +448,6 @@ impl Activity {
         self.catch_up(now);
         (1..=ACTIVITY_MINUTES as u64).map(|back| self.counts[((self.minute + back) % ACTIVITY_MINUTES as u64) as usize]).collect()
     }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Blocks the signals that ask a server to stop, in this thread and every thread it starts after,

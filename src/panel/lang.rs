@@ -11,7 +11,7 @@
 //! `"registered by {what}"` translates "registered by crafthub.exe".
 
 use crafthub::config::Config;
-use crafthub::paths;
+use crafthub::{paths, sync};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::fmt::Display;
@@ -143,17 +143,17 @@ pub fn choose(code: &str) {
         patterns.sort_by_key(|pattern| std::cmp::Reverse(pattern.fixed));
         Catalog { code: code.to_string(), text: file.text, patterns, matched: Mutex::new(HashMap::new()) }
     });
-    *CURRENT.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = catalog;
+    *sync::write(&CURRENT) = catalog;
 }
 
 /// The code of the language the panel is in.
 pub fn current() -> String {
-    CURRENT.read().unwrap_or_else(|poisoned| poisoned.into_inner()).as_ref().map_or_else(|| "en".to_string(), |catalog| catalog.code.clone())
+    sync::read(&CURRENT).as_ref().map_or_else(|| "en".to_string(), |catalog| catalog.code.clone())
 }
 
 /// The panel's own text, in its language.
 pub fn text(english: &str) -> String {
-    let current = CURRENT.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let current = sync::read(&CURRENT);
     match current.as_ref().and_then(|catalog| catalog.text.get(english)) {
         Some(translation) if !translation.is_empty() => translation.clone(),
         _ => english.to_string(),
@@ -172,7 +172,7 @@ pub fn fill(text: &str, words: &[(&str, &dyn Display)]) -> String {
 /// Text from the hub, in the panel's language: translated as it is, or by a translation with
 /// words to fill in that it matches. As it was when there is none.
 pub fn any(english: &str) -> String {
-    let current = CURRENT.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let current = sync::read(&CURRENT);
     match current.as_ref() {
         Some(catalog) => catalog.any(english, 0),
         None => english.to_string(),
@@ -187,7 +187,7 @@ impl Catalog {
         if english.is_empty() || depth > 2 {
             return english.to_string();
         }
-        if let Some(done) = self.matched.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(english) {
+        if let Some(done) = sync::lock(&self.matched).get(english) {
             return done.clone();
         }
         let translated = self
@@ -201,7 +201,7 @@ impl Catalog {
                 Some(fill(&pattern.translation, &words))
             })
             .unwrap_or_else(|| english.to_string());
-        let mut matched = self.matched.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut matched = sync::lock(&self.matched);
         // Text with numbers in it is endless: start over now and then.
         if matched.len() > 4096 {
             matched.clear();

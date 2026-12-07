@@ -10,7 +10,7 @@
 //! passed over for the next one. The snapshot ships with the hub and the extra apps are the hub's
 //! own, so neither has a signature.
 
-use crate::{files, paths, proc};
+use crate::{files, paths, proc, sync};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use ed25519_dalek::{Signature, VerifyingKey};
@@ -211,7 +211,7 @@ fn checked(file: &Path, signature: Option<&Path>, key: &VerifyingKey, check: imp
 
     let stamps = (paths::file_stamp(file)?, signature.and_then(paths::file_stamp));
     let key = key.to_bytes();
-    let mut seen = SEEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut seen = sync::lock(&SEEN);
     if let Some(copy) = seen.iter().find(|copy| copy.file == file && copy.stamps == stamps && copy.key == key) {
         return Some(copy.outcome.clone());
     }

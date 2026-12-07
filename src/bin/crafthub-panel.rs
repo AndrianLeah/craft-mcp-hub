@@ -19,7 +19,7 @@ use eframe::egui::{self, pos2, vec2, Align, Color32, CornerRadius, FontId, Layou
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -45,6 +45,7 @@ use theme::th;
 mod model;
 #[path = "../panel/overview.rs"]
 mod overview;
+use crafthub::sync::lock;
 use overview::Tab;
 
 // ---------------------------------------------------------------- look
@@ -459,10 +460,6 @@ enum Job {
     LookAgain,
     SetClient(&'static str, bool),
     Uninstall,
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Names in a sentence: "Codex", "Codex and Cursor", "Codex, Cursor and VS Code".

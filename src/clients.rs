@@ -15,7 +15,7 @@
 //! untouched when they can't be parsed.
 
 use crate::config::{Config, CustomClient};
-use crate::{files, paths, proc, timefmt};
+use crate::{files, paths, proc, sync, timefmt};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -228,7 +228,7 @@ pub fn is_built_in(id: &str) -> bool {
 /// the life of the process; the same description always gives the same client.
 fn custom(id: &str, described: &CustomClient) -> &'static Client {
     static KNOWN: Mutex<Vec<(String, CustomClient, &'static Client)>> = Mutex::new(Vec::new());
-    let mut known = KNOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut known = sync::lock(&KNOWN);
     if let Some((_, _, client)) = known.iter().find(|(known_id, known_as, _)| known_id == id && known_as == described) {
         return client;
     }
@@ -507,7 +507,7 @@ impl Client {
 
         let file = self.settings_file();
         let Some(stamp) = paths::file_stamp(&file) else { return (!file.exists()).then(Map::new) };
-        let mut cache = CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut cache = sync::lock(&CACHE);
         let cache = cache.get_or_insert_with(HashMap::new);
         if let Some((cached_stamp, servers)) = cache.get(&file) {
             if *cached_stamp == stamp {

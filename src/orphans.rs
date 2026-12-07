@@ -9,7 +9,7 @@
 
 #[cfg(unix)]
 mod unix {
-    use crate::{files, paths, proc};
+    use crate::{files, paths, proc, sync};
     use std::path::{Path, PathBuf};
     use std::sync::Mutex;
     use std::time::Duration;
@@ -44,7 +44,7 @@ mod unix {
     }
 
     pub fn note(app: &str, pid: u32, program: &str) {
-        let _one_at_a_time = FILE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _one_at_a_time = sync::lock(&FILE);
         let file = file(app);
         let mut engines = read(&file);
         engines.retain(|(noted, _)| *noted != pid);
@@ -53,7 +53,7 @@ mod unix {
     }
 
     pub fn forget(app: &str, pid: u32) {
-        let _one_at_a_time = FILE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _one_at_a_time = sync::lock(&FILE);
         let file = file(app);
         let mut engines = read(&file);
         engines.retain(|(noted, _)| *noted != pid);
@@ -61,7 +61,7 @@ mod unix {
     }
 
     pub fn end_left(app: &str) -> Vec<u32> {
-        let _one_at_a_time = FILE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _one_at_a_time = sync::lock(&FILE);
         let file = file(app);
         let engines = read(&file);
         if engines.is_empty() {
