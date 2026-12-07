@@ -249,9 +249,14 @@ fn main() -> ExitCode {
 }
 
 fn done(outcome: Result<(), String>, message: &str) -> bool {
+    report(outcome.map(|()| message.to_string()))
+}
+
+/// Says how it went: what was done on stdout, or why not on stderr. Returns whether it worked.
+fn report(outcome: Result<String, String>) -> bool {
     match outcome {
-        Ok(()) => {
-            println!("{message}");
+        Ok(said) => {
+            println!("{said}");
             true
         }
         Err(why) => {
@@ -324,20 +329,14 @@ fn apps_found(found: &[String]) -> String {
 
 fn app_folders(action: Option<FolderAction>) -> bool {
     match action {
-        Some(FolderAction::Add { folder }) => match hub::add_app_folder(&folder) {
-            Ok(found) => {
-                let full = std::path::absolute(&folder).map_or(folder.clone(), |full| full.display().to_string());
-                println!("{full}: the hub looks for apps there too. Found: {}.", apps_found(&found));
-                if !found.is_empty() {
-                    println!("`crafthub setup` adds and turns on the ones that aren't in the hub yet.");
-                }
-                true
+        Some(FolderAction::Add { folder }) => report(hub::add_app_folder(&folder).map(|found| {
+            let full = std::path::absolute(&folder).map_or(folder.clone(), |full| full.display().to_string());
+            let mut said = format!("{full}: the hub looks for apps there too. Found: {}.", apps_found(&found));
+            if !found.is_empty() {
+                said.push_str("\n`crafthub setup` adds and turns on the ones that aren't in the hub yet.");
             }
-            Err(why) => {
-                eprintln!("{why}");
-                false
-            }
-        },
+            said
+        })),
         Some(FolderAction::Remove { folder }) => done(hub::remove_app_folder(&folder), &format!("{folder}: no longer looked in for apps")),
         None => {
             let folders = Hub::load().config.app_folders;
@@ -448,22 +447,17 @@ fn update_check_now() -> bool {
         println!("The update check is turned off (CRAFTHUB_NO_UPDATE_CHECK).");
         return true;
     }
-    match update_check::newer(true) {
-        Ok(Some(newer)) => {
-            println!("Craft MCP Hub {} is available (this is {}).", newer.version, crafthub::VERSION);
-            println!("What's new: {}", newer.url);
-            println!("To update, run the install command again:\n  {}", update_check::how_to_update());
-            true
-        }
-        Ok(None) => {
-            println!("Craft MCP Hub {} is the latest version.", crafthub::VERSION);
-            true
-        }
-        Err(why) => {
-            eprintln!("Could not check for a newer version: {why}");
-            false
-        }
-    }
+    report(match update_check::newer(true) {
+        Ok(Some(newer)) => Ok(format!(
+            "Craft MCP Hub {} is available (this is {}).\nWhat's new: {}\nTo update, run the install command again:\n  {}",
+            newer.version,
+            crafthub::VERSION,
+            newer.url,
+            update_check::how_to_update()
+        )),
+        Ok(None) => Ok(format!("Craft MCP Hub {} is the latest version.", crafthub::VERSION)),
+        Err(why) => Err(format!("Could not check for a newer version: {why}")),
+    })
 }
 
 fn setup() -> bool {
@@ -612,21 +606,14 @@ fn set_client(id: &str, on: bool) -> bool {
     if !on {
         return done(hub::disable_client(id), &format!("{name}: disabled, the hub's servers were taken out of it."));
     }
-    match hub::enable_client(id) {
-        Ok(apps) => {
-            let restart = if clients::get(id).is_some_and(|client| client.needs_restart) { format!(" Restart {name} to load them.") } else { String::new() };
-            if apps.is_empty() {
-                println!("{name}: enabled. No app is on yet: `crafthub on <app>` registers one.");
-            } else {
-                println!("{name}: enabled, registered {}.{restart}", apps.join(", "));
-            }
-            true
+    report(hub::enable_client(id).map(|apps| {
+        let restart = if clients::get(id).is_some_and(|client| client.needs_restart) { format!(" Restart {name} to load them.") } else { String::new() };
+        if apps.is_empty() {
+            format!("{name}: enabled. No app is on yet: `crafthub on <app>` registers one.")
+        } else {
+            format!("{name}: enabled, registered {}.{restart}", apps.join(", "))
         }
-        Err(why) => {
-            eprintln!("{why}");
-            false
-        }
-    }
+    }))
 }
 
 fn add(id: &str, options: AddOptions, stay_off: bool) -> bool {
@@ -706,16 +693,7 @@ fn install_app(link: Option<&std::path::Path>) -> bool {
     } else {
         macapp::install(link).map(|bundle| format!("Installed {} (in Launchpad and Spotlight as \"{}\").", bundle.display(), macapp::APP_NAME))
     };
-    match installed {
-        Ok(said) => {
-            println!("{said}");
-            true
-        }
-        Err(why) => {
-            eprintln!("{why}");
-            false
-        }
-    }
+    report(installed)
 }
 
 fn uninstall_hub(yes: bool) -> bool {
