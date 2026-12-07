@@ -36,15 +36,21 @@ pub fn write_atomic(path: &Path, content: &[u8]) -> io::Result<()> {
     written
 }
 
-fn write_private(file: &Path, content: &[u8]) -> io::Result<()> {
-    let mut options = OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+/// Options for opening a file that only the user may read: callers say how it is opened.
+pub fn private_options() -> OpenOptions {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
+        let mut options = OpenOptions::new();
         options.mode(0o600);
+        options
     }
-    let mut file = options.open(file)?;
+    #[cfg(not(unix))]
+    OpenOptions::new()
+}
+
+fn write_private(file: &Path, content: &[u8]) -> io::Result<()> {
+    let mut file = private_options().write(true).create(true).truncate(true).open(file)?;
     file.write_all(content)?;
     file.sync_all()
 }
@@ -64,6 +70,17 @@ pub fn create_private_dir(dir: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_opened_privately_is_the_user_s_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let file = std::env::temp_dir().join(format!("crafthub-private-test-{}", std::process::id()));
+        let _ = fs::remove_file(&file);
+        private_options().write(true).create_new(true).open(&file).unwrap();
+        assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        let _ = fs::remove_file(&file);
+    }
 
     #[test]
     fn a_read_only_file_is_left_alone() {

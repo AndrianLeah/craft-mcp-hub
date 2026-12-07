@@ -3,7 +3,7 @@
 //! The servers listen on 127.0.0.1, which any local program can reach, and a web page can make a
 //! browser post to it. The token (a file only this user can read) keeps both out.
 
-use crate::paths;
+use crate::{files, paths};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::sync::OnceLock;
@@ -52,14 +52,7 @@ fn replace(token: &str) -> Option<String> {
         // read it), then put in its place in one step: no moment without a token file.
         let temp = file.with_extension("new");
         let _ = fs::remove_file(&temp);
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut written = options.open(&temp).ok()?;
+        let mut written = files::private_options().write(true).create_new(true).open(&temp).ok()?;
         written.write_all(token.as_bytes()).ok()?;
         drop(written);
         fs::rename(&temp, &file).ok()?;
@@ -83,14 +76,7 @@ fn load_or_create() -> String {
         }
     }
     let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    match options.open(paths::token_file()) {
+    match files::private_options().write(true).create_new(true).open(paths::token_file()) {
         Ok(mut file) => {
             let _ = file.write_all(token.as_bytes());
             token
