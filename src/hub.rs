@@ -1685,23 +1685,18 @@ custom = true
 
     /// FigCraft's live server, as the hub resolves it, with its desktop app at `/apps/figcraft`.
     fn figcraft_live(roots: Option<Vec<String>>) -> App {
-        let profile = profiles::builtin("figcraft").unwrap().clone();
+        let base = app_with("figcraft", roots);
         App {
             id: "figcraft-live".into(),
             name: "FigCraft Live".into(),
-            tagline: String::new(),
-            origin: Origin::Official,
-            color: [0, 0, 0],
-            cli: Some(vec!["figcraft-cli".into()]),
-            fetchable: false,
             port: 7905,
-            configured: true,
-            idle_stop: None,
-            quiet_stop: None,
-            roots,
-            save_root: None,
-            live: Some(Live { base: "figcraft".into(), control: 7705, desktop: Some(vec!["/apps/figcraft".into()]), attach: profile.live.clone().unwrap() }),
-            profile,
+            live: Some(Live {
+                base: "figcraft".into(),
+                control: 7705,
+                desktop: Some(vec!["/apps/figcraft".into()]),
+                attach: base.profile.live.clone().unwrap(),
+            }),
+            ..base
         }
     }
 
@@ -1777,21 +1772,11 @@ custom = true
     #[test]
     fn an_idle_engine_is_ready_for_the_next_session() {
         let app = App {
-            id: "gridcraft".into(),
             name: "GridCraft".into(),
-            tagline: String::new(),
-            origin: Origin::Official,
-            color: [0, 0, 0],
-            cli: Some(vec!["gridcraft-cli".into()]),
-            fetchable: false,
-            profile: profiles::builtin("gridcraft").unwrap().clone(),
             port: 7803,
-            configured: true,
             idle_stop: Some(Duration::from_secs(600)),
             quiet_stop: Some(Duration::from_secs(1800)),
-            roots: None,
-            save_root: None,
-            live: None,
+            ..app_with("gridcraft", None)
         };
         let engine = control::EngineStatus {
             state: "idle".into(),
@@ -1831,21 +1816,11 @@ custom = true
     #[test]
     fn an_app_whose_sessions_work_on_private_engines_says_so() {
         let app = App {
-            id: "vectorcraft".into(),
             name: "VectorCraft".into(),
-            tagline: String::new(),
-            origin: Origin::Official,
-            color: [0, 0, 0],
-            cli: Some(vec!["vectorcraft-cli".into()]),
-            fetchable: false,
-            profile: profiles::builtin("vectorcraft").unwrap().clone(),
             port: 7802,
-            configured: true,
             idle_stop: Some(Duration::from_secs(600)),
             quiet_stop: Some(Duration::from_secs(1800)),
-            roots: None,
-            save_root: None,
-            live: None,
+            ..app_with("vectorcraft", None)
         };
         let command = proc::display_command(&app.engine_command().unwrap());
         let private = |name: &str, pid: u32| control::WorkspaceStatus { name: name.into(), state: "ready".into(), pid, sessions: 1, ..Default::default() };
