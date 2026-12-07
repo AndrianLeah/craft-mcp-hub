@@ -4,7 +4,7 @@
 //! for good, another session hurt, an answer to a request the client gave up on.
 
 use crate::scenarios::Test;
-use crate::support::{arg, kill_hard, port_in_use, wait_for, Session, TestHub, DEADLINE};
+use crate::support::{kill_hard, port_in_use, use_test_client, wait_for, Session, TestHub, DEADLINE};
 use serde_json::{json, Value};
 use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
@@ -46,16 +46,6 @@ fn log(hub: &TestHub, name: &str) -> String {
 /// How many times a server for the stand-in app started in this test's hub, as its log says.
 fn server_starts(hub: &TestHub) -> usize {
     log(hub, "fake").lines().filter(|line| line.contains(" started on 127.0.0.1:")).count()
-}
-
-/// Has the hub register its apps with an AI client of the test's own, instead of the real ones,
-/// so that an app turned on is registered somewhere, as the bridge checks before starting a server.
-fn use_test_client(hub: &TestHub) {
-    let client_file = hub.user.join("e2e-client").join("mcp.json");
-    fs::create_dir_all(client_file.parent().unwrap()).unwrap();
-    hub.run(&["clients", "off", "claude-code"]);
-    hub.run(&["clients", "add", "e2e", "--file", arg(&client_file)]);
-    hub.run(&["clients", "on", "e2e"]);
 }
 
 /// Calls echo until the session works again: while its bridge reconnects, a request is told to

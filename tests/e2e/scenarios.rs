@@ -1,7 +1,7 @@
 //! The tests: what an AI client and the person using the hub see, through `crafthub serve` and
 //! `crafthub connect` as clients use them.
 
-use crate::support::{alive, arg, kill_hard, port_in_use, wait_for, wait_gone, Raw, Session, TestHub};
+use crate::support::{alive, arg, kill_hard, port_in_use, servers_in, use_test_client, wait_for, wait_gone, Raw, Session, TestHub};
 use serde_json::{json, Value};
 use std::fs;
 use std::thread;
@@ -78,12 +78,6 @@ fn a_tool_that_outlives_its_app_does_not_reopen_it_for_lists() {
     assert_eq!(content(&echoed)["text"], "back", "{echoed}");
     assert_eq!(hub.app_starts().len(), 2);
     assert_eq!(hub.engine_starts().len(), 1);
-}
-
-/// The servers in the test client's settings file.
-fn servers_in(file: &std::path::Path) -> Value {
-    let text = fs::read_to_string(file).unwrap_or_default();
-    serde_json::from_str::<Value>(&text).unwrap_or_else(|e| panic!("not JSON ({e}): {text}"))["mcpServers"].clone()
 }
 
 fn a_live_server_is_turned_on_and_off_on_its_own() {
@@ -623,17 +617,6 @@ fn zed_settings_keep_their_comments() {
     let off = fs::read_to_string(&file).unwrap();
     assert!(!off.contains("\"fake\""), "{off}");
     assert!(off.starts_with("// Zed settings\n") && off.contains("\"ui_font_size\": 16, // big"), "{off}");
-}
-
-/// Has the hub register its apps with an AI client of the test's own, instead of the real ones.
-/// Returns that client's settings file.
-fn use_test_client(hub: &TestHub) -> std::path::PathBuf {
-    let client_file = hub.user.join("e2e-client").join("mcp.json");
-    fs::create_dir_all(client_file.parent().unwrap()).unwrap();
-    hub.run(&["clients", "off", "claude-code"]);
-    hub.run(&["clients", "add", "e2e", "--file", arg(&client_file)]);
-    hub.run(&["clients", "on", "e2e"]);
-    client_file
 }
 
 /// A request over a connection of its own, without the bridge and without initializing.

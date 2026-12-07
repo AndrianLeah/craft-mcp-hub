@@ -652,3 +652,21 @@ impl Raw {
         }
     }
 }
+
+/// Has the hub register its apps with an AI client of the test's own, instead of the real ones,
+/// so that an app turned on is registered somewhere, as the bridge checks before starting a server.
+/// Returns that client's settings file.
+pub fn use_test_client(hub: &TestHub) -> PathBuf {
+    let client_file = hub.user.join("e2e-client").join("mcp.json");
+    fs::create_dir_all(client_file.parent().unwrap()).unwrap();
+    hub.run(&["clients", "off", "claude-code"]);
+    hub.run(&["clients", "add", "e2e", "--file", arg(&client_file)]);
+    hub.run(&["clients", "on", "e2e"]);
+    client_file
+}
+
+/// The servers in a JSON client's settings file.
+pub fn servers_in(file: &Path) -> Value {
+    let text = fs::read_to_string(file).unwrap_or_default();
+    serde_json::from_str::<Value>(&text).unwrap_or_else(|e| panic!("not JSON ({e}): {text}"))["mcpServers"].clone()
+}
