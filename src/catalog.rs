@@ -20,8 +20,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
-pub const CATALOG_URL: &str = "https://getartcraft.com/launcher-catalog.toml";
-pub const SIGNATURE_URL: &str = "https://getartcraft.com/launcher-catalog.toml.sig";
+const CATALOG_URL: &str = "https://getartcraft.com/launcher-catalog.toml";
+const SIGNATURE_URL: &str = "https://getartcraft.com/launcher-catalog.toml.sig";
 const SNAPSHOT: &str = include_str!("../assets/catalog.toml");
 const EXTRA: &str = include_str!("../assets/extra-apps.toml");
 

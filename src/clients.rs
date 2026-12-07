@@ -309,7 +309,7 @@ pub fn enabled(config: &Config) -> Vec<&'static Client> {
 // ---------------------------------------------------------------- where the settings are
 
 /// Claude Code's user settings file.
-pub fn claude_config_file() -> PathBuf {
+fn claude_config_file() -> PathBuf {
     match std::env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()) {
         Some(dir) => PathBuf::from(dir).join(".claude.json"),
         None => paths::home_dir().join(".claude.json"),
@@ -414,7 +414,7 @@ fn newest_below(base: &Path, depth: usize, name: &str) -> Option<PathBuf> {
 
 /// Claude Code's command-line program: on PATH, in its usual install folders, or the copy that
 /// ships inside the Claude desktop app.
-pub fn find_claude() -> Option<PathBuf> {
+fn find_claude() -> Option<PathBuf> {
     if let Some(given) = std::env::var_os("CRAFTHUB_CLAUDE").filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(given));
     }

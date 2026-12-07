@@ -256,7 +256,7 @@ impl App {
 
 /// The control token a live server gives its desktop app and the tool in their environment: the
 /// one in its file, or a new one, 64 hex characters, kept there (private) for the next time.
-pub fn live_token(base: &str) -> Option<String> {
+fn live_token(base: &str) -> Option<String> {
     token_in(&live_token_file(base))
 }
 
@@ -274,7 +274,7 @@ fn token_in(file: &Path) -> Option<String> {
 }
 
 /// Where a live server keeps the control token of its desktop app (the app makes it when missing).
-pub fn live_token_file(base: &str) -> PathBuf {
+fn live_token_file(base: &str) -> PathBuf {
     paths::live_dir().join(format!("{base}.token"))
 }
 
@@ -476,7 +476,7 @@ impl AppState {
     }
 }
 
-pub fn short_error(error: &str) -> &'static str {
+fn short_error(error: &str) -> &'static str {
     if error.contains("already open") {
         "library open elsewhere"
     } else if error.contains("Could not start the engine") {
@@ -675,7 +675,7 @@ fn without_drives(command: &str, flag: &str) -> String {
 
 /// What an idle engine is, in a sentence. A server whose engine stopped with no session connected
 /// exits, so the sessions that stopped sending requests are the ones it stopped for.
-pub fn idle_tip(status: &Status) -> String {
+fn idle_tip(status: &Status) -> String {
     let limit = if status.sessions > 0 { status.engine.quiet_stop } else { status.engine.idle_stop };
     let after = timefmt::span(Duration::from_secs(limit));
     format!("The server is running; its engine was stopped after {after} with no request, to free its memory. The next request starts it again.")
@@ -928,7 +928,7 @@ pub fn update_tool(id: &str) -> Result<bool, String> {
 }
 
 /// Starts the app's server (restarting one that runs with other settings) and waits for its engine.
-pub fn start_server(app: &App) -> Result<(), String> {
+fn start_server(app: &App) -> Result<(), String> {
     if app.engine_command().is_none() {
         return Err(format!("{} is not installed.", app.name));
     }

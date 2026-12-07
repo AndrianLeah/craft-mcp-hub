@@ -32,7 +32,7 @@ pub fn roots_list(folders: &[String]) -> Value {
 
 /// A folder as a `file://` URI: `/home/me/Photos` is `file:///home/me/Photos`, `C:\Users\me` is
 /// `file:///C:/Users/me` and `\\server\share` is `file://server/share`.
-pub fn file_uri(path: &str) -> String {
+fn file_uri(path: &str) -> String {
     file_uri_on(path, cfg!(windows))
 }
 
