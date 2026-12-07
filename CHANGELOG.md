@@ -1,7 +1,9 @@
 # Changelog
 
-## 1.0.1
+## 1.1.0
 
+- **Portable apps, and apps installed anywhere.** The ArtCraft launcher can unpack the apps as portable apps, in a folder you choose, where the hub didn't look ([#40](https://github.com/AndrianLeah/craft-mcp-hub/issues/40)). Now you can tell it where: **Look in a folder…** under the apps not installed, in the hub's **···** menu, or on the screen that says no app was found, or `crafthub app-folders add <folder>`. The hub looks in each folder you add, and in the folders inside it, three levels down, before the places apps are installed in; it says which apps it found there. An app found there runs from there. `crafthub app-folders` lists the folders with the apps in each, and `remove` takes one away.
+- **Everything that can be clicked looks it.** Links such as *Refresh the list*, buttons, tabs and menu items show a hand under the mouse pointer, and screen readers call the links links.
 - **Apps you uninstall leave the panel.** An app uninstalled after it was added to the hub stayed among the ready apps, with a *Turn off* button, as if nothing had changed. Now it waits with the apps not installed, on the overview and in Details, and comes back as it was if you install it again. One uninstalled while it was on, that an AI client still has, is shown as something to fix ("TextureCraft is uninstalled but still in Claude Desktop"), with *Turn off* to take it out of that client, as its chats there can't start it; `crafthub list` says so too, with the command to run. *Turn all on* no longer counts apps that are gone.
 
 ## 1.0.0
