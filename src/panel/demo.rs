@@ -1,0 +1,709 @@
+use super::*;
+use crafthub::config::{AppConfig, Config, LiveConfig};
+use crafthub::control::Status;
+
+/// An app as a scene has it.
+#[derive(Clone, Copy)]
+struct Made {
+    id: &'static str,
+    /// Another id, for a second row of the same app.
+    alias: Option<&'static str>,
+    port: u16,
+    /// The folders it may use: none chosen, or these (none at all for any file).
+    roots: Option<&'static [&'static str]>,
+    /// Give it folders even though its profile has none.
+    confinable: bool,
+    kind: StateKind,
+    detail: &'static str,
+    tip: &'static str,
+    sessions: usize,
+    library: Option<&'static str>,
+    stale: bool,
+    missing_from: &'static [&'static str],
+    /// Uninstalled (`kind` NotInstalled) while it was on: the clients that still have it.
+    left_in: &'static [&'static str],
+    free_port: Option<u16>,
+    /// What a check found: whether it answered, in a few words.
+    check: Option<(bool, &'static str)>,
+    /// The row is the app's live server, with this control port; `port` is the live server's.
+    live: Option<u16>,
+    /// Its chats on the shared engine (or in the window): the client's name as it gives it,
+    /// whether it is working, and the seconds since its last request.
+    chats: &'static [(&'static str, bool, u64)],
+    /// The chats on a private engine of its own, `w1`.
+    private: &'static [(&'static str, bool, u64)],
+    /// The shape of its work in the last hour: `busy`, `steady`, `earlier`, `crashed`, or none.
+    activity: &'static str,
+    /// How long its engine has run, in minutes.
+    minutes: u64,
+}
+
+const APP: Made = Made {
+    id: "",
+    alias: None,
+    port: 0,
+    roots: None,
+    confinable: false,
+    kind: StateKind::On,
+    detail: "",
+    tip: "",
+    sessions: 0,
+    library: None,
+    stale: false,
+    missing_from: &[],
+    left_in: &[],
+    free_port: None,
+    check: None,
+    live: None,
+    chats: &[],
+    private: &[],
+    activity: "",
+    minutes: 0,
+};
+
+const CLAUDE_CODE: &str = "claude-code 2.1.4";
+const CLAUDE_DESKTOP: &str = "claude-ai 0.14.10";
+const CODEX: &str = "codex-mcp-client 0.46.0";
+const VS_CODE: &str = "Visual Studio Code 1.105.0";
+const CURSOR: &str = "cursor-vscode 1.7.0";
+
+const PICTURES: Option<&[&str]> = Some(&["C:\\Users\\Public\\Pictures"]);
+const DOCUMENTS: Option<&[&str]> = Some(&["C:\\Users\\Public\\Documents"]);
+const DESKTOP: Option<&[&str]> = Some(&["C:\\Users\\Public\\Desktop\\Designs"]);
+const MUSIC: Option<&[&str]> = Some(&["C:\\Users\\Public\\Music"]);
+const NEW: Made = Made { kind: StateKind::New, detail: "installed, not added yet", ..APP };
+
+/// Two apps uninstalled after they were added: one no AI client has any more, one Claude
+/// Desktop still has.
+const UNINSTALLED: &[Made] = &[
+    Made { id: "photocraft", port: 7801, roots: PICTURES, sessions: 1, chats: &[(CLAUDE_CODE, true, 0)], activity: "busy", minutes: 12, ..APP },
+    Made { id: "vectorcraft", port: 7802, kind: StateKind::Off, ..APP },
+    Made { id: "cadcraft", port: 7816, kind: StateKind::NotInstalled, detail: "its command-line tool is gone", ..APP },
+    Made {
+        id: "texturecraft",
+        port: 7817,
+        kind: StateKind::NotInstalled,
+        detail: "its command-line tool is gone, but it is still in Claude Desktop: `crafthub off texturecraft` takes it out",
+        left_in: &["Claude Desktop"],
+        ..APP
+    },
+];
+
+/// A busy afternoon: three assistants in four apps, one app that failed and one that isn't in
+/// every assistant yet.
+const MAIN: &[Made] = &[
+    Made {
+        id: "photocraft",
+        port: 7801,
+        roots: PICTURES,
+        sessions: 3,
+        chats: &[(CLAUDE_CODE, true, 0), (CLAUDE_DESKTOP, true, 0)],
+        private: &[(CODEX, false, 300)],
+        activity: "busy",
+        minutes: 52,
+        ..APP
+    },
+    Made { id: "figcraft", port: 7805, roots: DESKTOP, sessions: 1, chats: &[(CLAUDE_CODE, false, 420)], activity: "earlier", minutes: 64, ..APP },
+    Made { id: "figcraft", live: Some(7705), port: 7905, sessions: 1, chats: &[(CLAUDE_DESKTOP, false, 300)], activity: "earlier", minutes: 40, ..APP },
+    Made { id: "solidcraft", port: 7812, sessions: 1, chats: &[(CODEX, true, 0)], activity: "steady", minutes: 21, ..APP },
+    Made {
+        id: "wordcraft",
+        port: 7806,
+        roots: DOCUMENTS,
+        sessions: 1,
+        chats: &[(CLAUDE_CODE, true, 0)],
+        missing_from: &["Codex"],
+        activity: "busy",
+        minutes: 14,
+        ..APP
+    },
+    Made {
+        id: "pdfcraft",
+        port: 7804,
+        roots: DOCUMENTS,
+        kind: StateKind::Error,
+        tip: "The engine exits at once: see Diagnose.",
+        sessions: 1,
+        chats: &[(CLAUDE_CODE, false, 120)],
+        activity: "crashed",
+        ..APP
+    },
+    Made { id: "vectorcraft", port: 7802, roots: DOCUMENTS, kind: StateKind::Ready, ..APP },
+    Made { id: "lightcraft", port: 7803, kind: StateKind::Off, ..APP },
+    Made { id: "gridcraft", port: 7808, ..NEW },
+];
+
+/// A busy day for every app and five assistants: how the map holds up with many lines.
+const MANY: &[Made] = &[
+    Made {
+        id: "photocraft",
+        port: 7801,
+        sessions: 3,
+        chats: &[(CLAUDE_CODE, true, 0), (CLAUDE_DESKTOP, true, 0), (CURSOR, false, 200)],
+        activity: "busy",
+        minutes: 70,
+        ..APP
+    },
+    Made { id: "vectorcraft", port: 7802, sessions: 2, chats: &[(CLAUDE_CODE, true, 0), (VS_CODE, false, 600)], activity: "steady", minutes: 44, ..APP },
+    Made { id: "filmcraft", port: 7811, sessions: 1, chats: &[(CODEX, true, 0)], activity: "busy", minutes: 12, ..APP },
+    Made {
+        id: "lightcraft",
+        port: 7803,
+        sessions: 1,
+        chats: &[(CLAUDE_DESKTOP, false, 900)],
+        library: Some("D:\\Photos\\Holidays 2026"),
+        activity: "earlier",
+        minutes: 33,
+        ..APP
+    },
+    Made { id: "pdfcraft", port: 7804, sessions: 2, chats: &[(CLAUDE_CODE, true, 0), (CODEX, false, 60)], activity: "busy", minutes: 25, ..APP },
+    Made { id: "effectcraft", port: 7813, sessions: 1, chats: &[(VS_CODE, true, 0)], activity: "steady", minutes: 9, ..APP },
+    Made { id: "designcraft", port: 7809, sessions: 2, chats: &[(CLAUDE_CODE, false, 300), (CURSOR, true, 0)], activity: "earlier", minutes: 51, ..APP },
+    Made { id: "figcraft", port: 7805, sessions: 2, chats: &[(CLAUDE_CODE, true, 0), (CODEX, true, 0)], activity: "busy", minutes: 80, ..APP },
+    Made {
+        id: "figcraft",
+        live: Some(7705),
+        port: 7905,
+        kind: StateKind::Error,
+        tip: "The app closed while it was in use.",
+        sessions: 1,
+        chats: &[(CLAUDE_DESKTOP, false, 30)],
+        ..APP
+    },
+    Made { id: "wordcraft", port: 7806, sessions: 2, chats: &[(CLAUDE_DESKTOP, true, 0), (VS_CODE, false, 120)], activity: "busy", minutes: 18, ..APP },
+    Made { id: "soundcraft", port: 7810, sessions: 1, chats: &[(CURSOR, false, 400)], activity: "earlier", minutes: 40, ..APP },
+    Made { id: "deckcraft", port: 7807, sessions: 1, chats: &[(CLAUDE_CODE, true, 0)], activity: "steady", minutes: 6, ..APP },
+    Made { id: "gridcraft", port: 7808, sessions: 2, chats: &[(CODEX, true, 0), (CLAUDE_DESKTOP, false, 240)], activity: "busy", minutes: 15, ..APP },
+    Made { id: "solidcraft", port: 7812, sessions: 1, chats: &[(CURSOR, true, 0)], activity: "steady", minutes: 22, ..APP },
+    Made { id: "anicraft", port: 7814, kind: StateKind::Ready, ..APP },
+    Made { id: "cadcraft", port: 7815, kind: StateKind::Off, ..APP },
+];
+
+/// The same apps with nobody using them.
+/// One engine that many chats connected to, most of them only connected, as AI clients connect
+/// to every app they know: their names must keep to their column.
+const CROWDED: &[Made] = &[
+    Made {
+        id: "figcraft",
+        port: 7805,
+        roots: DESKTOP,
+        sessions: 8,
+        chats: &[
+            (CLAUDE_DESKTOP, false, u64::MAX),
+            (CLAUDE_CODE, true, 0),
+            (CLAUDE_DESKTOP, false, u64::MAX),
+            (CODEX, false, u64::MAX),
+            (VS_CODE, false, u64::MAX),
+            (CLAUDE_DESKTOP, false, u64::MAX),
+            (CURSOR, false, u64::MAX),
+            (CLAUDE_CODE, false, u64::MAX),
+        ],
+        minutes: 18,
+        ..APP
+    },
+    Made { id: "photocraft", port: 7801, roots: PICTURES, kind: StateKind::Ready, ..APP },
+    Made { id: "wordcraft", port: 7806, roots: DOCUMENTS, sessions: 1, chats: &[(CLAUDE_DESKTOP, false, 7200)], ..APP },
+];
+
+const QUIET: &[Made] = &[
+    Made { id: "photocraft", port: 7801, roots: PICTURES, kind: StateKind::Ready, ..APP },
+    Made { id: "figcraft", port: 7805, roots: DESKTOP, kind: StateKind::Ready, ..APP },
+    Made { id: "wordcraft", port: 7806, roots: DOCUMENTS, sessions: 1, chats: &[(CLAUDE_DESKTOP, false, 7200)], ..APP },
+    Made { id: "vectorcraft", port: 7802, roots: DOCUMENTS, kind: StateKind::Ready, ..APP },
+    Made { id: "lightcraft", port: 7803, kind: StateKind::Off, ..APP },
+];
+
+const ROWS_1: &[Made] = &[
+    Made { id: "photocraft", port: 7801, roots: PICTURES, detail: "2 sessions", sessions: 2, check: Some((true, "24 tools, 180 ms")), ..APP },
+    Made { id: "vectorcraft", port: 7802, roots: DOCUMENTS, detail: "no sessions", check: Some((false, "no answer in 10 s")), ..APP },
+    Made { id: "pdfcraft", port: 7804, roots: DOCUMENTS, kind: StateKind::Ready, detail: "starts with the next session", ..APP },
+    Made { id: "wordcraft", port: 7806, roots: DOCUMENTS, kind: StateKind::Starting, detail: "the engine is getting ready", ..APP },
+    Made { id: "figcraft", port: 7805, roots: DESKTOP, kind: StateKind::Error, tip: "The engine exits at once: see Diagnose.", ..APP },
+    Made { id: "lightcraft", port: 7803, kind: StateKind::PortBusy, tip: "Port 7803 is used by another program.", free_port: Some(7811), ..APP },
+];
+
+const ROWS_2: &[Made] = &[
+    Made { id: "gridcraft", port: 7808, detail: "no sessions", stale: true, ..APP },
+    Made { id: "deckcraft", port: 7807, roots: DOCUMENTS, detail: "no sessions", missing_from: &["Codex"], ..APP },
+    Made {
+        id: "lightcraft",
+        alias: Some("lightcraft-holidays"),
+        port: 7803,
+        detail: "1 session",
+        sessions: 1,
+        library: Some("D:\\Photos\\Holidays 2026"),
+        ..APP
+    },
+    Made { id: "designcraft", port: 7809, roots: Some(&[]), confinable: true, kind: StateKind::Off, ..APP },
+    Made { id: "soundcraft", port: 7810, roots: MUSIC, confinable: true, kind: StateKind::Off, ..APP },
+    Made { id: "photocraft", alias: Some("photocraft-menu"), port: 7801, roots: PICTURES, detail: "2 sessions", sessions: 2, ..APP },
+];
+
+const LIVE: &[Made] = &[
+    Made { id: "photocraft", port: 7801, roots: PICTURES, sessions: 1, chats: &[(CLAUDE_CODE, true, 0)], activity: "busy", minutes: 35, ..APP },
+    Made { id: "figcraft", port: 7805, roots: DESKTOP, sessions: 1, chats: &[(CLAUDE_CODE, false, 600)], activity: "earlier", minutes: 80, ..APP },
+    Made { id: "figcraft", live: Some(7705), port: 7905, sessions: 1, chats: &[(CLAUDE_DESKTOP, true, 0)], activity: "steady", minutes: 22, ..APP },
+    Made { id: "wordcraft", port: 7806, roots: DOCUMENTS, sessions: 1, chats: &[(CODEX, false, 240)], activity: "earlier", minutes: 51, ..APP },
+    Made { id: "wordcraft", live: Some(7706), port: 7906, kind: StateKind::Ready, ..APP },
+    Made { id: "vectorcraft", port: 7802, roots: DOCUMENTS, kind: StateKind::Ready, ..APP },
+];
+
+const FOUND: &[Made] = &[
+    Made { id: "photocraft", port: 7801, ..NEW },
+    Made { id: "vectorcraft", port: 7802, ..NEW },
+    Made { id: "lightcraft", port: 7803, ..NEW },
+    Made { id: "pdfcraft", port: 7804, ..NEW },
+    Made { id: "figcraft", port: 7805, ..NEW },
+    Made { id: "wordcraft", port: 7806, ..NEW },
+    Made { id: "gridcraft", port: 7808, ..NEW },
+    Made { id: "shapecraft", port: 7821, ..NEW },
+];
+
+/// Apps in the catalog that the made-up computer doesn't have.
+const ABSENT: &[&str] = &[
+    "filmcraft",
+    "effectcraft",
+    "anicraft",
+    "cadcraft",
+    "texturecraft",
+    "materialcraft",
+    "solidcraft",
+    "mailcraft",
+    "craft-anything",
+    "figcraft",
+    "wordcraft",
+];
+
+fn label(kind: StateKind) -> &'static str {
+    match kind {
+        StateKind::NotInstalled => "Not installed",
+        StateKind::New => "New",
+        StateKind::Off => "Off",
+        StateKind::Other => "Other setup",
+        StateKind::Ready => "Ready",
+        StateKind::Starting => "Starting",
+        StateKind::On => "On",
+        StateKind::Error => "Error",
+        StateKind::PortBusy => "Port in use",
+    }
+}
+
+fn state(kind: StateKind) -> AppState {
+    AppState {
+        kind,
+        label: label(kind).to_string(),
+        detail: String::new(),
+        tip: String::new(),
+        library: None,
+        status: None,
+        stale: false,
+        partial: None,
+        missing_from: Vec::new(),
+        left_in: Vec::new(),
+    }
+}
+
+/// The work of the last hour, minute by minute, in a shape.
+fn activity(shape: &str, seed: u64) -> Vec<u32> {
+    let step = |state: u64| state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+    let mut state = step(seed);
+    (0..60)
+        .map(|minute| {
+            state = step(state);
+            let noise = 0.55 + (state >> 33) as f64 / (1u64 << 31) as f64 * 0.9;
+            let t = f64::from(minute) / 59.0;
+            let level = match shape {
+                "busy" => 2.0 + 10.0 * t.powf(1.5),
+                "steady" => 5.0,
+                "earlier" if t < 0.8 => 9.0 * (1.0 - (t - 0.45).abs() * 2.0).max(0.0),
+                "crashed" if minute < 57 => 3.0 + 6.0 * t,
+                _ => 0.0,
+            };
+            (level * noise).round() as u32
+        })
+        .collect()
+}
+
+/// What a made-up app's server says about itself.
+fn status(id: &str, made: &Made) -> Status {
+    use crafthub::control::{ChatStatus, EngineStatus, ProgramStatus, WorkspaceStatus};
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let chats = |list: &[(&str, bool, u64)]| {
+        list.iter().map(|(client, working, idle)| ChatStatus { client: client.to_string(), working: *working, idle_for: Some(*idle) }).collect::<Vec<_>>()
+    };
+    let pid = 3000 + u32::from(made.port) % 1000 * 7;
+    let workspaces = if made.private.is_empty() {
+        Vec::new()
+    } else {
+        let chats = chats(made.private);
+        vec![WorkspaceStatus {
+            name: "w1".to_string(),
+            state: "ready".to_string(),
+            pid: pid + 1096,
+            sessions: chats.len(),
+            chats,
+            memory: 236 << 20,
+            started_at: now.saturating_sub(8 * 60),
+            ..WorkspaceStatus::default()
+        }]
+    };
+    let failed = made.kind == StateKind::Error;
+    // Memory as the apps hold it, roughly; SolidCraft's engine starts a modelling kernel.
+    let memory = if failed { 0 } else { (180 + u64::from(made.port % 9) * 37) << 20 };
+    let programs = if id == "solidcraft" {
+        vec![ProgramStatus { pid: pid + 128, name: "solidcraft-kernel".to_string(), memory: 88 << 20, started_at: now.saturating_sub(made.minutes * 60) }]
+    } else {
+        Vec::new()
+    };
+    Status {
+        app: id.to_string(),
+        port: made.port,
+        pid,
+        started_at: now.saturating_sub(made.minutes * 60 + 4800),
+        engine: EngineStatus {
+            state: if failed { "failed" } else { "ready" }.to_string(),
+            pid: if failed { 0 } else { pid + 120 },
+            started_at: now.saturating_sub(made.minutes * 60),
+            memory,
+            programs,
+            ..EngineStatus::default()
+        },
+        memory: 6 << 20,
+        sessions: made.sessions,
+        chats: chats(made.chats),
+        activity: activity(made.activity, u64::from(made.port)),
+        workspaces,
+        ..Status::default()
+    }
+}
+
+/// The rows of the made-up apps, and of the ones the computer doesn't have.
+fn rows(made: &[Made], absent: &[&str]) -> Vec<Row> {
+    // The apps' names, taglines and colours come from the catalog; the rest is made up here.
+    let program = std::env::current_exe().unwrap_or_default().to_string_lossy().into_owned();
+    let mut config = Config::default();
+    for app in made.iter().filter(|app| app.live.is_none()) {
+        let saved = AppConfig {
+            port: app.port,
+            cli: vec![program.clone()],
+            roots: app.roots.map(|roots| roots.iter().map(|root| root.to_string()).collect()),
+            root_flags: app.confinable.then(|| vec!["--read-root".to_string(), "--write-root".to_string()]),
+            ..AppConfig::default()
+        };
+        config.apps.insert(app.id.to_string(), saved);
+    }
+    for app in made {
+        if let (Some(control), Some(saved)) = (app.live, config.apps.get_mut(app.id)) {
+            saved.live = Some(LiveConfig { port: app.port, control });
+        }
+    }
+    let hub = Hub { config, catalog: catalog::load() };
+    let mut rows: Vec<Row> = made
+        .iter()
+        .filter_map(|made| {
+            let id = if made.live.is_some() { hub::live_id(made.id) } else { made.id.to_string() };
+            let mut app = hub.app(&id)?;
+            app.configured = made.kind != StateKind::New;
+            if let Some(alias) = made.alias {
+                app.id = alias.to_string();
+            }
+            let mut state = state(made.kind);
+            state.detail = made.detail.to_string();
+            state.tip = made.tip.to_string();
+            state.library = made.library.map(str::to_string);
+            state.stale = made.stale;
+            state.missing_from = made.missing_from.to_vec();
+            state.left_in = made.left_in.to_vec();
+            if made.kind == StateKind::NotInstalled {
+                (app.cli, app.fetchable) = (None, false);
+            }
+            if made.kind == StateKind::On || made.live.is_some() || !made.chats.is_empty() {
+                state.status = Some(status(&app.id, made));
+            }
+            let live_set_up = made.live.is_none() && hub.config.apps.get(made.id).is_some_and(|saved| saved.live.is_some());
+            Some(Row { app, state, free_port: made.free_port, live_set_up })
+        })
+        .collect();
+    let plain = Hub { config: Config::default(), catalog: catalog::load() };
+    for id in absent {
+        if let Some(mut app) = plain.app(id) {
+            (app.cli, app.fetchable, app.configured) = (None, false, false);
+            rows.push(Row { app, state: state(StateKind::NotInstalled), free_port: None, live_set_up: false });
+        }
+    }
+    rows
+}
+
+/// The panel as the scene shows it.
+pub(super) fn shared(scene: &str) -> Shared {
+    let (made, absent): (&[Made], &[&str]) = match scene {
+        "rows-1" => (ROWS_1, &[]),
+        "rows-2" => (ROWS_2, ABSENT),
+        "first-run-looking" => (&[], &[]),
+        "first-run-none" => (&[], ABSENT),
+        "first-run-found" => (FOUND, &[]),
+        "live" => (LIVE, &[]),
+        "quiet" => (QUIET, ABSENT),
+        "many" | "many-details" => (MANY, &[]),
+        "crowded" => (CROWDED, &[]),
+        "uninstalled" => (UNINSTALLED, &["filmcraft", "anicraft"]),
+        _ => (MAIN, ABSENT),
+    };
+    let checks = made
+        .iter()
+        .filter_map(|made| {
+            let (ok, short) = made.check?;
+            let short = lang::any(short);
+            Some((made.id.to_string(), CheckResult { ok, short: short.clone(), text: short, at: Instant::now() }))
+        })
+        .collect();
+    let busy = match scene {
+        "rows-2" => {
+            Some(Busy { text: tr!("Turning on {name}…", name = "SoundCraft"), doing: tr!("Turning on…"), app: Some("soundcraft".to_string()), step: None })
+        }
+        "feedback-working" => Some(Busy {
+            text: tr!("Turning on {name}…", name = "GridCraft"),
+            doing: tr!("Turning on…"),
+            app: Some("gridcraft".to_string()),
+            step: Some((1, 2)),
+        }),
+        _ => None,
+    };
+    let note = match scene {
+        "feedback-done" => Some(Note::done(tr!("{n} new apps are on.", n = 2), tr!("Open a new AI session to use them."))),
+        "feedback-client" => Some(Note::done(
+            tr!("{client} has your {n} apps now.", client = "Claude Desktop", n = 4),
+            tr!("Restart {client} to load them.", client = "Claude Desktop"),
+        )),
+        "feedback-checked" => Some(Note::done(tr!("All {n} apps that are on answer.", n = 4), "")),
+        "feedback-problem" => {
+            Some(Note::problem(tr!("{name} doesn't answer.", name = "VectorCraft"), &tr!("See what's wrong"), Link::Diagnose("vectorcraft".to_string())))
+        }
+        "feedback-copied" => Some(Note::done(tr!("Update command copied."), tr!("Paste it into a terminal, then come back here."))),
+        _ => None,
+    };
+    let newer = !matches!(scene, "readme" | "live" | "first-run-looking" | "first-run-none" | "first-run-found");
+    // The built-in clients, a few of them found and turned on, or none for "clients-none".
+    let (found, on): (&[&str], &[&str]) = match scene {
+        "clients-none" => (&[], &[]),
+        "clients-gone" => (&["claude-code"], &["claude-code", "cursor"]),
+        "many" => (&["claude-code", "claude-desktop", "vscode", "codex", "cursor"], &["claude-code", "claude-desktop", "codex", "vscode", "cursor"]),
+        "clients-many" | "clients-hidden" => (
+            &["claude-code", "claude-desktop", "vscode", "codex", "gemini-cli", "antigravity", "copilot-cli"],
+            &["claude-code", "claude-desktop", "vscode", "codex", "antigravity", "copilot-cli", "zed"],
+        ),
+        _ => (&["claude-code", "claude-desktop", "vscode", "codex"], &["claude-code", "claude-desktop", "codex"]),
+    };
+    let clients = clients::all_in(&Config::default())
+        .into_iter()
+        .map(|client| ClientRow {
+            id: client.id,
+            name: client.name,
+            found: found.contains(&client.id),
+            enabled: on.contains(&client.id),
+            needs_restart: client.needs_restart,
+            file: home_as_tilde(&client.settings_file()),
+        })
+        .collect();
+    Shared {
+        rows: rows(made, absent),
+        loaded: scene != "first-run-looking",
+        clients,
+        note,
+        busy,
+        checks,
+        diagnosis: diagnosis(scene),
+        failure: (scene == "error").then(|| Failure {
+            title: tr!("{name} couldn't turn on.", name = "PhotoCraft").trim_end_matches('.').to_string(),
+            text: tr!(
+                "{why}, so its server can't start there. Port {free} is free.",
+                why = lang::any("Port 7801 is already used by another program"),
+                free = 7811
+            ),
+            app: Some("photocraft".to_string()),
+            fix: Some((tr!("Use port {port} and turn on", port = 7811), 7811)),
+        }),
+        uninstalling: uninstalling(scene),
+        newer: newer.then(|| Newer { version: "0.7.0".to_string(), url: update_check::RELEASES_URL.to_string() }),
+        ..Shared::default()
+    }
+}
+
+/// The diagnosis a scene shows: under way, with a problem, or with all well.
+fn diagnosis(scene: &str) -> Option<DiagnosisView> {
+    let check = |topic, name: &str, mark, found: &str, fix| Check { topic, name: name.to_string(), mark, found: found.to_string(), fix };
+    let program = |version: &str| check(Topic::Program, "Program", Mark::Ok, version, None);
+    let files = |folder: &str| check(Topic::Files, "Files", Mark::Ok, &format!("only {folder}"), None);
+    let clients = || [check(Topic::Client, "Claude Code", Mark::Ok, "has it", None), check(Topic::Client, "Codex", Mark::Ok, "has it", None)];
+    let topics = [Topic::Program, Topic::Files, Topic::Server, Topic::Engine, Topic::Client, Topic::Client];
+    let names = ["Program", "Files", "Server", "Engine", "Claude Code", "Codex"];
+    let planned: Vec<(Topic, String)> = topics.into_iter().zip(names.map(str::to_string)).collect();
+    let report = |name: &str| Some(format!("DIAGNOSIS  {name}  ·  made up for a picture\n\n[OK]  Program   …\n[OK]  Files     …"));
+    let view = |id: &str, name: &str, checks: Vec<Check>, report: Option<String>| DiagnosisView {
+        id: id.to_string(),
+        name: name.to_string(),
+        on: true,
+        planned: planned.clone(),
+        checks,
+        report,
+    };
+    match scene {
+        "diagnose-checking" => Some(view("photocraft", "PhotoCraft", vec![program("photocraft-cli 0.23.1"), files("C:\\Users\\Public\\Pictures")], None)),
+        "diagnose-problem" => {
+            let mut checks = vec![
+                program("vectorcraft-cli 0.24.1"),
+                files("C:\\Users\\Public\\Documents"),
+                check(Topic::Port, "Port 7802", Mark::Fail, "used by another program", Some(Fix::Port(7812))),
+                check(Topic::Server, "Server", Mark::Off, "not running: it can't start on a busy port", None),
+            ];
+            checks.extend(clients());
+            Some(view("vectorcraft", "VectorCraft", checks, report("VectorCraft")))
+        }
+        "diagnose-live" => {
+            let mut checks = vec![
+                program("figcraft-cli 0.18.1"),
+                check(Topic::App, "App", Mark::Ok, "open, on control port 7705", None),
+                files(DESKTOP.unwrap_or_default()[0]),
+                check(Topic::Server, "Server", Mark::Ok, "running on port 7905, for 5 minutes", None),
+                check(Topic::Engine, "Engine", Mark::Ok, "ready, with 20 tools", None),
+            ];
+            checks.extend(clients());
+            let mut view = view("figcraft-live", "FigCraft Live", checks, report("FigCraft Live"));
+            view.planned.insert(1, (Topic::App, "App".to_string()));
+            Some(view)
+        }
+        "diagnose-client" => {
+            let mut checks = vec![
+                program("wordcraft-cli 0.20.1"),
+                files(r"C:\Users\Public\Documents"),
+                check(Topic::Server, "Server", Mark::Ok, "running on port 7806, for 2 hours", None),
+                check(Topic::Engine, "Engine", Mark::Ok, "ready, with 31 tools", None),
+                check(Topic::Client, "Claude Code", Mark::Ok, "has it", None),
+            ];
+            checks.push(check(Topic::Client, "Codex", Mark::Warn, "doesn't have it", Some(Fix::TurnOn)));
+            Some(view("wordcraft", "WordCraft", checks, report("WordCraft")))
+        }
+        "diagnose-off" => {
+            let checks = vec![
+                program("lightcraft-cli 0.12.0"),
+                check(Topic::Files, "Files", Mark::Ok, "any file you can open", None),
+                check(Topic::Server, "Server", Mark::Off, "not running", None),
+                check(Topic::Client, "Claude Code", Mark::Off, "doesn't have it", Some(Fix::TurnOn)),
+            ];
+            let mut view = view("lightcraft", "LightCraft", checks, report("LightCraft"));
+            view.on = false;
+            Some(view)
+        }
+        "diagnose-good" => {
+            let mut checks = vec![
+                program("photocraft-cli 0.23.1"),
+                files("C:\\Users\\Public\\Pictures"),
+                check(Topic::Server, "Server", Mark::Ok, "running on port 7801, for 2 hours", None),
+                check(Topic::Engine, "Engine", Mark::Ok, "ready, with 24 tools", None),
+            ];
+            checks.extend(clients());
+            Some(view("photocraft", "PhotoCraft", checks, report("PhotoCraft")))
+        }
+        _ => None,
+    }
+}
+
+/// Uninstalling as a scene shows it: under way, or done.
+fn uninstalling(scene: &str) -> Option<Uninstalling> {
+    use uninstall::Stage;
+    let stages = vec![Stage::Apps, Stage::Programs, Stage::Data];
+    match scene {
+        "uninstall-working" => Some(Uninstalling { apps: 4, stages, stage: Some(Stage::Programs), done: Vec::new(), left_over: None, finished: false }),
+        "uninstall-done" => {
+            let done = stages.iter().map(|stage| (*stage, String::new(), Ok(()))).collect();
+            let bin = "C:\\Users\\Public\\.crafthub\\bin";
+            let left_over =
+                format!("Delete {bin} once this window is closed, and take it out of your PATH (Settings → \"Edit environment variables for your account\").");
+            Some(Uninstalling { apps: 4, stages, stage: None, done, left_over: Some(left_over), finished: true })
+        }
+        _ => None,
+    }
+}
+
+/// What the scene has open: a row's ⋯ menu, the apps that aren't installed, a window.
+pub(super) fn arrange(panel: &mut Panel, ctx: &egui::Context, scene: &str) {
+    match scene {
+        "rows-2" => {
+            panel.tab = Tab::Details;
+            ctx.memory_mut(|memory| memory.open_popup(egui::Id::new(("more", "photocraft-menu"))));
+        }
+        "absent" => panel.absent_open = true,
+        "languages" | "menu" => ctx.memory_mut(|memory| memory.open_popup(egui::Id::new("hub menu"))),
+        "details" | "many-details" | "crowded" => panel.tab = Tab::Details,
+        "details-states" => {
+            panel.tab = Tab::Details;
+            panel.details_show = vec![model::Show::InUse, model::Show::NeedYou];
+            ctx.memory_mut(|memory| memory.open_popup(egui::Id::new("details states")));
+        }
+        "details-assistants" => {
+            panel.tab = Tab::Details;
+            panel.details_by = vec!["codex".to_string()];
+            ctx.memory_mut(|memory| memory.open_popup(egui::Id::new("details assistants")));
+        }
+        "app-menu" | "live" => {
+            panel.tab = Tab::Details;
+            ctx.memory_mut(|memory| memory.open_popup(egui::Id::new(("more", "photocraft"))));
+        }
+        "assistant" => {
+            panel.focus = Some("claude-code".to_string());
+            ctx.memory_mut(|memory| memory.open_popup(egui::Id::new(("assistant", "claude-code")).with("menu")));
+        }
+        "clients-more" | "clients-none" | "clients-hidden" => ctx.memory_mut(|memory| memory.open_popup(egui::Id::new("add an assistant"))),
+        "files" => {
+            panel.root_edit = Some(RootEdit {
+                id: "photocraft".to_string(),
+                name: "PhotoCraft".to_string(),
+                folders: vec!["C:\\Users\\Public\\Pictures".to_string(), "D:\\Photos\\Edits".to_string()],
+                any: false,
+                several: true,
+                single_save: true,
+                every_drive: true,
+                save: "D:\\Photos\\Edits".to_string(),
+                running: true,
+            })
+        }
+        "files-any" => {
+            panel.root_edit = Some(RootEdit {
+                id: "photocraft".to_string(),
+                name: "PhotoCraft".to_string(),
+                folders: Vec::new(),
+                any: true,
+                several: true,
+                single_save: true,
+                every_drive: true,
+                save: "C:\\".to_string(),
+                running: true,
+            })
+        }
+        "app-folders" => {
+            let folders = vec!["D:\\Portable\\ArtCraft".to_string(), "E:\\Apps".to_string()];
+            lock(&panel.shared).app_folders = folders;
+            panel.open_app_folders();
+        }
+        "app-folders-none" => panel.open_app_folders(),
+        "custom-start" => panel.custom = Some(CustomForm::default()),
+        "custom-chosen" => {
+            panel.custom = Some(CustomForm {
+                cli: "C:\\Tools\\Chromaforge\\chromaforge-cli.exe".to_string(),
+                id: "chromaforge".to_string(),
+                name: "Chromaforge".to_string(),
+                recognized: Arc::new(Mutex::new(Some(true))),
+                ..CustomForm::default()
+            })
+        }
+        "uninstall-confirm" => {
+            let summary = uninstall::Summary { apps: 4, clients: vec!["Claude Code", "Claude Desktop", "Codex"], programs: true, data: true };
+            panel.uninstall = Some((summary, Vec::new()));
+        }
+        "uninstall-nothing" => {
+            let summary = uninstall::Summary { apps: 0, clients: Vec::new(), programs: false, data: false };
+            panel.uninstall = Some((summary, Vec::new()));
+        }
+        _ => {}
+    }
+}
