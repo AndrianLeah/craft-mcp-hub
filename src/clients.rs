@@ -446,13 +446,6 @@ pub fn entry(app: &str) -> Value {
     json!({ "type": "stdio", "command": paths::hub_exe().to_string_lossy(), "args": ["connect", app], "env": {} })
 }
 
-fn same_file(a: &str, b: &Path) -> bool {
-    let b_text = b.to_string_lossy();
-    let same_text = if cfg!(windows) { a.eq_ignore_ascii_case(&b_text) } else { a == b_text };
-    // The same program by another path: a link to it, as in a folder on PATH pointing into the app.
-    same_text || matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
-}
-
 /// An entry of a hub that has since moved (reinstalled elsewhere, or a copy that is gone): its
 /// program is called `crafthub` and it connects to the app.
 fn hub_entry_elsewhere(server: &Value, app: &str) -> bool {
@@ -472,7 +465,8 @@ fn registration_for(servers: &Map<String, Value>, app: &str, hub: &Path) -> Regi
     let Some(server) = servers.get(app) else { return Registration::Missing };
     let command = server.get("command").and_then(Value::as_str).unwrap_or("");
     let args: Vec<&str> = server.get("args").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
-    if same_file(command, hub) && args == ["connect", app] {
+    // Also the same program by another path: a link to it, as in a folder on PATH pointing into the app.
+    if paths::same_place(command, &hub.to_string_lossy()) && args == ["connect", app] {
         return Registration::Ours;
     }
     let what = if command.is_empty() { server.get("url").and_then(Value::as_str).unwrap_or("another server") } else { command };

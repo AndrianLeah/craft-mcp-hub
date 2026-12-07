@@ -1234,18 +1234,6 @@ fn edit(id: &str, change: impl FnOnce(&mut AppConfig)) -> Result<(), String> {
     config.save()
 }
 
-/// Whether two folders are the same one as written: letters in any case on Windows, with or
-/// without a separator at the end.
-fn same_folder(a: &str, b: &str) -> bool {
-    let trim = |path: &str| path.trim_end_matches(['/', '\\']).to_string();
-    let (a, b) = (trim(a), trim(b));
-    if cfg!(windows) {
-        a.eq_ignore_ascii_case(&b)
-    } else {
-        a == b
-    }
-}
-
 /// The names of the apps of the catalog whose command-line tool is in these folders, or in the
 /// folders in them.
 pub fn apps_in(folders: &[String]) -> Vec<String> {
@@ -1263,10 +1251,10 @@ pub fn set_app_folders(folders: &[String]) -> Result<Vec<String>, String> {
     let mut kept: Vec<String> = Vec::new();
     for folder in folders {
         let full = if saved.iter().any(|old| old == folder) { folder.clone() } else { absolute(folder) };
-        if !saved.iter().any(|old| same_folder(old, &full)) && !Path::new(&full).is_dir() {
+        if !saved.iter().any(|old| paths::same_path(old, &full)) && !Path::new(&full).is_dir() {
             return Err(format!("There is no folder at {full}."));
         }
-        if !kept.iter().any(|other| same_folder(other, &full)) {
+        if !kept.iter().any(|other| paths::same_path(other, &full)) {
             kept.push(full);
         }
     }
@@ -1296,7 +1284,7 @@ pub fn add_app_folder(folder: &str) -> Result<Vec<String>, String> {
 pub fn remove_app_folder(folder: &str) -> Result<(), String> {
     let full = absolute(folder);
     let folders = Config::load().app_folders;
-    let kept: Vec<String> = folders.iter().filter(|saved| !same_folder(saved, folder) && !same_folder(saved, &full)).cloned().collect();
+    let kept: Vec<String> = folders.iter().filter(|saved| !paths::same_path(saved, folder) && !paths::same_path(saved, &full)).cloned().collect();
     if kept.len() == folders.len() {
         return Err(format!("The hub doesn't look for apps in {folder}: `crafthub app-folders` lists the folders it looks in."));
     }

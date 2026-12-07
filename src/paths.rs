@@ -1,6 +1,6 @@
 //! Where things live on each system.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub fn home_dir() -> PathBuf {
     std::env::home_dir().unwrap_or_else(|| PathBuf::from("."))
@@ -191,4 +191,132 @@ pub fn find_in_path(name: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+// ---------------------------------------------------------------- comparing paths
+
+/// A path without the separators at its end; a bare root such as `/` or `C:\` is kept whole.
+pub fn trim_path(path: &str) -> &str {
+    let trimmed = path.trim_end_matches(['\\', '/']);
+    // Keep a bare root such as `/` or `C:\`.
+    if trimmed.is_empty() || trimmed.ends_with(':') {
+        path
+    } else {
+        trimmed
+    }
+}
+
+/// Whether `path` is the folder `root` or in it, as the system finds them: links resolved, and on
+/// Windows whatever the case. A folder still to be made is placed by those before it that exist.
+pub fn inside(path: &str, root: &str) -> bool {
+    // One part at a time, from the start: each folder that exists is taken as the system finds it
+    // (its links resolved, so that a `..` after it climbs from where it really is), and a `..`
+    // after a folder still to be made steps back over its name.
+    fn resolve(path: &str) -> PathBuf {
+        let mut resolved = PathBuf::new();
+        for part in Path::new(path).components() {
+            match part {
+                std::path::Component::CurDir => {}
+                std::path::Component::ParentDir => {
+                    resolved.pop();
+                }
+                part => {
+                    resolved.push(part);
+                    if let Ok(real) = std::fs::canonicalize(&resolved) {
+                        resolved = real;
+                    }
+                }
+            }
+        }
+        resolved
+    }
+    let (path, root) = (resolve(path), resolve(root));
+    if cfg!(windows) {
+        let lower = |path: &Path| path.components().map(|part| part.as_os_str().to_string_lossy().to_lowercase()).collect::<Vec<_>>();
+        lower(&path).starts_with(&lower(&root))
+    } else {
+        path.starts_with(&root)
+    }
+}
+
+/// Whether two paths are the same folder or file: by what the system resolves them to (case, `..`, links)
+/// when both exist, else by their text.
+pub fn same_place(a: &str, b: &str) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => same_path(a, b),
+    }
+}
+
+/// Whether two paths are the same as written: separators at the end aside, and on Windows whatever
+/// the case.
+pub fn same_path(a: &str, b: &str) -> bool {
+    let (a, b) = (trim_path(a), trim_path(b));
+    if cfg!(windows) {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a == b
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_library_is_inside_a_folder_only_when_it_is_in_it() {
+        let base = std::env::temp_dir().join(format!("crafthub-inside-test-{}", std::process::id()));
+        let photos = base.join("Photos");
+        std::fs::create_dir_all(photos.join("Holidays")).unwrap();
+        let text = |path: &Path| path.to_string_lossy().into_owned();
+        assert!(inside(&text(&photos.join("Holidays")), &text(&photos)));
+        assert!(inside(&text(&photos), &text(&photos)), "the folder itself");
+        // One still to be made, in it or not.
+        assert!(inside(&text(&photos.join("New").join("Library")), &text(&photos)));
+        assert!(!inside(&text(&base.join("Elsewhere")), &text(&photos)));
+        // A name that only starts the same isn't in it.
+        assert!(!inside(&text(&base.join("Photos2")), &text(&photos)));
+        // Climbing out with `..` doesn't count, also after a folder still to be made.
+        assert!(!inside(&text(&photos.join("..").join("Secrets")), &text(&photos)));
+        assert!(!inside(&text(&photos.join("not yet").join("..").join("..").join("Elsewhere").join("Lib")), &text(&photos)));
+        assert!(inside(&text(&photos.join("not yet").join("..").join("Lib")), &text(&photos)));
+        if cfg!(windows) {
+            assert!(inside(&text(&photos.join("Holidays")).to_uppercase(), &text(&photos)), "on Windows, whatever the case");
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn compares_paths_without_trailing_separators() {
+        assert!(same_path("/photos/spain/", "/photos/spain"));
+        assert_eq!(trim_path("/"), "/");
+        assert_eq!(trim_path("C:\\"), "C:\\");
+    }
+
+    #[test]
+    fn a_drive_root_is_not_the_drive_alone() {
+        if cfg!(windows) {
+            assert!(!same_path("C:\\", "C:"), "`C:` alone is the current folder on that drive");
+            assert!(same_path("C:\\", "c:\\"));
+            assert!(same_path("C:\\Photos\\", "c:\\photos"));
+        } else {
+            assert!(same_path("/", "/"));
+            assert!(!same_path("/Photos", "/photos"), "case counts outside Windows");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_reached_through_a_link_is_the_same_place() {
+        let dir = std::env::temp_dir().join(format!("crafthub-same-place-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (file, link) = (dir.join("crafthub"), dir.join("on-path"));
+        std::fs::write(&file, "").unwrap();
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let text = |path: &Path| path.to_string_lossy().into_owned();
+        assert!(same_place(&text(&link), &text(&file)));
+        assert!(!same_path(&text(&link), &text(&file)), "as written they differ");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

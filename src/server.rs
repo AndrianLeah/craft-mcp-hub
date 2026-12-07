@@ -26,6 +26,7 @@
 
 use crate::control::{self, Probe};
 use crate::logger::Logger;
+use crate::paths::{inside, same_path, same_place, trim_path};
 use crate::route;
 use crate::rpc::{self, clip, read_line};
 use crate::sync::lock;
@@ -2895,67 +2896,6 @@ fn session_line(reader: &mut BufReader<TcpStream>, client: &Client) -> Option<St
     Some(String::from_utf8_lossy(&buf).into_owned())
 }
 
-fn trim_path(path: &str) -> &str {
-    let trimmed = path.trim_end_matches(['\\', '/']);
-    // Keep a bare root such as `/` or `C:\`.
-    if trimmed.is_empty() || trimmed.ends_with(':') {
-        path
-    } else {
-        trimmed
-    }
-}
-
-/// Whether two paths are the same folder: by what the system resolves them to (case, `..`, links)
-/// when both exist, else by their text.
-/// Whether `path` is the folder `root` or in it, as the system finds them: links resolved, and on
-/// Windows whatever the case. A folder still to be made is placed by those before it that exist.
-fn inside(path: &str, root: &str) -> bool {
-    // One part at a time, from the start: each folder that exists is taken as the system finds it
-    // (its links resolved, so that a `..` after it climbs from where it really is), and a `..`
-    // after a folder still to be made steps back over its name.
-    fn resolve(path: &str) -> PathBuf {
-        let mut resolved = PathBuf::new();
-        for part in Path::new(path).components() {
-            match part {
-                std::path::Component::CurDir => {}
-                std::path::Component::ParentDir => {
-                    resolved.pop();
-                }
-                part => {
-                    resolved.push(part);
-                    if let Ok(real) = std::fs::canonicalize(&resolved) {
-                        resolved = real;
-                    }
-                }
-            }
-        }
-        resolved
-    }
-    let (path, root) = (resolve(path), resolve(root));
-    if cfg!(windows) {
-        let lower = |path: &Path| path.components().map(|part| part.as_os_str().to_string_lossy().to_lowercase()).collect::<Vec<_>>();
-        lower(&path).starts_with(&lower(&root))
-    } else {
-        path.starts_with(&root)
-    }
-}
-
-fn same_place(a: &str, b: &str) -> bool {
-    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => same_path(a, b),
-    }
-}
-
-fn same_path(a: &str, b: &str) -> bool {
-    let (a, b) = (trim_path(a), trim_path(b));
-    if cfg!(windows) {
-        a.eq_ignore_ascii_case(b)
-    } else {
-        a == b
-    }
-}
-
 fn is_library(dir: &Path) -> bool {
     dir.join("catalog.snap").is_file()
         || std::fs::read_dir(dir).is_ok_and(|entries| entries.flatten().any(|e| e.path().extension().is_some_and(|ext| ext.eq_ignore_ascii_case("lccat"))))
@@ -2986,29 +2926,6 @@ fn collect_library_paths(value: &Value, out: &mut Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_library_is_inside_a_folder_only_when_it_is_in_it() {
-        let base = std::env::temp_dir().join(format!("crafthub-inside-test-{}", std::process::id()));
-        let photos = base.join("Photos");
-        std::fs::create_dir_all(photos.join("Holidays")).unwrap();
-        let text = |path: &Path| path.to_string_lossy().into_owned();
-        assert!(inside(&text(&photos.join("Holidays")), &text(&photos)));
-        assert!(inside(&text(&photos), &text(&photos)), "the folder itself");
-        // One still to be made, in it or not.
-        assert!(inside(&text(&photos.join("New").join("Library")), &text(&photos)));
-        assert!(!inside(&text(&base.join("Elsewhere")), &text(&photos)));
-        // A name that only starts the same isn't in it.
-        assert!(!inside(&text(&base.join("Photos2")), &text(&photos)));
-        // Climbing out with `..` doesn't count, also after a folder still to be made.
-        assert!(!inside(&text(&photos.join("..").join("Secrets")), &text(&photos)));
-        assert!(!inside(&text(&photos.join("not yet").join("..").join("..").join("Elsewhere").join("Lib")), &text(&photos)));
-        assert!(inside(&text(&photos.join("not yet").join("..").join("Lib")), &text(&photos)));
-        if cfg!(windows) {
-            assert!(inside(&text(&photos.join("Holidays")).to_uppercase(), &text(&photos)), "on Windows, whatever the case");
-        }
-        let _ = std::fs::remove_dir_all(&base);
-    }
 
     #[test]
     fn finds_library_paths_in_settings() {
@@ -3111,12 +3028,5 @@ mod tests {
         assert_eq!(idle_tick(TEN_MINUTES), Duration::from_secs(15));
         assert_eq!(idle_tick(Duration::from_secs(60)), Duration::from_secs(6));
         assert_eq!(idle_tick(Duration::from_millis(50)), Duration::from_millis(20));
-    }
-
-    #[test]
-    fn compares_paths_without_trailing_separators() {
-        assert!(same_path("/photos/spain/", "/photos/spain"));
-        assert_eq!(trim_path("/"), "/");
-        assert_eq!(trim_path("C:\\"), "C:\\");
     }
 }
