@@ -322,6 +322,7 @@ fn sweep_screens() {
         "details",
         "crowded",
         "many-details",
+        "uninstalled",
         "main",
         "quiet",
         "many",
@@ -447,6 +448,31 @@ fn a_problem_card_s_button_fixes_its_problem_and_nothing_else() {
         assert_eq!(panel.jobs(), [r#"TurnOn("wordcraft")"#, r#"Restart("pdfcraft")"#], "at {width}");
         // The click was the button's, not the card's.
         assert!(panel.panel.tab == Tab::Overview, "at {width}");
+    }
+}
+
+/// Apps uninstalled after they were added: one no AI client has any more waits with the apps not
+/// installed, on the overview and in the Details; one Claude Desktop still has is something to
+/// fix, from its card or its menu.
+#[test]
+fn an_uninstalled_app_waits_with_the_apps_not_installed_unless_a_client_still_has_it() {
+    for width in [480.0, 1000.0] {
+        let mut panel = Driver::new("uninstalled", width, 1400.0);
+        let names = panel.names();
+        assert!(!names.iter().any(|name| name == "CADCraft"), "at {width}: {names:?}");
+        assert!(names.iter().any(|name| name == "Not installed (3)"), "at {width}: {names:?}");
+        panel.click(Role::Button, "Turn off");
+        assert_eq!(panel.jobs(), [r#"TurnOff("texturecraft")"#], "at {width}");
+        assert!(panel.panel.tab == Tab::Overview, "the click was the button's, at {width}");
+
+        panel.click(Role::Button, "Details");
+        let listed = panel.listed();
+        assert!(listed.contains(&"TextureCraft".to_string()) && !listed.contains(&"CADCraft".to_string()), "at {width}: {listed:?}");
+        panel.click(Role::Button, "More: TextureCraft");
+        assert!(panel.menu_open(), "at {width}");
+        assert!(!panel.names().iter().any(|name| name == "Turn on"), "at {width}");
+        panel.click(Role::Button, "Turn off");
+        assert_eq!(panel.jobs(), [r#"TurnOff("texturecraft")"#], "at {width}");
     }
 }
 

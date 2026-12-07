@@ -276,7 +276,7 @@ impl Panel {
             ui.memory_mut(|memory| memory.toggle_popup(id));
         }
         let rows = lock(&self.shared).rows.clone();
-        let (any_added, any_on) = (rows.iter().any(|row| row.app.configured), rows.iter().any(|row| row.state.is_on()));
+        let (any_added, any_on) = (rows.iter().any(|row| row.app.configured && row.app.installed()), rows.iter().any(|row| row.state.is_on()));
         popup(ui, id, &button, button.rect.right_bottom() + vec2(0.0, 6.0), egui::Align2::RIGHT_TOP, 290.0, |ui| {
             if new_apps > 0 && menu_item(ui, &tr!("Set up new apps ({n})", n = new_apps), th().text, None, !working).clicked() {
                 self.send(Job::SetUpNew);
@@ -667,7 +667,7 @@ impl Panel {
         let (rect, response) = ui.allocate_exact_size(vec2(width, CARD_HEIGHT), Sense::click());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &card.name));
         let fill = match card.problem {
-            Some(Problem::Missing(_) | Problem::Older) => th().tile_amber,
+            Some(Problem::Missing(_) | Problem::Older | Problem::Uninstalled(_)) => th().tile_amber,
             Some(_) => th().tile_red,
             None => th().surface,
         };
@@ -708,7 +708,7 @@ impl Panel {
             paint_turning(ui, pos2(x + 6.0, line_y), 5.0, th().on);
             paint_text(ui, pos2(x + 17.0, line_y), &busy.doing, 12.5, th().muted, room_for_text - 17.0);
         } else if let Some(problem) = &card.problem {
-            let color = if matches!(problem, Problem::Missing(_) | Problem::Older) { th().amber_text } else { th().red_text };
+            let color = if matches!(problem, Problem::Missing(_) | Problem::Older | Problem::Uninstalled(_)) { th().amber_text } else { th().red_text };
             let said = paint_text(ui, pos2(x, line_y), &model::card_problem_words(card).unwrap_or_default(), 12.5, color, room_for_text);
             if let Problem::Failed(why) = problem {
                 if !why.is_empty() {
@@ -898,6 +898,7 @@ impl Panel {
             Some(Problem::PortTaken { free: Some(port), .. }) => self.send(Job::SetPort(id, *port)),
             Some(Problem::PortTaken { free: None, .. }) => self.diagnose(&id),
             Some(Problem::Missing(_)) => self.send(Job::TurnOn(id)),
+            Some(Problem::Uninstalled(_)) => self.send(Job::TurnOff(id)),
             None if card.library.is_some() => self.send(Job::CloseLibrary(card.id.clone())),
             None => {}
         }
@@ -1019,7 +1020,7 @@ impl Panel {
         // In alphabetical order, an app's window right after it.
         let base_name =
             |row: &Row| rows.iter().find(|other| other.app.id == row.app.base_id()).map_or_else(|| row.app.name.clone(), |base| base.app.name.clone());
-        let mut present: Vec<&Row> = rows.iter().filter(|row| row.app.available() || row.app.configured).collect();
+        let mut present: Vec<&Row> = rows.iter().filter(|row| model::present(row)).collect();
         present.sort_by_key(|row| (base_name(row).to_lowercase(), row.app.live.is_some()));
         self.details_filters(ui, &present, overview);
         ui.add_space(12.0);
@@ -1422,6 +1423,12 @@ impl Panel {
                 StateKind::New => {
                     if menu_item(ui, &tr!("Add"), th().text, None, app.available()).clicked() {
                         self.send(Job::Add(app.id.clone()));
+                    }
+                }
+                // Uninstalled while it was on: what is left to do is to take it out of the clients.
+                StateKind::NotInstalled if !state.left_in.is_empty() => {
+                    if menu_item(ui, &tr!("Turn off"), th().text, None, true).clicked() {
+                        self.send(Job::TurnOff(app.id.clone()));
                     }
                 }
                 StateKind::Off | StateKind::Other | StateKind::NotInstalled => {

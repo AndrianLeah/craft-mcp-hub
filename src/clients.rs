@@ -843,6 +843,14 @@ pub struct Snapshot {
     entries: Vec<(&'static Client, Option<Map<String, Value>>)>,
 }
 
+#[cfg(test)]
+impl Snapshot {
+    /// The servers these clients have, as their settings files would give them.
+    pub fn of_servers(entries: Vec<(&'static Client, Map<String, Value>)>) -> Snapshot {
+        Snapshot { entries: entries.into_iter().map(|(client, servers)| (client, Some(servers))).collect() }
+    }
+}
+
 /// Where one app stands in the enabled clients.
 #[derive(Default)]
 pub struct Summary {

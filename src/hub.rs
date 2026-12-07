@@ -449,6 +449,9 @@ pub struct AppState {
     pub partial: Option<String>,
     /// The names of those clients.
     pub missing_from: Vec<&'static str>,
+    /// The app was uninstalled while it was on: the enabled clients that still have it, whose
+    /// chats can't start it. Turning it off takes it out of them.
+    pub left_in: Vec<&'static str>,
 }
 
 impl AppState {
@@ -463,6 +466,7 @@ impl AppState {
             stale: false,
             partial: None,
             missing_from: Vec::new(),
+            left_in: Vec::new(),
         }
     }
 
@@ -522,8 +526,23 @@ pub fn state(app: &App, registered: &Snapshot) -> AppState {
         );
     }
     if !app.installed() {
-        let detail = if app.configured { "its command-line tool is gone" } else { "" };
-        return AppState::new(StateKind::NotInstalled, "Not installed", detail, "");
+        if !app.configured {
+            return AppState::new(StateKind::NotInstalled, "Not installed", "", "");
+        }
+        // Uninstalled after it was added. Still in some AI client, it is something to fix: their
+        // chats would try to start it in vain.
+        let left_in: Vec<&'static str> = registered.of(&app.id).ours.iter().map(|client| client.name).collect();
+        let mut state = match left_in.as_slice() {
+            [] => AppState::new(StateKind::NotInstalled, "Not installed", "its command-line tool is gone", ""),
+            clients => AppState::new(
+                StateKind::NotInstalled,
+                "Not installed",
+                format!("its command-line tool is gone, but it is still in {}: `crafthub off {}` takes it out", clients.join(", "), app.id),
+                format!("{} was uninstalled while it was on: chats in {} can't start it. Turning it off takes it out of them.", app.name, clients.join(", ")),
+            ),
+        };
+        state.left_in = left_in;
+        return state;
     }
     let summary = registered.of(&app.id);
     let probe = if app.port == 0 { Probe::Down } else { control::status(app.port) };
@@ -1395,6 +1414,7 @@ pub fn setup() -> Vec<(App, Result<(), String>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{json, Value};
 
     #[test]
     fn a_live_token_is_made_once_and_kept() {
@@ -1418,6 +1438,33 @@ mod tests {
         assert!(!valid_id("Chroma Forge"));
         assert!(!valid_id("-x"));
         assert!(!valid_id(""));
+    }
+
+    /// An app uninstalled after it was added waits with the apps not installed; one some AI client
+    /// still has says which, and how to take it out, as their chats can't start it.
+    #[test]
+    fn an_app_uninstalled_while_on_says_which_clients_still_have_it() {
+        let mut app = app_with("wordcraft", None);
+        app.cli = None;
+        let ours = json!({ "command": paths::hub_exe().to_string_lossy(), "args": ["connect", "wordcraft"] });
+        let with = |servers: Value| servers.as_object().cloned().unwrap();
+        let (desktop, codex) = (clients::get("claude-desktop").unwrap(), clients::get("codex").unwrap());
+
+        let nowhere = Snapshot::of_servers(vec![(desktop, with(json!({}))), (codex, with(json!({ "photocraft": ours.clone() })))]);
+        let gone = state(&app, &nowhere);
+        assert_eq!((gone.kind, gone.detail.as_str()), (StateKind::NotInstalled, "its command-line tool is gone"));
+        assert!(gone.left_in.is_empty() && !gone.is_on());
+
+        let left = Snapshot::of_servers(vec![(desktop, with(json!({ "wordcraft": ours.clone() }))), (codex, with(json!({ "photocraft": ours })))]);
+        let left_in = state(&app, &left);
+        assert_eq!(left_in.kind, StateKind::NotInstalled);
+        assert_eq!(left_in.left_in, ["Claude Desktop"]);
+        assert_eq!(left_in.detail, "its command-line tool is gone, but it is still in Claude Desktop: `crafthub off wordcraft` takes it out");
+
+        // Never added: nothing to say, wherever its name is.
+        app.configured = false;
+        let never = state(&app, &left);
+        assert!(never.detail.is_empty() && never.left_in.is_empty());
     }
 
     /// An app with its built-in profile, kept to these folders (`None`: none chosen).

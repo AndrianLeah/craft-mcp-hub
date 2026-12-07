@@ -35,6 +35,9 @@ pub enum Problem {
     Older,
     /// It is on, but these AI clients don't have it.
     Missing(Vec<&'static str>),
+    /// It was uninstalled while it was on: these AI clients still have it, and their chats can't
+    /// start it.
+    Uninstalled(Vec<&'static str>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +52,8 @@ pub enum CardState {
     New,
     /// In an AI client, but set up there by something other than the hub.
     Elsewhere,
+    /// Uninstalled, but still in some AI client.
+    Uninstalled,
 }
 
 #[derive(Clone, Debug)]
@@ -150,6 +155,7 @@ fn add_activity(sum: &mut Vec<u32>, more: &[u32]) {
 pub fn problem(row: &Row) -> Option<Problem> {
     let state = &row.state;
     match state.kind {
+        StateKind::NotInstalled => return (!state.left_in.is_empty()).then(|| Problem::Uninstalled(state.left_in.clone())),
         StateKind::Error => return Some(Problem::Failed(lang::any(&state.tip))),
         StateKind::PortBusy => return Some(Problem::PortTaken { port: row.app.port, free: row.free_port }),
         _ => {}
@@ -160,12 +166,19 @@ pub fn problem(row: &Row) -> Option<Problem> {
     (!state.missing_from.is_empty()).then(|| Problem::Missing(state.missing_from.clone()))
 }
 
+/// Whether the panel shows the app: it is installed (or can be fetched when turned on), or it was
+/// uninstalled but some AI client still has it, which is something to fix. One uninstalled after
+/// it was added waits with the apps not installed; its settings are kept for when it comes back.
+pub fn present(row: &Row) -> bool {
+    row.app.available() || !row.state.left_in.is_empty()
+}
+
 /// The overview of these apps, for the AI clients turned on in the hub.
 pub fn overview(rows: &[Row], clients: &[ClientRow]) -> Overview {
     let mut overview = Overview::default();
     for row in rows.iter().filter(|row| row.app.live.is_none()) {
         let app = &row.app;
-        if !app.available() && !app.configured {
+        if !present(row) {
             overview.not_installed.push((app.name.clone(), app.tagline.clone()));
             continue;
         }
@@ -191,6 +204,7 @@ pub fn overview(rows: &[Row], clients: &[ClientRow]) -> Overview {
             (_, StateKind::Off) => CardState::Off,
             (_, StateKind::Other) => CardState::Elsewhere,
             (_, StateKind::New) => CardState::New,
+            (_, StateKind::NotInstalled) => CardState::Uninstalled,
             (_, StateKind::Error | StateKind::PortBusy) => CardState::Failed,
             _ => CardState::Ready,
         };
@@ -347,7 +361,7 @@ pub fn in_words(overview: &Overview) -> String {
         let name = if card.in_window { tr!("{app} in its window", app = card.name) } else { card.name.clone() };
         let same = |other: &Problem| match (problem, other) {
             (Problem::Failed(_), Problem::Failed(_)) | (Problem::Older, Problem::Older) => true,
-            (Problem::Missing(these), Problem::Missing(those)) => these == those,
+            (Problem::Missing(these), Problem::Missing(those)) | (Problem::Uninstalled(these), Problem::Uninstalled(those)) => these == those,
             _ => false,
         };
         match groups.iter_mut().find(|(other, _)| same(other)) {
@@ -371,6 +385,8 @@ pub fn in_words(overview: &Overview) -> String {
                 Problem::Older => tr!("{apps} run with older settings", apps = apps),
                 Problem::Missing(clients) if one => tr!("{app} isn't added to {clients} yet", app = apps, clients = and_list(clients)),
                 Problem::Missing(clients) => tr!("{apps} aren't added to {clients} yet", apps = apps, clients = and_list(clients)),
+                Problem::Uninstalled(clients) if one => tr!("{app} is uninstalled but still in {clients}", app = apps, clients = and_list(clients)),
+                Problem::Uninstalled(clients) => tr!("{apps} are uninstalled but still in {clients}", apps = apps, clients = and_list(clients)),
             }
         })
         .collect();
@@ -389,6 +405,7 @@ pub fn state_word(state: CardState) -> String {
         CardState::Off => tr!("Off"),
         CardState::New => tr!("Not added"),
         CardState::Elsewhere => tr!("Set up by another tool"),
+        CardState::Uninstalled => tr!("Not installed"),
     }
 }
 
@@ -405,6 +422,7 @@ pub fn problem_words(problem: &Problem) -> String {
         Problem::PortTaken { port, .. } => tr!("Port {port} is taken by another program", port = port),
         Problem::Older => tr!("Runs with older settings"),
         Problem::Missing(clients) => tr!("Not added to {clients} yet", clients = and_list(clients)),
+        Problem::Uninstalled(clients) => tr!("Uninstalled, still in {clients}", clients = and_list(clients)),
     }
 }
 
@@ -415,6 +433,7 @@ pub fn fix_words(problem: &Problem) -> String {
         Problem::PortTaken { free: Some(port), .. } => tr!("Use port {port}", port = port),
         Problem::PortTaken { free: None, .. } => tr!("Diagnose"),
         Problem::Missing(clients) => tr!("Add to {clients}", clients = and_list(clients)),
+        Problem::Uninstalled(_) => tr!("Turn off"),
     }
 }
 
