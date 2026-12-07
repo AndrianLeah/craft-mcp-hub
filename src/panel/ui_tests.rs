@@ -593,6 +593,33 @@ fn the_update_notice_copies_the_command_and_waits_for_later() {
     }
 }
 
+/// The overview at every width, not only the sweep's: words that give way to links (the update
+/// notice's, the hint by the apps that aren't installed) do so exactly when they don't fit beside
+/// them, so they never run under them on the way.
+fn the_overview_fits_at_every_width() {
+    for width in (480..=1400).step_by(10).map(|width| width as f32) {
+        let panel = Driver::new("main", width, 1400.0);
+        let covered = overlaps(&panel.panel_widgets());
+        assert!(covered.is_empty(), "at {width}: {covered:?}");
+        if width >= 1000.0 {
+            // With room, the notice's links stay on its line, at the right.
+            let title = panel.bounds(Role::Label, &tr!("Craft MCP Hub {version} is available", version = "0.7.0")).expect("the notice");
+            let later = panel.bounds(Role::Link, &tr!("Later")).expect("Later");
+            assert!((later.y0 - title.y0).abs() < 6.0, "at {width}: Later at {later:?}, the notice at {title:?}");
+        }
+    }
+}
+
+#[test]
+fn no_words_run_under_links_at_any_width() {
+    the_overview_fits_at_every_width();
+}
+
+#[test]
+fn no_words_run_under_links_at_any_width_in_italian() {
+    alone("no_words_run_under_links_at_any_width_in_italian", "it", the_overview_fits_at_every_width);
+}
+
 #[test]
 fn the_hub_menu_acts_on_every_app() {
     let mut panel = Driver::new("main", 1000.0, 900.0);
