@@ -203,7 +203,7 @@ impl Panel {
         }
         if !overview.not_installed.is_empty() {
             ui.add_space(14.0);
-            self.not_installed(ui, overview, busy.is_some());
+            self.not_installed(ui, overview, busy.is_some(), present);
         }
     }
 
@@ -589,8 +589,9 @@ impl Panel {
         }
     }
 
-    /// The apps the computer doesn't have, folded away.
-    fn not_installed(&mut self, ui: &mut Ui, overview: &Overview, working: bool) {
+    /// The apps the computer doesn't have, folded away. With no app on the computer at all, the band
+    /// already offers to look in a folder, so it isn't offered again here.
+    fn not_installed(&mut self, ui: &mut Ui, overview: &Overview, working: bool, present: bool) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
             let heading = tr!("Not installed ({n})", n = overview.not_installed.len());
@@ -605,8 +606,11 @@ impl Panel {
             // The hint only when it fits between the heading and the links, measured: its words
             // and the links' are longer in some languages.
             let hint = tr!("They show up here as soon as you install them.");
-            let links: f32 =
-                [tr!("Refresh the list"), tr!("Look in a folder…")].iter().map(|text| galley(ui, text, 12.5, th().text).size().x).sum::<f32>() + 14.0;
+            let mut shown = vec![tr!("Refresh the list")];
+            if present {
+                shown.push(tr!("Look in a folder…"));
+            }
+            let links: f32 = shown.iter().map(|text| galley(ui, text, 12.5, th().text).size().x).sum::<f32>() + 14.0 * (shown.len() - 1) as f32;
             if ui.available_width() >= galley(ui, &hint, SMALL_SIZE, th().muted).size().x + 2.0 * 10.0 + links {
                 ui.label(words(hint, SMALL_SIZE, th().muted));
             }
@@ -616,9 +620,11 @@ impl Panel {
                 if refresh.on_hover_text(tr!("Fetch the launcher's current list of apps from getartcraft.com")).clicked() {
                     self.send(Job::UpdateCatalog);
                 }
-                let elsewhere = link(ui, words(tr!("Look in a folder…"), 12.5, th().jade_text), !working);
-                if elsewhere.on_hover_text(tr!("For portable apps, or apps installed somewhere else")).clicked() {
-                    self.open_app_folders();
+                if present {
+                    let elsewhere = link(ui, words(tr!("Look in a folder…"), 12.5, th().jade_text), !working);
+                    if elsewhere.on_hover_text(tr!("For portable apps, or apps installed somewhere else")).clicked() {
+                        self.open_app_folders();
+                    }
                 }
             });
         });

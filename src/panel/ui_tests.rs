@@ -964,7 +964,10 @@ fn where_to_look_for_apps_opens_from_wherever_apps_are_missing() {
         panel.click(Role::Button, "Where to look for apps…");
         assert_eq!(panel.dialog().as_deref(), Some("app-folders"), "from the menu, at {width}");
 
+        // There it is offered once, by the band: the apps not installed below don't offer it again.
         let mut panel = Driver::new("first-run-none", width, 900.0);
+        let offered = panel.all(Role::Button, "Look in a folder…").len() + panel.all(Role::Link, "Look in a folder…").len();
+        assert_eq!(offered, 1, "offered once on the screen with no app, at {width}: {:?}", panel.names());
         panel.click(Role::Button, "Look in a folder…");
         assert_eq!(panel.dialog().as_deref(), Some("app-folders"), "from the screen with no app, at {width}");
         assert!(panel.jobs().is_empty(), "opening it changes nothing");
