@@ -303,6 +303,15 @@ mod tests {
         }
     }
 
+    /// A state and the link that brings it about read differently, not only by a capital: in the
+    /// files an app may use, the folder it saves into and the link that makes another one it.
+    #[test]
+    fn italian_tells_a_state_from_the_link_that_makes_it() {
+        let file = italian();
+        let (state, action) = (&file.text["saves here"], &file.text["Save here"]);
+        assert_ne!(state.to_lowercase(), action.to_lowercase(), "{state:?} and {action:?}");
+    }
+
     /// Every app the hub knows is described in Italian too: the taglines come from the apps'
     /// lists, not from the panel's code.
     #[test]
