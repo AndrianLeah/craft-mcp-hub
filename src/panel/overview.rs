@@ -602,8 +602,13 @@ impl Panel {
             if fold.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 self.absent_open = !self.absent_open;
             }
-            if ui.available_width() > 420.0 {
-                ui.label(words(tr!("They show up here as soon as you install them."), SMALL_SIZE, th().muted));
+            // The hint only when it fits between the heading and the links, measured: its words
+            // and the links' are longer in some languages.
+            let hint = tr!("They show up here as soon as you install them.");
+            let links: f32 =
+                [tr!("Refresh the list"), tr!("Look in a folder…")].iter().map(|text| galley(ui, text, 12.5, th().text).size().x).sum::<f32>() + 14.0;
+            if ui.available_width() >= galley(ui, &hint, SMALL_SIZE, th().muted).size().x + 2.0 * 10.0 + links {
+                ui.label(words(hint, SMALL_SIZE, th().muted));
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 14.0;
@@ -635,9 +640,20 @@ impl Panel {
 
     /// A newer version is out: what's new, the command that updates, or later.
     fn update_notice(&mut self, ui: &mut Ui, newer: &Newer) {
-        let narrow = ui.available_width() < 640.0;
+        let available = tr!("Craft MCP Hub {version} is available", version = newer.version);
+        let have = tr!("you have {version}", version = crafthub::VERSION);
         egui::Frame::new().fill(th().wash).corner_radius(12).inner_margin(Margin { left: 16, right: 12, top: 8, bottom: 8 }).show(ui, |ui| {
             ui.set_width(ui.available_width());
+            // The links' width, measured, to place them against the right edge; they go on a line
+            // of their own when they don't fit beside the words, which are longer in some languages.
+            let links_width: f32 = [tr!("See what's new"), tr!("Copy the update command"), tr!("Later")]
+                .iter()
+                .map(|text| galley(ui, text, 12.5, th().text).size().x)
+                .sum::<f32>()
+                + 2.0 * 12.0
+                + 2.0;
+            let words_width = 10.0 + galley(ui, &available, 13.5, th().strong).size().x + galley(ui, &have, 12.0, th().muted).size().x + 3.0 * 12.0;
+            let narrow = words_width + links_width > ui.available_width();
             let links = |panel: &mut Panel, ui: &mut Ui| {
                 if link(ui, words(tr!("See what's new"), 12.5, th().jade_text), true).on_hover_text(&newer.url).clicked() {
                     ui.ctx().open_url(egui::OpenUrl::new_tab(&newer.url));
@@ -655,18 +671,11 @@ impl Panel {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;
                 dot(ui, th().jade, false);
-                ui.label(words(tr!("Craft MCP Hub {version} is available", version = newer.version), 13.5, th().strong));
-                ui.label(words(tr!("you have {version}", version = crafthub::VERSION), 12.0, th().muted));
+                ui.label(words(available, 13.5, th().strong));
+                ui.label(words(have, 12.0, th().muted));
                 if !narrow {
-                    // Measured, then placed against the right edge.
-                    let width: f32 = [tr!("See what's new"), tr!("Copy the update command"), tr!("Later")]
-                        .iter()
-                        .map(|text| galley(ui, text, 12.5, th().text).size().x)
-                        .sum::<f32>()
-                        + 2.0 * 12.0
-                        + 2.0;
                     let row = ui.available_rect_before_wrap();
-                    let place = Rect::from_min_max(pos2(row.right() - width, row.top()), pos2(row.right(), row.top() + 20.0));
+                    let place = Rect::from_min_max(pos2(row.right() - links_width, row.top()), pos2(row.right(), row.top() + 20.0));
                     let mut place = ui.new_child(UiBuilder::new().max_rect(place).layout(Layout::left_to_right(Align::Center)));
                     place.spacing_mut().item_spacing.x = 12.0;
                     links(self, &mut place);

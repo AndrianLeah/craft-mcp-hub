@@ -14,7 +14,7 @@ pub const JADE: Color32 = Color32::from_rgb(0x1B, 0xA5, 0x72);
 pub const IVORY: Color32 = Color32::from_rgb(0xEF, 0xE9, 0xDC);
 pub const INK: Color32 = Color32::from_rgb(0x0B, 0x0B, 0x0C);
 /// Softer ink, and a jade a shade deeper, for what sits on the band.
-pub const BAND_TEXT: Color32 = Color32::from_rgb(0x0C, 0x3A, 0x29);
+pub const BAND_TEXT: Color32 = Color32::from_rgb(0x0A, 0x30, 0x22);
 pub const BAND_SOFT: Color32 = Color32::from_rgb(0x17, 0x94, 0x63);
 pub const BAND_SOFT_HOVER: Color32 = Color32::from_rgb(0x14, 0x86, 0x5A);
 
@@ -81,16 +81,16 @@ pub static LIGHT: Palette = Palette {
     line_hover: Color32::from_rgb(0xBD, 0xB4, 0xA0),
     jade: JADE,
     jade_hover: Color32::from_rgb(0x17, 0x96, 0x67),
-    jade_text: Color32::from_rgb(0x0F, 0x7A, 0x53),
+    jade_text: Color32::from_rgb(0x0E, 0x6E, 0x4B),
     on: Color32::from_rgb(0x13, 0x8A, 0x5E),
     wash: Color32::from_rgb(0xCF, 0xE6, 0xD9),
     wash_hover: Color32::from_rgb(0xC0, 0xDE, 0xCD),
     strong: INK,
     text: Color32::from_rgb(0x24, 0x22, 0x1E),
     muted: Color32::from_rgb(0x57, 0x53, 0x49),
-    caption: Color32::from_rgb(0x6E, 0x69, 0x5F),
+    caption: Color32::from_rgb(0x65, 0x60, 0x57),
     amber: Color32::from_rgb(0xB7, 0x79, 0x1F),
-    amber_text: Color32::from_rgb(0x94, 0x60, 0x0F),
+    amber_text: Color32::from_rgb(0x85, 0x56, 0x0D),
     red: Color32::from_rgb(0xB2, 0x3A, 0x35),
     red_text: Color32::from_rgb(0x9E, 0x30, 0x2B),
     red_hover: Color32::from_rgb(0xC2, 0x46, 0x3F),
@@ -122,7 +122,7 @@ pub static DARK: Palette = Palette {
     strong: IVORY,
     text: Color32::from_rgb(0xCF, 0xC9, 0xBC),
     muted: Color32::from_rgb(0xA3, 0x9E, 0x92),
-    caption: Color32::from_rgb(0x77, 0x73, 0x6A),
+    caption: Color32::from_rgb(0x91, 0x8D, 0x82),
     amber: Color32::from_rgb(0xE3, 0xB3, 0x41),
     amber_text: Color32::from_rgb(0xE3, 0xB3, 0x41),
     red: Color32::from_rgb(0xD9, 0x66, 0x5F),
@@ -216,4 +216,67 @@ pub fn visuals(palette: &Palette, dark: bool) -> egui::Visuals {
     visuals.window_highlight_topmost = false;
     visuals.indent_has_left_vline = false;
     visuals
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How far apart two colours are to the eye, from 1 to 21 (WCAG's contrast ratio).
+    fn contrast(a: Color32, b: Color32) -> f32 {
+        let luminance = |colour: Color32| {
+            let channel = |value: u8| {
+                let value = f32::from(value) / 255.0;
+                if value <= 0.039_28 {
+                    value / 12.92
+                } else {
+                    ((value + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * channel(colour.r()) + 0.7152 * channel(colour.g()) + 0.0722 * channel(colour.b())
+        };
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    /// Every colour words are written in reads at 4.5:1 or more on every fill words sit on, in
+    /// both themes: the panel's words are small (11 to 13.5 points) and in a light face.
+    #[test]
+    fn every_text_colour_reads_on_every_fill_it_sits_on() {
+        for (theme, p) in [("light", &LIGHT), ("dark", &DARK)] {
+            let words = [
+                ("strong", p.strong),
+                ("text", p.text),
+                ("muted", p.muted),
+                ("caption", p.caption),
+                ("jade_text", p.jade_text),
+                ("amber_text", p.amber_text),
+                ("red_text", p.red_text),
+            ];
+            let fills = [
+                ("window", p.window),
+                ("surface", p.surface),
+                ("popup", p.popup),
+                ("deep", p.deep),
+                ("wash", p.wash),
+                ("tile_amber", p.tile_amber),
+                ("tile_red", p.tile_red),
+            ];
+            for (word, colour) in words {
+                for (fill, under) in fills {
+                    let ratio = contrast(colour, under);
+                    assert!(ratio >= 4.5, "{theme}: {word} on {fill} is {ratio:.2}:1");
+                }
+            }
+            assert!(contrast(p.toast_text, p.toast) >= 4.5, "{theme}: the note after an action");
+            for (button, fill) in [("button", p.button), ("raised", p.raised)] {
+                assert!(contrast(p.text, fill) >= 4.5, "{theme}: words on a {button}");
+            }
+        }
+        // The band is the same in both themes: ink and softer ink on jade, ink on the deeper jade.
+        for (word, colour, fill) in [("ink", INK, JADE), ("band text", BAND_TEXT, JADE), ("ink on a band button", INK, BAND_SOFT)] {
+            let ratio = contrast(colour, fill);
+            assert!(ratio >= 4.5, "{word} is {ratio:.2}:1");
+        }
+    }
 }
