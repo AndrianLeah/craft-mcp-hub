@@ -9,6 +9,7 @@
 - **One name for each thing.** The panel called the same things assistants and AI clients, chats and sessions. It says assistant and chat everywhere now, in English and in Italian; the command line keeps its own words.
 - **Look in a folder…, once.** The screen that says no app was found offered it twice, a few lines apart. The button in the band stays.
 - **A private engine that is slow to start isn't ended before its chat joins.** A private workspace's quiet time ran from when it was opened, so one whose engine took longer to start than `idle_stop_minutes` could end before the chat that opened it got in. It runs from when the engine is ready now.
+- **Nothing an engine starts at once slips out (Windows).** The hub put an engine in the job that ends it with everything it starts just after starting it. On a busy computer a program the engine started in its first moments could begin before that, and keep running after the engine stopped. Engines start paused now, and run only once they are in their job.
 
 ## 1.1.0
 

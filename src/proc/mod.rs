@@ -10,15 +10,25 @@ use std::time::{Duration, Instant};
 /// How long [`run`] lets a program take before it ends it.
 pub const RUN_TIMEOUT: Duration = Duration::from_secs(60);
 
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+#[cfg(windows)]
+const CREATE_SUSPENDED: u32 = 0x0000_0004;
+
 /// Keeps a console program from opening a console window when we have none ourselves (Windows).
 pub fn quiet(command: &mut Command) -> &mut Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
     command
+}
+
+#[cfg(all(test, windows))]
+thread_local! {
+    /// A pause between a program's start and its job, as a busy machine can make one: tests only.
+    static PAUSE_BEFORE_JOB: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
 }
 
 pub struct Output {
@@ -85,7 +95,8 @@ fn read_all(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<Vec<u8>>
 /// A program the hub runs and owns, with every program it starts: they end together. On Unix it
 /// leads a process group of its own (on Linux the system also ends it if the thread that started
 /// it ends); on Windows it runs in a job that the system ends with everything in it once the hub
-/// lets the job go, which it does when it ends, however it ends.
+/// lets the job go, which it does when it ends, however it ends. On Windows it starts paused, and
+/// runs only once it is in its job, so nothing it starts can begin outside it.
 pub struct Owned {
     pub child: Child,
     #[cfg(windows)]
@@ -109,12 +120,22 @@ impl Owned {
                 });
             }
         }
-        let child = command.spawn()?;
+        // Without a console window, as `quiet` (every owned program is started quietly), and
+        // paused until it is in its job.
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(command, CREATE_NO_WINDOW | CREATE_SUSPENDED);
+        #[allow(unused_mut)]
+        let mut child = command.spawn()?;
         #[cfg(windows)]
         {
-            // Between its start and here it can't have started much: an engine starts its helpers
-            // later, while it works.
+            #[cfg(test)]
+            thread::sleep(PAUSE_BEFORE_JOB.with(std::cell::Cell::get));
             let job = job::Job::holding(&child).ok();
+            if let Err(e) = job::resume(&child) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e);
+            }
             Ok(Owned { child, job })
         }
         #[cfg(not(windows))]
@@ -429,6 +450,35 @@ mod tests {
             !alive(started)
         });
         assert!(gone, "the program {started} started by {leader} is still running");
+    }
+
+    /// A program that starts another at once has it in its job, also when the hub is slow to put
+    /// it there, as on a busy machine: it starts paused, and runs only once it is in its job.
+    #[cfg(windows)]
+    #[test]
+    fn what_an_owned_program_starts_at_once_is_in_its_job() {
+        let (program, args) = hanging(60);
+        let mut command = Command::new(&program);
+        command.args(&args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        PAUSE_BEFORE_JOB.with(|pause| pause.set(Duration::from_millis(800)));
+        let spawned = Owned::spawn(quiet(&mut command));
+        PAUSE_BEFORE_JOB.with(|pause| pause.set(Duration::ZERO));
+        let mut owned = spawned.expect("the shell starts");
+        let started = (0..100)
+            .find_map(|_| {
+                thread::sleep(Duration::from_millis(50));
+                children_of(owned.id()).into_iter().next()
+            })
+            .expect("the shell starts its program");
+        let in_job = owned.started();
+        owned.end_tree();
+        let _ = owned.child.wait();
+        assert!(in_job.contains(&started), "the program {started} began outside the job, which holds {in_job:?}");
+        let gone = (0..200).any(|_| {
+            thread::sleep(Duration::from_millis(50));
+            !alive(started)
+        });
+        assert!(gone, "the program {started} is still running");
     }
 
     #[test]
