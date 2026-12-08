@@ -1,7 +1,7 @@
 //! The tests: what an AI client and the person using the hub see, through `crafthub serve` and
 //! `crafthub connect` as clients use them.
 
-use crate::support::{alive, arg, kill_hard, port_in_use, servers_in, use_test_client, wait_for, wait_gone, Raw, Session, TestHub};
+use crate::support::{alive, arg, kill_hard, latest_child, port_in_use, servers_in, use_test_client, wait_for, wait_gone, Raw, Session, TestHub};
 use serde_json::{json, Value};
 use std::fs;
 use std::thread;
@@ -26,6 +26,7 @@ pub const ALL: &[Test] = &[
     ("a_quiet_session_does_not_keep_the_engine_running", a_quiet_session_does_not_keep_the_engine_running),
     ("requests_wake_a_quiet_engine_on_its_library", requests_wake_a_quiet_engine_on_its_library),
     ("everything_an_engine_started_ends_with_it", everything_an_engine_started_ends_with_it),
+    ("an_engine_s_child_is_its_own_when_its_id_was_used_before", an_engine_s_child_is_its_own_when_its_id_was_used_before),
     ("an_engine_that_ignores_its_closed_input_is_ended", an_engine_that_ignores_its_closed_input_is_ended),
     ("a_server_ended_hard_leaves_nothing_running", a_server_ended_hard_leaves_nothing_running),
     ("a_signal_stops_the_server_and_its_engines", a_signal_stops_the_server_and_its_engines),
@@ -1004,6 +1005,28 @@ fn requests_wake_a_quiet_engine_on_its_library() {
 
 /// Every way an engine stops ends the programs it started too: a library change, a private
 /// workspace ending, a crash, the server stopping.
+/// The child of an engine is the one it wrote down since it started, also when an engine that
+/// ended earlier had the same process id: Windows gives ids out again. These are the records of a
+/// CI run where the private engine got the first engine's id.
+fn an_engine_s_child_is_its_own_when_its_id_was_used_before() {
+    let records = [
+        json!({ "pid": 11988, "args": ["mcp"] }),
+        json!({ "child": 14308, "of": 11988 }),
+        json!({ "pid": 12340, "args": ["mcp", "--library", "Spain"] }),
+        json!({ "child": 14052, "of": 12340 }),
+        json!({ "pid": 11988, "args": ["mcp"] }),
+        json!({ "child": 12168, "of": 11988 }),
+    ];
+    assert_eq!(latest_child(&records, 11988), Some(12168), "the new engine's child, not the ended one's");
+    assert_eq!(latest_child(&records, 12340), Some(14052));
+    // Started, and its child not written down yet: nothing, rather than the ended engine's.
+    assert_eq!(latest_child(&records[..5], 11988), None);
+    assert_eq!(latest_child(&records, 1), None);
+    // The desktop app's start, with the same id, isn't an engine's.
+    let app = [json!({ "pid": 7, "args": [] }), json!({ "child": 8, "of": 7 }), json!({ "app": true, "pid": 7 })];
+    assert_eq!(latest_child(&app, 7), Some(8));
+}
+
 fn everything_an_engine_started_ends_with_it() {
     let hub = TestHub::new("everything_an_engine_started_ends_with_it");
     let port = hub.add_app("fake");
