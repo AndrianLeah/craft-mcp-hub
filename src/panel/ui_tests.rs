@@ -796,6 +796,31 @@ fn the_search_finds_apps_as_you_type_and_its_cross_clears_it() {
     }
 }
 
+/// In Italian the apps are described in Italian, and the search finds them by either language.
+#[test]
+fn the_details_describe_the_apps_in_the_panel_s_language() {
+    alone("the_details_describe_the_apps_in_the_panel_s_language", "it", || {
+        let mut panel = Driver::new("details", 1000.0, 900.0);
+        assert!(panel.has(Role::Label, "Design di interfacce e prototipi"), "{:?}", panel.names());
+        assert!(!panel.has(Role::Label, "Interface design and prototyping"));
+        let search = panel
+            .nodes
+            .iter()
+            .map(|(_, node)| node)
+            .filter(|node| node.role() == Role::TextInput)
+            .filter_map(|node| node.bounds())
+            .min_by(|a, b| a.y0.partial_cmp(&b.y0).unwrap_or(std::cmp::Ordering::Equal))
+            .expect("the search");
+        for words in ["prototipi", "prototyping"] {
+            panel.click_at(middle(search));
+            panel.type_text(words);
+            let listed = panel.listed();
+            assert!(!listed.is_empty() && listed.iter().all(|name| name == "FigCraft"), "{words}: {listed:?}");
+            panel.click(Role::Button, &tr!("Clear the search"));
+        }
+    });
+}
+
 #[test]
 fn the_port_field_moves_an_app_to_the_port_typed() {
     for width in [480.0, 1000.0] {

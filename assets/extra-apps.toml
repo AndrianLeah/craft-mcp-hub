@@ -3,8 +3,8 @@
 # the catalog has (by id, or by a former id) is taken from the catalog instead: an entry here steps
 # aside by itself once its app joins the launcher.
 #
-# To add one, open a pull request with its entry here and its profile (port, arguments) in
-# assets/profiles.toml.
+# To add one, open a pull request with its entry here, its profile (port, arguments) in
+# assets/profiles.toml, and its tagline in Italian in assets/lang/it.toml (a test checks).
 
 # https://github.com/jackharvest/shapecraft
 [[apps]]

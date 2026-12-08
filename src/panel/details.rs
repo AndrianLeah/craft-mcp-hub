@@ -392,7 +392,7 @@ impl Panel {
                         Origin::Official => {}
                     }
                     if !app.tagline.is_empty() && app.live.is_none() {
-                        ui.label(words(app.tagline.clone(), SMALL_SIZE, th().muted));
+                        ui.label(words(lang::any(&app.tagline), SMALL_SIZE, th().muted));
                     }
                 });
                 ui.horizontal(|ui| {
@@ -441,7 +441,7 @@ impl Panel {
                     Origin::Community => Some(tr!("community")),
                     Origin::Official => None,
                 };
-                let tagline = (!app.tagline.is_empty() && app.live.is_none()).then(|| app.tagline.clone());
+                let tagline = (!app.tagline.is_empty() && app.live.is_none()).then(|| lang::any(&app.tagline));
                 let about = [origin, tagline].into_iter().flatten().collect::<Vec<_>>().join(" · ");
                 if !about.is_empty() {
                     ui.add(egui::Label::new(words(about, SMALL_SIZE, th().muted)).wrap());

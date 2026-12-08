@@ -319,6 +319,29 @@ name = "Italiano"
 "Your ArtCraft apps are still here." = "Le tue app ArtCraft sono ancora qui."
 "Keep this window open until it's done." = "Tieni aperta questa finestra finché non ha finito."
 
+# ---------------------------------------------------------------- the apps' taglines
+# From the apps' list (assets/catalog.toml and assets/extra-apps.toml, or the launcher's newer copy).
+"Image editing" = "Fotoritocco"
+"Vector illustration" = "Illustrazione vettoriale"
+"Video editing, color and sound" = "Montaggio video, colore e audio"
+"Photo library and raw development" = "Archivio di foto e sviluppo dei raw"
+"Reading, organizing and protecting PDFs" = "Leggere, organizzare e proteggere i PDF"
+"Motion graphics and visual effects" = "Grafica animata ed effetti visivi"
+"2D vector animation" = "Animazione vettoriale 2D"
+"Page layout and publishing" = "Impaginazione ed editoria"
+"Interface design and prototyping" = "Design di interfacce e prototipi"
+"Writing and document design" = "Scrittura e impaginazione di documenti"
+"Recording, editing and mixing audio" = "Registrare, montare e mixare l'audio"
+"Presentations and slide shows" = "Presentazioni"
+"Computer-aided design and drafting" = "Progettazione e disegno tecnico al computer"
+"Spreadsheets and data" = "Fogli di calcolo e dati"
+"3D texture painting" = "Pittura di texture 3D"
+"Procedural material design" = "Materiali procedurali"
+"Find out how any software works, then craft your own" = "Scopri come funziona qualsiasi programma, poi crea il tuo"
+"Parametric 3D CAD" = "CAD 3D parametrico"
+"Mail, calendar and contacts" = "Posta, calendario e contatti"
+"3D modeling: push, pull, done" = "Modellazione 3D: spingi, tira, fatto"
+
 # ---------------------------------------------------------------- from the hub itself
 # What the hub says about an app, its checks and its errors, matched as the panel shows them.
 "New" = "Nuova"

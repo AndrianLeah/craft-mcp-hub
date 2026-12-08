@@ -303,12 +303,47 @@ mod tests {
         }
     }
 
+    /// Every app the hub knows is described in Italian too: the taglines come from the apps'
+    /// lists, not from the panel's code.
+    #[test]
+    fn italian_describes_every_app() {
+        let file = italian();
+        let lists = [include_str!("../../assets/catalog.toml"), include_str!("../../assets/extra-apps.toml")];
+        let mut missing = Vec::new();
+        for list in lists {
+            let list: toml::Table = toml::from_str(list).expect("an apps' list is valid TOML");
+            let apps = list.get("apps").and_then(|apps| apps.as_array()).expect("[[apps]]");
+            for tagline in apps.iter().filter_map(|app| app.get("tagline")?.as_str()) {
+                if !file.text.contains_key(tagline) {
+                    missing.push(tagline.to_string());
+                }
+            }
+        }
+        assert!(missing.is_empty(), "assets/lang/it.toml doesn't describe:\n{}", missing.join("\n"));
+    }
+
     #[test]
     fn italian_has_every_text_of_the_panel() {
         let file = italian();
-        let sources = [include_str!("../bin/crafthub-panel.rs"), include_str!("overview.rs"), include_str!("model.rs")];
+        // Every file of the panel, read as it is on disk, so a file split off later is in too.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut files = vec![root.join("src/bin/crafthub-panel.rs")];
+        files.extend(fs::read_dir(root.join("src/panel")).expect("src/panel").flatten().map(|entry| entry.path()));
+        let sources: Vec<String> = files
+            .iter()
+            .filter(|path| path.extension().is_some_and(|ext| ext == "rs") && !path.ends_with("ui_tests.rs") && !path.ends_with("tests.rs"))
+            .map(|path| fs::read_to_string(path).expect("a source file"))
+            .collect();
+        assert!(sources.len() >= 10, "the panel's files: {files:?}");
         let mut missing = Vec::new();
-        for piece in sources.iter().flat_map(|source| source.split("tr!(\"").skip(1)) {
+        // Each `tr!` as a whole word, not the end of `include_str!`.
+        let pieces = sources.iter().flat_map(|source| {
+            source
+                .match_indices("tr!(\"")
+                .filter(|(at, _)| !source[..*at].ends_with(|c: char| c.is_alphanumeric() || c == '_'))
+                .map(|(at, _)| &source[at + 5..])
+        });
+        for piece in pieces {
             // The text runs to the first quote that isn't escaped.
             let Some(end) = piece.char_indices().find(|&(at, c)| c == '"' && !piece[..at].ends_with('\\')).map(|(at, _)| at) else { continue };
             let english = piece[..end].replace("\\\"", "\"");
