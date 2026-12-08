@@ -121,6 +121,14 @@ pub fn alive(pid: u64) -> bool {
     crafthub::proc::alive(pid as u32)
 }
 
+/// The child an engine with this process id wrote down since its latest start, in the stand-in
+/// engine's records (oldest first). Not the first child ever written down for the id: an engine
+/// that ended earlier may have had the same id, as Windows gives ended processes' ids out again.
+pub fn latest_child(starts: &[Value], engine: u64) -> Option<u64> {
+    let start = starts.iter().rposition(|record| record["pid"] == engine && record.get("app").is_none())?;
+    starts[start + 1..].iter().find(|record| record["of"] == engine).and_then(|record| record["child"].as_u64())
+}
+
 /// Waits until none of these processes runs. Fails the test at the deadline.
 pub fn wait_gone(what: &str, pids: &[u64]) {
     wait_for(what, || pids.iter().all(|pid| !alive(*pid)).then_some(()));
@@ -256,7 +264,7 @@ impl TestHub {
     /// has.
     pub fn child_of(&self, engine: &Value) -> u64 {
         let engine = engine.as_u64().unwrap_or_else(|| panic!("not a process id: {engine}"));
-        wait_for("the engine to start its child", || self.starts().into_iter().find(|start| start["of"] == engine).and_then(|start| start["child"].as_u64()))
+        wait_for("the engine to start its child", || latest_child(&self.starts(), engine))
     }
 
     /// Has the engine refuse to start from now on: it exits at once, saying why.
