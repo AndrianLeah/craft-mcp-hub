@@ -17,6 +17,11 @@ pub fn group_members(group: u32) -> Vec<u32> {
         .collect()
 }
 
+pub fn start_mark(pid: u32) -> Option<u64> {
+    // The start, in clock ticks after the system started: the 20th field after the name.
+    stat_fields(pid)?.get(19)?.parse().ok()
+}
+
 pub fn running(pid: u32) -> Option<Running> {
     let fields = stat_fields(pid)?;
     if fields.first().is_some_and(|state| state == "Z") {

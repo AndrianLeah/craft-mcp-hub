@@ -27,6 +27,21 @@ extern "system" {
     fn GetProcessTimes(process: *mut c_void, creation: *mut u64, exit: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
 }
 
+pub fn start_mark(pid: u32) -> Option<u64> {
+    // SAFETY: plain values and pointers to live locals; the handle is ours and closed before
+    // returning.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return None;
+        }
+        let (mut creation, mut exit, mut kernel, mut user) = (0u64, 0u64, 0u64, 0u64);
+        let known = GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user) != 0;
+        CloseHandle(handle);
+        known.then_some(creation)
+    }
+}
+
 pub fn running(pid: u32) -> Option<Running> {
     // SAFETY: plain values and pointers to live locals of the sizes given; the handle is ours
     // and closed before returning.

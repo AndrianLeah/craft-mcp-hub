@@ -232,6 +232,14 @@ pub fn running(pid: u32) -> Option<Running> {
     os::running(pid)
 }
 
+/// When the process under this id started, as finely as the system says, in a unit of its own
+/// (hundreds of nanoseconds on Windows, clock ticks on Linux, microseconds on macOS): to tell it
+/// from a later process given the same id, as Windows does within a second. `None` when nothing
+/// runs under the id, or it can't be looked at.
+pub fn start_mark(pid: u32) -> Option<u64> {
+    os::start_mark(pid)
+}
+
 /// The processes in a process group (the leader's id), the leader too.
 #[cfg(unix)]
 fn group_members(group: u32) -> Vec<u32> {

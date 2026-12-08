@@ -18,6 +18,11 @@ pub fn group_members(group: u32) -> Vec<u32> {
     pids.into_iter().filter(|pid| *pid > 0).map(|pid| pid as u32).filter(|pid| bsd_info(*pid).is_some_and(|info| info.pbi_pgid == group)).collect()
 }
 
+pub fn start_mark(pid: u32) -> Option<u64> {
+    let bsd = bsd_info(pid)?;
+    Some(bsd.pbi_start_tvsec * 1_000_000 + bsd.pbi_start_tvusec)
+}
+
 pub fn running(pid: u32) -> Option<Running> {
     let bsd = bsd_info(pid)?;
     // SAFETY: as in bsd_info.
