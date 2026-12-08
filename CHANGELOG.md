@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.1
+
+- **Words no longer run under links.** At some window widths the version in the update notice ran under *See what's new*, and the hint next to the apps not installed ran under *Look in a folder…*. Both now give way when there isn't room for them.
+- **Small text is easier to read.** Links, captions, notes that need you and the small words on the green band were a shade too light for their background. They reach a contrast of 4.5:1 now, in the light theme and in the dark one.
+- **A small window is left to the apps.** In the smallest window the green band took most of the room. The tabs now sit next to the hub's name whenever they fit, and in a low window the numbers give way to the words, which say the same.
+- **The panel in Italian, all of it.** The apps' descriptions were in English in the Italian panel. They are in Italian now, and the search in *Details* finds an app by either. In the files an app may use, the folder it saves into said the same words as the link that picks another one; it says *cartella di salvataggio* now.
+- **One name for each thing.** The panel called the same things assistants and AI clients, chats and sessions. It says assistant and chat everywhere now, in English and in Italian; the command line keeps its own words.
+- **Look in a folder…, once.** The screen that says no app was found offered it twice, a few lines apart. The button in the band stays.
+- **A private engine that is slow to start isn't ended before its chat joins.** A private workspace's quiet time ran from when it was opened, so one whose engine took longer to start than `idle_stop_minutes` could end before the chat that opened it got in. It runs from when the engine is ready now.
+
 ## 1.1.0
 
 - **Portable apps, and apps installed anywhere.** The ArtCraft launcher can unpack the apps as portable apps, in a folder you choose, where the hub didn't look ([#40](https://github.com/AndrianLeah/craft-mcp-hub/issues/40)). Now you can tell it where: **Look in a folder…** under the apps not installed, in the hub's **···** menu, or on the screen that says no app was found, or `crafthub app-folders add <folder>`. The hub looks in each folder you add, and in the folders inside it, three levels down, before the places apps are installed in; it says which apps it found there. An app found there runs from there. `crafthub app-folders` lists the folders with the apps in each, and `remove` takes one away.
