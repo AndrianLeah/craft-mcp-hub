@@ -56,6 +56,23 @@ extern "system" {
     fn CloseHandle(handle: *mut c_void) -> i32;
 }
 
+#[link(name = "ntdll")]
+extern "system" {
+    /// Lets every thread of a paused process run. Not in the documented API, but in every Windows
+    /// since XP, and what tools such as Process Explorer use.
+    fn NtResumeProcess(process: *mut c_void) -> i32;
+}
+
+/// Lets a process started paused (`CREATE_SUSPENDED`) run.
+pub fn resume(child: &Child) -> io::Result<()> {
+    // SAFETY: the child's own open process handle.
+    let status = unsafe { NtResumeProcess(child.as_raw_handle().cast()) };
+    if status < 0 {
+        return Err(io::Error::other(format!("the program couldn't be resumed (NTSTATUS {status:#010x})")));
+    }
+    Ok(())
+}
+
 pub struct Job(*mut c_void);
 
 // SAFETY: a job handle is a kernel handle, usable from any thread.
