@@ -620,6 +620,33 @@ fn no_words_run_under_links_at_any_width_in_italian() {
     alone("no_words_run_under_links_at_any_width_in_italian", "it", the_overview_fits_at_every_width);
 }
 
+/// In a low window the band leaves most of it to the apps: it ends in the window's top half, and
+/// the tabs and the menu are still there.
+fn the_band_leaves_room_in_a_small_window() {
+    for (width, height) in [(480.0, 320.0), (600.0, 360.0), (760.0, 400.0)] {
+        let panel = Driver::new("main", width, height);
+        // The update notice is the first thing under the band: its words start 28 points below it
+        // (20 of the body's margin, 8 of the notice's).
+        let notice = panel.bounds(Role::Label, &tr!("Craft MCP Hub {version} is available", version = "0.7.0")).expect("the update notice");
+        let band = notice.y0 - 28.0;
+        assert!(band < f64::from(height) / 2.0, "at {width}×{height} the band reaches {band:.0}");
+        for tab in [tr!("Overview"), tr!("Details")] {
+            assert!(panel.names().contains(&tab), "at {width}×{height}: {tab}");
+        }
+        assert!(panel.has(Role::Button, &tr!("More")), "at {width}×{height}: the hub's menu");
+    }
+}
+
+#[test]
+fn the_band_leaves_room_in_a_small_window_in_english() {
+    the_band_leaves_room_in_a_small_window();
+}
+
+#[test]
+fn the_band_leaves_room_in_a_small_window_in_italian() {
+    alone("the_band_leaves_room_in_a_small_window_in_italian", "it", the_band_leaves_room_in_a_small_window);
+}
+
 #[test]
 fn the_hub_menu_acts_on_every_app() {
     let mut panel = Driver::new("main", 1000.0, 900.0);
