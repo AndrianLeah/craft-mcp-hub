@@ -27,6 +27,11 @@ impl Workspace {
                         engine.init = Some(init);
                         engine.state = EngineState::Ready;
                         engine.last_error.clear();
+                        // The quiet time starts now, with the engine ready, not when it was asked
+                        // to start: a private workspace whose engine took longer to start than the
+                        // idle limit would otherwise end before the session that opened it, still
+                        // waking up, could join it.
+                        engine.last_activity = Instant::now();
                     }
                     self.engine_changed.notify_all();
                     self.log(&format!("Engine ready: {label}"));
