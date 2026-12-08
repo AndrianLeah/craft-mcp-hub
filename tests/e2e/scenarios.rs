@@ -1,7 +1,7 @@
 //! The tests: what an AI client and the person using the hub see, through `crafthub serve` and
 //! `crafthub connect` as clients use them.
 
-use crate::support::{alive, arg, kill_hard, latest_child, port_in_use, servers_in, use_test_client, wait_for, wait_gone, Raw, Session, TestHub};
+use crate::support::{arg, kill_hard, latest_child, port_in_use, servers_in, use_test_client, wait_for, wait_gone, Process, Raw, Session, TestHub};
 use serde_json::{json, Value};
 use std::fs;
 use std::thread;
@@ -27,6 +27,7 @@ pub const ALL: &[Test] = &[
     ("requests_wake_a_quiet_engine_on_its_library", requests_wake_a_quiet_engine_on_its_library),
     ("everything_an_engine_started_ends_with_it", everything_an_engine_started_ends_with_it),
     ("an_engine_s_child_is_its_own_when_its_id_was_used_before", an_engine_s_child_is_its_own_when_its_id_was_used_before),
+    ("a_process_is_told_from_a_later_one_with_its_id", a_process_is_told_from_a_later_one_with_its_id),
     ("an_engine_that_ignores_its_closed_input_is_ended", an_engine_that_ignores_its_closed_input_is_ended),
     ("a_server_ended_hard_leaves_nothing_running", a_server_ended_hard_leaves_nothing_running),
     ("a_signal_stops_the_server_and_its_engines", a_signal_stops_the_server_and_its_engines),
@@ -863,14 +864,20 @@ fn a_session_goes_back_to_its_workspace_when_the_server_restarts() {
     assert!(text(&b.tool("workspace_open", json!({}))).starts_with("This session is in workspace `w2` now"));
 }
 
-/// The pid of the server and of its shared engine, from its status.
-fn pids(hub: &TestHub, port: u16) -> (Value, Value) {
+/// The server and its shared engine, from its status, as they are now.
+fn pids(hub: &TestHub, port: u16) -> (Process, Process) {
     let status = hub.wait_for_server(port, "the engine to be ready", |status| status["engine"]["state"] == "ready");
-    (status["pid"].clone(), status["engine"]["pid"].clone())
+    (seen(&status["pid"]), seen(&status["engine"]["pid"]))
 }
 
 fn pid(value: &Value) -> u64 {
     value.as_u64().unwrap_or_else(|| panic!("not a process id: {value}"))
+}
+
+/// The process whose id this is, as it is now (see `Process`): taken when the test learns the id,
+/// while it surely is the one meant.
+fn seen(value: &Value) -> Process {
+    Process::seen(pid(value))
 }
 
 fn a_server_nothing_uses_stops_and_the_next_session_starts_it() {
@@ -883,6 +890,7 @@ fn a_server_nothing_uses_stops_and_the_next_session_starts_it() {
     let mut a = hub.connect("fake");
     a.initialize("client-a");
     let first = content(&a.tool("echo", json!({ "text": "hello" })))["pid"].clone();
+    let first_engine = seen(&first);
 
     // While a session is connected the server and its engine stay, however quiet the session is
     // (for 30 minutes, see a_quiet_session_does_not_keep_the_engine_running).
@@ -893,10 +901,10 @@ fn a_server_nothing_uses_stops_and_the_next_session_starts_it() {
 
     // Once it has left, nothing is left running: the server stops its engine and exits. Its
     // status, asked all along as the panel does, doesn't count as using it.
-    let server = pid(&status["pid"]);
+    let server = seen(&status["pid"]);
     drop(a);
     wait_for("the server to exit", || hub.status(port).is_none().then_some(()));
-    wait_gone("the server and its engine", &[server, pid(&first)]);
+    wait_gone("the server and its engine", &[server, first_engine]);
     assert!(!port_in_use(port));
     let log = fs::read_to_string(hub.home.join("logs").join("fake.log")).unwrap_or_default();
     assert!(log.contains("Nothing has used this server for 1 second: it stops."), "{log}");
@@ -911,7 +919,7 @@ fn a_server_nothing_uses_stops_and_the_next_session_starts_it() {
     assert_eq!(init["serverInfo"]["name"], "fake-engine", "{init}");
     let second = content(&b.tool("echo", json!({ "text": "awake" })))["pid"].clone();
     assert_ne!(first, second);
-    assert_ne!(hub.status(port).expect("the server answers")["pid"], json!(server));
+    assert_ne!(hub.status(port).expect("the server answers")["pid"], json!(server.id));
 }
 
 fn a_quiet_session_does_not_keep_the_engine_running() {
@@ -924,6 +932,7 @@ fn a_quiet_session_does_not_keep_the_engine_running() {
     let mut a = hub.connect("fake");
     a.initialize("client-a");
     let first = content(&a.tool("echo", json!({ "text": "hello" })))["pid"].clone();
+    let first_engine = seen(&first);
 
     // The session stays connected and pings, as an AI client does for as long as it runs; pings
     // aren't requests, so the engine is stopped all the same. The server stays, for the session.
@@ -935,7 +944,7 @@ fn a_quiet_session_does_not_keep_the_engine_running() {
     let idle = hub.wait_for_server(port, "the engine to stop", |status| status["engine"]["state"] == "idle" && status["engine"]["pid"] == 0);
     assert_eq!(idle["sessions"], 1, "{idle}");
     assert_eq!(idle["engine"]["quietStop"], 1, "{idle}");
-    wait_gone("the quiet engine", &[pid(&first)]);
+    wait_gone("the quiet engine", &[first_engine]);
     let listed: Value = serde_json::from_str(&hub.run(&["list", "fake", "--json"])).unwrap();
     assert_eq!(listed[0]["detail"], "idle: starts on the next request", "{listed}");
 
@@ -1027,6 +1036,28 @@ fn an_engine_s_child_is_its_own_when_its_id_was_used_before() {
     assert_eq!(latest_child(&app, 7), Some(8));
 }
 
+/// A process is told from another given its id later, as Windows does: something running under
+/// the id isn't enough, it must have started when the one seen did.
+fn a_process_is_told_from_a_later_one_with_its_id() {
+    // A program that sleeps until it is ended, as an engine's child: this test program.
+    let mut sleeper = std::process::Command::new(std::env::current_exe().expect("the test program"))
+        .env(crate::engine::SLEEP_VAR, "1")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("the sleeper starts");
+    let it = Process::seen(u64::from(sleeper.id()));
+    assert!(it.runs(), "{it:?}");
+    // A process that had the id before it: something runs under the id, but not that process.
+    let earlier = it.earlier_with_its_id();
+    assert!(crate::support::alive(earlier.id));
+    assert!(!earlier.runs(), "{earlier:?} is taken for {it:?}, which has its id now");
+    let _ = sleeper.kill();
+    let _ = sleeper.wait();
+    wait_gone("the sleeper", &[it]);
+}
+
 fn everything_an_engine_started_ends_with_it() {
     let hub = TestHub::new("everything_an_engine_started_ends_with_it");
     let port = hub.add_app("fake");
@@ -1039,11 +1070,11 @@ fn everything_an_engine_started_ends_with_it() {
     a.initialize("client-a");
     let (server, engine) = pids(&hub, port);
     let child = hub.child_of(&engine);
-    assert!(alive(child));
+    assert!(child.runs());
     // The status lists it with what it holds, for the panel; and the engine's and the server's
     // own memory.
     let listed =
-        |status: &Value, at: &str| status.pointer(at).and_then(Value::as_array).and_then(|programs| programs.iter().find(|p| p["pid"] == child).cloned());
+        |status: &Value, at: &str| status.pointer(at).and_then(Value::as_array).and_then(|programs| programs.iter().find(|p| p["pid"] == child.id).cloned());
     let status = hub.wait_for_server(port, "the engine's program in the status", |status| listed(status, "/engine/programs").is_some());
     let program = listed(&status, "/engine/programs").expect("listed");
     assert!(program["memory"].as_u64().is_some_and(|bytes| bytes > 0), "{status}");
@@ -1054,31 +1085,31 @@ fn everything_an_engine_started_ends_with_it() {
 
     // A library change restarts the engine: the old one goes with its child.
     assert_eq!(a.tool("library_open", json!({ "path": arg(&library) }))["isError"], false);
-    wait_gone("the engine before the library change, and its child", &[pid(&engine), child]);
+    wait_gone("the engine before the library change, and its child", &[engine, child]);
     let (_, engine) = pids(&hub, port);
     let child = hub.child_of(&engine);
 
     // A private workspace that ends takes its engine's child along.
     a.tool("workspace_open", json!({}));
-    let private = hub.wait_for_server(port, "the private engine", |status| status["workspaces"][0]["state"] == "ready")["workspaces"][0]["pid"].clone();
+    let private = seen(&hub.wait_for_server(port, "the private engine", |status| status["workspaces"][0]["state"] == "ready")["workspaces"][0]["pid"]);
     let private_child = hub.child_of(&private);
     let status = hub.wait_for_server(port, "the private engine's program in the status", |status| {
-        status["workspaces"][0]["programs"].as_array().is_some_and(|programs| programs.iter().any(|p| p["pid"] == private_child))
+        status["workspaces"][0]["programs"].as_array().is_some_and(|programs| programs.iter().any(|p| p["pid"] == private_child.id))
     });
     assert!(status["workspaces"][0]["memory"].as_u64().is_some_and(|bytes| bytes > 0), "{status}");
     a.tool("workspace_leave", json!({}));
-    wait_gone("the ended private engine and its child", &[pid(&private), private_child]);
+    wait_gone("the ended private engine and its child", &[private, private_child]);
 
     // An engine that crashes is restarted; the child it left is ended.
     let crashed = a.call("tools/call", json!({ "name": "crash", "arguments": {} }));
     assert!(crashed.get("error").is_some(), "{crashed}");
-    wait_gone("the crashed engine and its child", &[pid(&engine), child]);
+    wait_gone("the crashed engine and its child", &[engine, child]);
     let (_, engine) = pids(&hub, port);
     let child = hub.child_of(&engine);
 
     // Once nobody uses the server, it exits, and nothing of it is left.
     drop(a);
-    wait_gone("the server, its engine and the engine's child", &[pid(&server), pid(&engine), child]);
+    wait_gone("the server, its engine and the engine's child", &[server, engine, child]);
 }
 
 fn an_engine_that_ignores_its_closed_input_is_ended() {
@@ -1094,7 +1125,7 @@ fn an_engine_that_ignores_its_closed_input_is_ended() {
 
     // Its input closed, it would stay for good: it is ended after a moment, with its child.
     drop(a);
-    wait_gone("the engine that stays, its child and the server", &[pid(&engine), child, pid(&server)]);
+    wait_gone("the engine that stays, its child and the server", &[engine, child, server]);
     let log = fs::read_to_string(hub.home.join("logs").join("fake.log")).unwrap_or_default();
     assert!(log.contains("input closed, staying anyway"), "{log}");
 }
@@ -1112,21 +1143,21 @@ fn a_server_ended_hard_leaves_nothing_running() {
     let (server, engine) = pids(&hub, port);
     let child = hub.child_of(&engine);
 
-    kill_hard(pid(&server));
+    kill_hard(server.id);
     wait_for("the server to be gone", || (!port_in_use(port)).then_some(()));
     if cfg!(windows) {
         // They ran in a job the system ended with the server.
-        wait_gone("the engine and its child, with the server", &[pid(&engine), child]);
+        wait_gone("the engine and its child, with the server", &[engine, child]);
     }
     // The next server for the app ends whatever the last one left. (On Windows they are gone
     // already, and their process ids may be some other program's by now.)
     let mut b = hub.connect("fake");
     b.initialize("client-b");
     if !cfg!(windows) {
-        wait_gone("what the server ended hard left", &[pid(&engine), child]);
+        wait_gone("what the server ended hard left", &[engine, child]);
     }
     let (_, now) = pids(&hub, port);
-    assert!(alive(pid(&now)));
+    assert!(now.runs());
     drop(a);
 }
 
@@ -1145,8 +1176,8 @@ fn a_signal_stops_the_server_and_its_engines() {
     let (server, engine) = pids(&hub, port);
     let child = hub.child_of(&engine);
 
-    let _ = std::process::Command::new("kill").args(["-TERM", &pid(&server).to_string()]).status();
-    wait_gone("the server, its engine and the engine's child", &[pid(&server), pid(&engine), child]);
+    let _ = std::process::Command::new("kill").args(["-TERM", &server.id.to_string()]).status();
+    wait_gone("the server, its engine and the engine's child", &[server, engine, child]);
     let log = fs::read_to_string(hub.home.join("logs").join("fake.log")).unwrap_or_default();
     assert!(log.contains("stopping the engines, then the server"), "{log}");
     drop(a);
@@ -1164,8 +1195,8 @@ fn turning_an_app_off_ends_every_engine_and_what_they_started() {
     b.initialize("client-b");
     b.tool("workspace_open", json!({}));
     let (server, engine) = pids(&hub, port);
-    let private = hub.wait_for_server(port, "the private engine", |status| status["workspaces"][0]["state"] == "ready")["workspaces"][0]["pid"].clone();
-    let everything = [pid(&server), pid(&engine), hub.child_of(&engine), pid(&private), hub.child_of(&private)];
+    let private = seen(&hub.wait_for_server(port, "the private engine", |status| status["workspaces"][0]["state"] == "ready")["workspaces"][0]["pid"]);
+    let everything = [server, engine, hub.child_of(&engine), private, hub.child_of(&private)];
 
     hub.run(&["off", "fake"]);
     wait_gone("the server, both engines and their children", &everything);
@@ -1207,7 +1238,9 @@ fn an_engine_that_never_gets_ready_is_ended() {
         .and_then(|rest| rest.split(')').next())
         .and_then(|pid| pid.parse().ok())
         .unwrap_or_else(|| panic!("the engine was started: {log}"));
-    wait_gone("the engine that hung", &[started]);
+    // Seen now, it may already have ended: then nothing runs under its id, or a later program
+    // does, which started after it.
+    wait_gone("the engine that hung", &[Process::seen(started)]);
 }
 
 /// A live server's documents are in the open app, which stays: its quiet stop only detaches the
@@ -1237,8 +1270,9 @@ fn a_quiet_private_engine_is_stopped_and_its_session_told() {
     a.initialize("client-a");
     a.tool("workspace_open", json!({}));
     let first = content(&a.tool("echo", json!({ "text": "apart" })))["pid"].clone();
+    let first_engine = seen(&first);
     hub.wait_for_server(port, "the private engine to stop", |status| status["workspaces"][0]["state"] == "idle");
-    wait_gone("the quiet private engine", &[pid(&first)]);
+    wait_gone("the quiet private engine", &[first_engine]);
     // The hub's own tools aren't the call that is told.
     let listed = text_json(&a.tool("workspace_list", json!({})));
     assert_eq!(listed["current"], "w1", "{listed}");
@@ -1348,6 +1382,7 @@ fn a_session_that_is_done_frees_the_app() {
     let mut b = hub.connect("fake");
     b.initialize("client-b");
     let first = content(&a.tool("echo", json!({ "text": "working" })))["pid"].clone();
+    let first_engine = seen(&first);
 
     // Done: the engine stops now, not after the idle wait. b never used it, so it doesn't hold it.
     let released = a.tool("app_release", json!({}));
@@ -1358,7 +1393,7 @@ fn a_session_that_is_done_frees_the_app() {
          documents that were open."
     );
     hub.wait_for_server(port, "the engine to stop", |status| status["engine"]["state"] == "idle" && status["engine"]["pid"] == 0);
-    wait_gone("the released engine", &[pid(&first)]);
+    wait_gone("the released engine", &[first_engine]);
     // The next call starts it again, with nothing to be told: the session asked for it.
     let again = a.tool("echo", json!({ "text": "one more thing" }));
     assert_eq!(again["isError"], false, "{again}");

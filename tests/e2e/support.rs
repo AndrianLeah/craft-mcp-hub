@@ -129,9 +129,36 @@ pub fn latest_child(starts: &[Value], engine: u64) -> Option<u64> {
     starts[start + 1..].iter().find(|record| record["of"] == engine).and_then(|record| record["child"].as_u64())
 }
 
+/// A process the test has seen: its id, and when it started. Windows gives the id of a process
+/// that has ended to the next one it starts, sometimes within a second, so by the time a test
+/// waits for a process to end its id may be another program's: the start tells them apart.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Process {
+    pub id: u64,
+    started: Option<u64>,
+}
+
+impl Process {
+    /// The process running under `id` now: to be taken while it surely is the one meant.
+    pub fn seen(id: u64) -> Process {
+        Process { id, started: crafthub::proc::start_mark(id as u32) }
+    }
+
+    /// Whether it still runs: something runs under its id, and started when it did.
+    pub fn runs(&self) -> bool {
+        alive(self.id) && crafthub::proc::start_mark(self.id as u32) == self.started
+    }
+
+    /// A process that had the same id before this one, and has ended: what a test finds when it
+    /// waits for an earlier process whose id Windows has given out again.
+    pub fn earlier_with_its_id(&self) -> Process {
+        Process { id: self.id, started: self.started.map(|at| at.saturating_sub(1)) }
+    }
+}
+
 /// Waits until none of these processes runs. Fails the test at the deadline.
-pub fn wait_gone(what: &str, pids: &[u64]) {
-    wait_for(what, || pids.iter().all(|pid| !alive(*pid)).then_some(()));
+pub fn wait_gone(what: &str, processes: &[Process]) {
+    wait_for(what, || processes.iter().all(|process| !process.runs()).then_some(()));
 }
 
 /// Ends a process at once, giving it no chance to clean up: the way a crash ends it.
@@ -262,9 +289,8 @@ impl TestHub {
 
     /// The program the engine with this process id started (see `engines_start_a_child`), once it
     /// has.
-    pub fn child_of(&self, engine: &Value) -> u64 {
-        let engine = engine.as_u64().unwrap_or_else(|| panic!("not a process id: {engine}"));
-        wait_for("the engine to start its child", || latest_child(&self.starts(), engine))
+    pub fn child_of(&self, engine: &Process) -> Process {
+        Process::seen(wait_for("the engine to start its child", || latest_child(&self.starts(), engine.id)))
     }
 
     /// Has the engine refuse to start from now on: it exits at once, saying why.
