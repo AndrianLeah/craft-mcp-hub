@@ -443,7 +443,7 @@ impl Panel {
                 ui.ctx().copy_text(tr!("Run `crafthub guide` and set Craft MCP Hub up for yourself."));
                 lock(&self.shared).note = Some(Note::done(
                     tr!("Copied what to ask your AI."),
-                    tr!("Paste it into a session of the AI client you want: it reads the hub's guide and sets itself up."),
+                    tr!("Paste it into a chat with the assistant you want: it reads the hub's guide and sets itself up."),
                 ));
             }
         });
@@ -627,7 +627,7 @@ impl Panel {
             ui.spacing_mut().item_spacing.y = 5.0;
             let shown = if self.absent_all { overview.not_installed.len() } else { overview.not_installed.len().min(3) };
             for (name, tagline) in &overview.not_installed[..shown] {
-                ui.label(words(format!("{name} · {tagline}"), 12.5, th().text));
+                ui.label(words(format!("{name} · {}", lang::any(tagline)), 12.5, th().text));
             }
             if shown < overview.not_installed.len() {
                 let more = link(ui, words(tr!("and {n} more", n = overview.not_installed.len() - shown), 12.5, th().muted), true);

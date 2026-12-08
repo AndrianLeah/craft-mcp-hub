@@ -287,14 +287,16 @@ pub fn assistant_key(client: Option<&str>, name: &str) -> String {
     client.map_or_else(|| name.to_string(), str::to_string)
 }
 
-/// Whether the Details show this app (or its window's server): its name or tagline has the words
-/// searched for, it is in one of the states picked, and one of the assistants picked used it
+/// Whether the Details show this app (or its window's server): its name or tagline (in English or
+/// in the panel's language) has the words searched for, it is in one of the states picked, and one of the assistants picked used it
 /// recently. Nothing picked lets every app through.
 pub fn shows(row: &Row, overview: &Overview, states: &[Show], search: &str, used_by: &[String]) -> bool {
     let base = row.app.base_id();
     let card = overview.in_use.iter().chain(&overview.not_in_use).find(|card| card.id == base);
     let words = search.trim().to_lowercase();
-    let found = words.is_empty() || [row.app.name.as_str(), row.app.tagline.as_str(), base].iter().any(|text| text.to_lowercase().contains(&words));
+    let tagline = lang::any(&row.app.tagline);
+    let found =
+        words.is_empty() || [row.app.name.as_str(), row.app.tagline.as_str(), tagline.as_str(), base].iter().any(|text| text.to_lowercase().contains(&words));
     let by =
         used_by.is_empty() || card.is_some_and(|card| card.chats.iter().any(|chat| used_by.iter().any(|key| assistant_key(chat.client, &chat.name) == *key)));
     let kind = row.state.kind;

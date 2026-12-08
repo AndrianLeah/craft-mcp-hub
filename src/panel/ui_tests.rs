@@ -620,6 +620,33 @@ fn no_words_run_under_links_at_any_width_in_italian() {
     alone("no_words_run_under_links_at_any_width_in_italian", "it", the_overview_fits_at_every_width);
 }
 
+/// In a low window the band leaves most of it to the apps: it ends in the window's top half, and
+/// the tabs and the menu are still there.
+fn the_band_leaves_room_in_a_small_window() {
+    for (width, height) in [(480.0, 320.0), (600.0, 360.0), (760.0, 400.0)] {
+        let panel = Driver::new("main", width, height);
+        // The update notice is the first thing under the band: its words start 28 points below it
+        // (20 of the body's margin, 8 of the notice's).
+        let notice = panel.bounds(Role::Label, &tr!("Craft MCP Hub {version} is available", version = "0.7.0")).expect("the update notice");
+        let band = notice.y0 - 28.0;
+        assert!(band < f64::from(height) / 2.0, "at {width}×{height} the band reaches {band:.0}");
+        for tab in [tr!("Overview"), tr!("Details")] {
+            assert!(panel.names().contains(&tab), "at {width}×{height}: {tab}");
+        }
+        assert!(panel.has(Role::Button, &tr!("More")), "at {width}×{height}: the hub's menu");
+    }
+}
+
+#[test]
+fn the_band_leaves_room_in_a_small_window_in_english() {
+    the_band_leaves_room_in_a_small_window();
+}
+
+#[test]
+fn the_band_leaves_room_in_a_small_window_in_italian() {
+    alone("the_band_leaves_room_in_a_small_window_in_italian", "it", the_band_leaves_room_in_a_small_window);
+}
+
 #[test]
 fn the_hub_menu_acts_on_every_app() {
     let mut panel = Driver::new("main", 1000.0, 900.0);
@@ -767,6 +794,31 @@ fn the_search_finds_apps_as_you_type_and_its_cross_clears_it() {
         panel.click(Role::Link, "Show every app");
         assert_eq!(panel.listed(), every);
     }
+}
+
+/// In Italian the apps are described in Italian, and the search finds them by either language.
+#[test]
+fn the_details_describe_the_apps_in_the_panel_s_language() {
+    alone("the_details_describe_the_apps_in_the_panel_s_language", "it", || {
+        let mut panel = Driver::new("details", 1000.0, 900.0);
+        assert!(panel.has(Role::Label, "Design di interfacce e prototipi"), "{:?}", panel.names());
+        assert!(!panel.has(Role::Label, "Interface design and prototyping"));
+        let search = panel
+            .nodes
+            .iter()
+            .map(|(_, node)| node)
+            .filter(|node| node.role() == Role::TextInput)
+            .filter_map(|node| node.bounds())
+            .min_by(|a, b| a.y0.partial_cmp(&b.y0).unwrap_or(std::cmp::Ordering::Equal))
+            .expect("the search");
+        for words in ["prototipi", "prototyping"] {
+            panel.click_at(middle(search));
+            panel.type_text(words);
+            let listed = panel.listed();
+            assert!(!listed.is_empty() && listed.iter().all(|name| name == "FigCraft"), "{words}: {listed:?}");
+            panel.click(Role::Button, &tr!("Clear the search"));
+        }
+    });
 }
 
 #[test]
@@ -1072,7 +1124,7 @@ fn diagnose_fixes_what_it_found_and_checks_again() {
     assert!(!panel.enabled(Role::Button, "Check again"));
     // Missing from a client: its fix adds it, then it is checked again.
     let mut panel = Driver::new("diagnose-client", 1000.0, 800.0);
-    assert!(panel.has(Role::Label, "WordCraft is missing from an AI client"), "{:?}", panel.names());
+    assert!(panel.has(Role::Label, "WordCraft is missing from an assistant"), "{:?}", panel.names());
     panel.click(Role::Button, "Add it");
     assert_eq!(panel.jobs(), [r#"TurnOn("wordcraft")"#, r#"Diagnose("wordcraft")"#]);
     // An app that is off: nothing to fix, and Turn on is the thing to do; then it is checked again.

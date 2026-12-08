@@ -51,6 +51,10 @@ pub(super) fn figures_row(ui: &mut Ui, overview: &Overview, small: bool, right_a
     }
 }
 
+/// One tab, and both in their frame.
+const TAB_WIDTH: f32 = 92.0;
+const TABS_WIDTH: f32 = 2.0 * TAB_WIDTH + 2.0 + 4.0;
+
 impl Panel {
     /// The jade band: the hub's name, the tabs and the menu, then what is happening in words and
     /// in numbers.
@@ -66,15 +70,22 @@ impl Panel {
         client_rows: &[ClientRow],
     ) {
         let small = ui.available_width() < 600.0;
+        // A low window: the band gives up its numbers when they would go under the words (the
+        // words say the same), so the apps keep most of the window.
+        let short = ui.ctx().screen_rect().height() < 560.0;
         let working = busy.is_some();
+        let tabs = loaded && present;
+        // The tabs sit by the hub's name whenever they fit there, measured, and under the words
+        // only when they don't.
+        let top_row = 30.0 + galley(ui, "Craft MCP Hub", 14.5, theme::INK).size().x + 6.0 + TABS_WIDTH + 32.0 + 4.0 * 10.0;
+        let tabs_on_top = tabs && ui.available_width() >= top_row;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
             if let Some(icon) = &self.icon {
                 ui.add(egui::Image::new((icon.id(), vec2(30.0, 30.0))).corner_radius(7));
             }
             ui.label(words("Craft MCP Hub", 14.5, theme::INK));
-            let tabs = loaded && present;
-            if tabs && !small {
+            if tabs_on_top {
                 ui.add_space(6.0);
                 self.tabs(ui);
             }
@@ -155,12 +166,12 @@ impl Panel {
             ui.allocate_rect(Rect::from_min_size(full.min, vec2(full.width(), height)), Sense::hover());
         } else {
             hero(self, ui);
-            if figures {
+            if figures && !short {
                 ui.add_space(14.0);
                 figures_row(ui, overview, small, false);
             }
         }
-        if small && loaded && present {
+        if tabs && !tabs_on_top {
             ui.add_space(12.0);
             self.tabs(ui);
         }
@@ -173,7 +184,7 @@ impl Panel {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 for (tab, label) in [(Tab::Overview, tr!("Overview")), (Tab::Details, tr!("Details"))] {
-                    let (rect, response) = ui.allocate_exact_size(vec2(92.0, 30.0), Sense::click());
+                    let (rect, response) = ui.allocate_exact_size(vec2(TAB_WIDTH, 30.0), Sense::click());
                     response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, self.tab == tab, &label));
                     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
                     let fill = if self.tab == tab {

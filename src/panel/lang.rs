@@ -303,19 +303,94 @@ mod tests {
         }
     }
 
+    /// A state and the link that brings it about read differently, not only by a capital: in the
+    /// files an app may use, the folder it saves into and the link that makes another one it.
     #[test]
-    fn italian_has_every_text_of_the_panel() {
+    fn italian_tells_a_state_from_the_link_that_makes_it() {
         let file = italian();
-        let sources = [include_str!("../bin/crafthub-panel.rs"), include_str!("overview.rs"), include_str!("model.rs")];
+        let (state, action) = (&file.text["saves here"], &file.text["Save here"]);
+        assert_ne!(state.to_lowercase(), action.to_lowercase(), "{state:?} and {action:?}");
+    }
+
+    /// Every app the hub knows is described in Italian too: the taglines come from the apps'
+    /// lists, not from the panel's code.
+    #[test]
+    fn italian_describes_every_app() {
+        let file = italian();
+        let lists = [include_str!("../../assets/catalog.toml"), include_str!("../../assets/extra-apps.toml")];
         let mut missing = Vec::new();
-        for piece in sources.iter().flat_map(|source| source.split("tr!(\"").skip(1)) {
+        for list in lists {
+            let list: toml::Table = toml::from_str(list).expect("an apps' list is valid TOML");
+            let apps = list.get("apps").and_then(|apps| apps.as_array()).expect("[[apps]]");
+            for tagline in apps.iter().filter_map(|app| app.get("tagline")?.as_str()) {
+                if !file.text.contains_key(tagline) {
+                    missing.push(tagline.to_string());
+                }
+            }
+        }
+        assert!(missing.is_empty(), "assets/lang/it.toml doesn't describe:\n{}", missing.join("\n"));
+    }
+
+    /// The panel's own text, `tr!` by `tr!`, from every file of the panel as it is on disk, so a
+    /// file split off later is in too.
+    fn panel_texts() -> Vec<String> {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut files = vec![root.join("src/bin/crafthub-panel.rs")];
+        files.extend(fs::read_dir(root.join("src/panel")).expect("src/panel").flatten().map(|entry| entry.path()));
+        let sources: Vec<String> = files
+            .iter()
+            .filter(|path| path.extension().is_some_and(|ext| ext == "rs") && !path.ends_with("ui_tests.rs") && !path.ends_with("tests.rs"))
+            .map(|path| fs::read_to_string(path).expect("a source file"))
+            .collect();
+        assert!(sources.len() >= 10, "the panel's files: {files:?}");
+        let mut texts = Vec::new();
+        // Each `tr!` as a whole word, not the end of `include_str!`.
+        let pieces = sources.iter().flat_map(|source| {
+            source
+                .match_indices("tr!(\"")
+                .filter(|(at, _)| !source[..*at].ends_with(|c: char| c.is_alphanumeric() || c == '_'))
+                .map(|(at, _)| &source[at + 5..])
+        });
+        for piece in pieces {
             // The text runs to the first quote that isn't escaped.
             let Some(end) = piece.char_indices().find(|&(at, c)| c == '"' && !piece[..at].ends_with('\\')).map(|(at, _)| at) else { continue };
             let english = piece[..end].replace("\\\"", "\"");
-            if !file.text.contains_key(&english) && !missing.contains(&english) {
-                missing.push(english);
+            if !texts.contains(&english) {
+                texts.push(english);
             }
         }
+        texts
+    }
+
+    #[test]
+    fn italian_has_every_text_of_the_panel() {
+        let file = italian();
+        let missing: Vec<String> = panel_texts().into_iter().filter(|english| !file.text.contains_key(english)).collect();
         assert!(missing.is_empty(), "assets/lang/it.toml has no translation for:\n{}", missing.join("\n"));
+    }
+
+    /// One name for each thing the person knows: an assistant (not an AI client) and a chat (not
+    /// a session), in the panel's English and in every Italian line. Words in braces are filled
+    /// in, and stay.
+    #[test]
+    fn the_panel_says_assistant_and_chat() {
+        let words = |text: &str| {
+            let mut plain = String::new();
+            let mut braces = 0;
+            for c in text.chars() {
+                match c {
+                    '{' => braces += 1,
+                    '}' => braces -= 1,
+                    _ if braces == 0 => plain.push(c),
+                    _ => {}
+                }
+            }
+            plain.to_lowercase()
+        };
+        let english: Vec<String> = panel_texts().into_iter().filter(|text| ["client", "session"].iter().any(|word| words(text).contains(word))).collect();
+        assert!(english.is_empty(), "the panel's text says client or session:\n{}", english.join("\n"));
+        let italian: Vec<String> =
+            italian().text.into_values().filter(|text| ["client", "sessione", "sessioni"].iter().any(|word| words(text).contains(word))).collect();
+        assert!(italian.is_empty(), "assets/lang/it.toml says client or sessione:\n{}", italian.join("\n"));
     }
 }
