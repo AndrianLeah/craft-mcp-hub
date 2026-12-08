@@ -656,7 +656,7 @@ impl Panel {
             }
             if on
                 && menu_item(ui, &tr!("Add to every AI assistant"), th().text, None, true)
-                    .on_hover_text(tr!("Register it with every AI client that is on"))
+                    .on_hover_text(tr!("Register it with every assistant that is on"))
                     .clicked()
             {
                 self.send(Job::TurnOn(app.id.clone()));

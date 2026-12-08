@@ -470,7 +470,7 @@ pub(super) fn shared(scene: &str) -> Shared {
         _ => None,
     };
     let note = match scene {
-        "feedback-done" => Some(Note::done(tr!("{n} new apps are on.", n = 2), tr!("Open a new AI session to use them."))),
+        "feedback-done" => Some(Note::done(tr!("{n} new apps are on.", n = 2), tr!("Start a new chat to use them."))),
         "feedback-client" => Some(Note::done(
             tr!("{client} has your {n} apps now.", client = "Claude Desktop", n = 4),
             tr!("Restart {client} to load them.", client = "Claude Desktop"),

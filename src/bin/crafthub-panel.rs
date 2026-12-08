@@ -512,7 +512,7 @@ impl Panel {
                     });
                 }
                 None => {
-                    drop(ui.label(RichText::new(tr!("Library: none open")).color(th().muted)).on_hover_text(tr!("The AI client opens the library it needs")))
+                    drop(ui.label(RichText::new(tr!("Library: none open")).color(th().muted)).on_hover_text(tr!("The assistant opens the library it needs")))
                 }
             }
         } else if let Some(files) = app.files() {
@@ -525,9 +525,9 @@ impl Panel {
                         // It takes one folder only: for any file, one drive.
                         Some(drive) => (
                             tr!("Any file on {drive}", drive = drive),
-                            tr!("This engine takes one folder only, so it is given the drive of your home folder: an AI client can have it open or save any file there."),
+                            tr!("This engine takes one folder only, so it is given the drive of your home folder: an assistant can have it open or save any file there."),
                         ),
-                        None => (tr!("Any file you can open"), tr!("Not restricted: an AI client can have this engine open or save any file you can.")),
+                        None => (tr!("Any file you can open"), tr!("Not restricted: an assistant can have this engine open or save any file you can.")),
                     };
                     let tip = saving.map_or(tip.clone(), |saving| format!("{tip} {saving}"));
                     label_up_to(ui, room, RichText::new(label).color(th().amber_text)).on_hover_text(tip);

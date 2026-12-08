@@ -110,8 +110,8 @@ pub(super) fn run(job: Job, shared: &Mutex<Shared>, ctx: &egui::Context) {
         }
     };
     let ids_where = |keep: &dyn Fn(&Row) -> bool| -> Vec<String> { lock(shared).rows.iter().filter(|r| keep(r)).map(|r| r.app.id.clone()).collect() };
-    let use_it = tr!("Open a new AI session to use it.");
-    let use_them = |n: usize| if n == 1 { tr!("Open a new AI session to use it.") } else { tr!("Open a new AI session to use them.") };
+    let use_it = tr!("Start a new chat to use it.");
+    let use_them = |n: usize| if n == 1 { tr!("Start a new chat to use it.") } else { tr!("Start a new chat to use them.") };
     let turning_on = |name: &str| tr!("Turning on {name}…", name = name);
     let turning_off = |name: &str| tr!("Turning off {name}…", name = name);
 
@@ -174,7 +174,7 @@ pub(super) fn run(job: Job, shared: &Mutex<Shared>, ctx: &egui::Context) {
         Job::SetPort(id, port) => {
             let name = name(&id);
             busy(Some(&id), tr!("Moving {name} to port {port}…", name = name, port = port), &tr!("Moving…"), None);
-            let note = Note::done(tr!("{name} is on port {port} now.", name = name, port = port), tr!("Open sessions follow it by themselves."));
+            let note = Note::done(tr!("{name} is on port {port} now.", name = name, port = port), tr!("Open chats follow it by themselves."));
             (hub::set_port(&id, port).map(|()| Some(note)), tr!("{name} couldn't move to port {port}.", name = name, port = port))
         }
         Job::SetRoots(id, dirs, save) => {
@@ -344,7 +344,7 @@ pub(super) fn run(job: Job, shared: &Mutex<Shared>, ctx: &egui::Context) {
                     (1, true) => Note::done(tr!("{client} has your app now.", client = client_name), tr!("Restart {client} to load it.", client = client_name)),
                     (1, false) => Note::done(
                         tr!("{client} has your app now.", client = client_name),
-                        tr!("Open a new session in {client} to use it.", client = client_name),
+                        tr!("Start a new chat in {client} to use it.", client = client_name),
                     ),
                     (n, true) => Note::done(
                         tr!("{client} has your {n} apps now.", client = client_name, n = n),
@@ -352,7 +352,7 @@ pub(super) fn run(job: Job, shared: &Mutex<Shared>, ctx: &egui::Context) {
                     ),
                     (n, false) => Note::done(
                         tr!("{client} has your {n} apps now.", client = client_name, n = n),
-                        tr!("Open a new session in {client} to use them.", client = client_name),
+                        tr!("Start a new chat in {client} to use them.", client = client_name),
                     ),
                 };
                 (hub::enable_client(id).map(|apps| Some(note(apps))), tr!("Your apps couldn't be added to {client}.", client = client_name))

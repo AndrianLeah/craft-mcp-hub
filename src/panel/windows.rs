@@ -28,14 +28,14 @@ pub(super) fn uninstall_steps(summary: &uninstall::Summary) -> Vec<(uninstall::S
 pub(super) fn uninstall_stage(stage: uninstall::Stage, apps: usize) -> [String; 3] {
     match (stage, apps) {
         (uninstall::Stage::Apps, 1) => [
-            tr!("Turning off your app and taking it out of your AI clients…"),
-            tr!("Turned off your app and took it out of your AI clients"),
-            tr!("Turn off your app and take it out of your AI clients"),
+            tr!("Turning off your app and taking it out of your assistants…"),
+            tr!("Turned off your app and took it out of your assistants"),
+            tr!("Turn off your app and take it out of your assistants"),
         ],
         (uninstall::Stage::Apps, n) => [
-            tr!("Turning off your {n} apps and taking them out of your AI clients…", n = n),
-            tr!("Turned off your {n} apps and took them out of your AI clients", n = n),
-            tr!("Turn off your {n} apps and take them out of your AI clients", n = n),
+            tr!("Turning off your {n} apps and taking them out of your assistants…", n = n),
+            tr!("Turned off your {n} apps and took them out of your assistants", n = n),
+            tr!("Turn off your {n} apps and take them out of your assistants", n = n),
         ],
         (uninstall::Stage::Programs, _) => {
             [tr!("Deleting the app and its programs…"), tr!("Deleted the app and its programs"), tr!("Delete the app and its programs")]
@@ -137,7 +137,7 @@ impl Panel {
         } else if let Some(first) = problems.first() {
             let title = match first.topic {
                 Topic::Program => tr!("{name} can't be found", name = name),
-                Topic::Client => tr!("{name} is missing from an AI client", name = name),
+                Topic::Client => tr!("{name} is missing from an assistant", name = name),
                 Topic::Settings => tr!("{name} runs with old settings", name = name),
                 _ => tr!("{name} doesn't answer", name = name),
             };
@@ -147,11 +147,11 @@ impl Panel {
             let needs_you = problems.iter().all(|check| check.mark != Mark::Fail && matches!(check.topic, Topic::Client | Topic::Settings));
             (Some(if needs_you { Badge::Notice } else { Badge::Problem }), title, about)
         } else if !view.on {
-            (Some(Badge::Off), tr!("{name} is off", name = name), tr!("Turn it on to use it in your AI clients."))
+            (Some(Badge::Off), tr!("{name} is off", name = name), tr!("Turn it on to use it in your assistants."))
         } else if server_up {
-            (Some(Badge::Good), tr!("{name} is working", name = name), tr!("AI sessions you open now connect to it."))
+            (Some(Badge::Good), tr!("{name} is working", name = name), tr!("New chats connect to it."))
         } else {
-            (Some(Badge::Good), tr!("{name} is ready", name = name), tr!("It starts with the next AI session."))
+            (Some(Badge::Good), tr!("{name} is ready", name = name), tr!("It starts with the next chat."))
         };
 
         let mut close = false;
@@ -196,7 +196,7 @@ impl Panel {
                         (Some(Fix::Port(_)), _) => tr!("Move {name} to a free port and it starts by itself.", name = name),
                         (Some(Fix::Restart), Topic::Settings) => tr!("Restart it to apply the current settings."),
                         (Some(Fix::Restart), _) => tr!("Restart it to try again: the full report has the engine's last lines."),
-                        (Some(Fix::TurnOn), _) => tr!("Add it to every AI client that is on."),
+                        (Some(Fix::TurnOn), _) => tr!("Add it to every assistant that is on."),
                         (None, Topic::Program) => tr!("Install or update {name} with the ArtCraft launcher.", name = name),
                         (None, _) => continue,
                     };
@@ -205,7 +205,7 @@ impl Panel {
                     }
                 }
                 if problems.iter().any(|check| matches!(check.topic, Topic::Port | Topic::Server | Topic::Engine)) {
-                    advice.push(tr!("AI sessions that were open while it wasn't working need to be restarted to reconnect."));
+                    advice.push(tr!("Chats open while it wasn't working can't reach it: start a new chat."));
                 }
                 if !advice.is_empty() {
                     ui.add(egui::Label::new(RichText::new(advice.join(" ")).color(th().text)).wrap());
@@ -286,13 +286,13 @@ impl Panel {
         let pick = |title: String| rfd::FileDialog::new().set_title(title).pick_folder().map(|folder| folder.to_string_lossy().into_owned());
         let (mut close, mut save) = (false, false);
         let shown = modal(ctx, "files", WINDOW_WIDTH, |ui| {
-            let (title, about) = (tr!("Files {name} may use", name = edit.name), tr!("AI clients can open and save files only where you allow it."));
+            let (title, about) = (tr!("Files {name} may use", name = edit.name), tr!("Assistants can open and save files only where you allow it."));
             close |= modal_head(ui, None, &title, &about, true);
             let any = choice(ui, edit.any, &tr!("Any file I can open"), |ui, selected| {
                 ui.label(RichText::new(tr!("Any file I can open")).size(14.0).color(th().text));
                 ui.add(
                     egui::Label::new(
-                        RichText::new(tr!("An AI client could open or overwrite any of your files with {name}.", name = edit.name))
+                        RichText::new(tr!("An assistant could open or overwrite any of your files with {name}.", name = edit.name))
                             .size(12.5)
                             .color(th().amber_text),
                     )
@@ -480,11 +480,11 @@ impl Panel {
                 let hint_color = if form.id.is_empty() || valid_id(&form.id) { th().caption } else { th().red_text };
                 if ui.available_width() < 440.0 {
                     window_field(ui, &tr!("Name"), &mut form.name, false, None);
-                    window_field(ui, &tr!("Name the AI clients see"), &mut form.id, true, Some((&hint, hint_color)));
+                    window_field(ui, &tr!("Name the assistants see"), &mut form.id, true, Some((&hint, hint_color)));
                 } else {
                     ui.columns(2, |columns| {
                         window_field(&mut columns[0], &tr!("Name"), &mut form.name, false, None);
-                        window_field(&mut columns[1], &tr!("Name the AI clients see"), &mut form.id, true, Some((&hint, hint_color)));
+                        window_field(&mut columns[1], &tr!("Name the assistants see"), &mut form.id, true, Some((&hint, hint_color)));
                     });
                 }
                 if fold(ui, form.more, &tr!("More options"), &tr!("how to start it, where it lists recent libraries")) {
@@ -607,7 +607,7 @@ impl Panel {
                 .on_hover_text(plan.join("\n"));
             }
             step_line(ui, LineMark::Done, &tr!("Your ArtCraft apps and their files stay as they are."), th().text);
-            let note = tr!("Open AI sessions lose these servers.");
+            let note = tr!("Open chats lose these apps.");
             let stacked = !foot_fits(ui, &note, &[&tr!("Cancel"), &tr!("Uninstall")]);
             let say = |ui: &mut Ui| drop(ui.add(egui::Label::new(RichText::new(&note).size(12.5).color(th().muted)).wrap()));
             if stacked {

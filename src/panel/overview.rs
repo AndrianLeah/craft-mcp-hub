@@ -443,7 +443,7 @@ impl Panel {
                 ui.ctx().copy_text(tr!("Run `crafthub guide` and set Craft MCP Hub up for yourself."));
                 lock(&self.shared).note = Some(Note::done(
                     tr!("Copied what to ask your AI."),
-                    tr!("Paste it into a session of the AI client you want: it reads the hub's guide and sets itself up."),
+                    tr!("Paste it into a chat with the assistant you want: it reads the hub's guide and sets itself up."),
                 ));
             }
         });

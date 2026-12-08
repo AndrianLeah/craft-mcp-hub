@@ -1124,7 +1124,7 @@ fn diagnose_fixes_what_it_found_and_checks_again() {
     assert!(!panel.enabled(Role::Button, "Check again"));
     // Missing from a client: its fix adds it, then it is checked again.
     let mut panel = Driver::new("diagnose-client", 1000.0, 800.0);
-    assert!(panel.has(Role::Label, "WordCraft is missing from an AI client"), "{:?}", panel.names());
+    assert!(panel.has(Role::Label, "WordCraft is missing from an assistant"), "{:?}", panel.names());
     panel.click(Role::Button, "Add it");
     assert_eq!(panel.jobs(), [r#"TurnOn("wordcraft")"#, r#"Diagnose("wordcraft")"#]);
     // An app that is off: nothing to fix, and Turn on is the thing to do; then it is checked again.
