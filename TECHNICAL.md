@@ -146,6 +146,7 @@ crafthub clients off vscode   # take the hub's servers out of it again
 ```
 
 - **The files stay the clients'.** The hub changes only its own entries, keeps the rest (key order, indentation, comments, including Zed's), backs the file up to `~/.crafthub/backup` first (the five newest copies), and leaves alone a file it can't parse, telling you so.
+- **Claude Code** is told through its `claude` program, which the hub looks for on PATH, in `~/.local/bin` and `~/.claude/local`, in the copy inside the Claude desktop app, and in the copy inside Claude Code's extension for VS Code, Cursor and Windsurf (the newest one, since its folder changes with each update). `CRAFTHUB_CLAUDE` names another one. Without it, `crafthub list` and `crafthub clients` say so.
 - **Claude Desktop** can write its settings back while it runs, dropping servers added meanwhile, so enable it while it is closed. If it happens, the app's row offers *Add it to Claude Desktop too*.
 - Devin Desktop and Devin CLI share one file, as do Antigravity's IDE and CLI. `GEMINI_CLI_HOME` and `COPILOT_HOME` move those clients' files, as they move the clients' own.
 - **Another client** that keeps its MCP servers in a JSON or TOML file can be described, by you or by the AI:

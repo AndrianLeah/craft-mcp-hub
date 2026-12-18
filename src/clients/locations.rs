@@ -123,7 +123,7 @@ pub(super) fn find_claude() -> Option<PathBuf> {
             return Some(dir.join(&name));
         }
     }
-    if cfg!(windows) {
+    let desktop = if cfg!(windows) {
         // %LOCALAPPDATA%\Claude-Data\<package>\claude-code\<version>\<build>\claude.exe
         newest_below(&paths::local_data_dir().join("Claude-Data"), 4, &name)
     } else if cfg!(target_os = "macos") {
@@ -131,5 +131,20 @@ pub(super) fn find_claude() -> Option<PathBuf> {
         newest_below(&base, 1, &name).or_else(|| newest_below(&base, 2, &name))
     } else {
         None
-    }
+    };
+    desktop.or_else(|| claude_in_editor_extensions(&home, &name))
+}
+
+/// The copy that ships with Claude Code's extension for VS Code and the editors built on it, for
+/// those who use Claude Code only there:
+/// `~/.vscode/extensions/anthropic.claude-code-<version>-<platform>/resources/native-binary/claude`.
+/// Its folder changes with every update of the extension, so the newest copy wins.
+pub(super) fn claude_in_editor_extensions(home: &Path, name: &str) -> Option<PathBuf> {
+    [".vscode", ".vscode-insiders", ".vscode-server", ".cursor", ".windsurf"]
+        .iter()
+        .flat_map(|editor| fs::read_dir(home.join(editor).join("extensions")).into_iter().flatten().flatten())
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("anthropic.claude-code-"))
+        .map(|entry| entry.path().join("resources").join("native-binary").join(name))
+        .filter(|file| file.is_file())
+        .max_by_key(|file| fs::metadata(file).and_then(|meta| meta.modified()).ok())
 }
