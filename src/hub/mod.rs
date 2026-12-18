@@ -209,13 +209,19 @@ impl App {
     /// The full command line of the app's windowless MCP engine; for a live server, the tool
     /// attached to the desktop app.
     pub fn engine_command(&self) -> Option<Vec<String>> {
-        let mut command = self.cli.clone()?;
+        let cli = self.cli.as_ref()?;
+        let mut command = cli.clone();
         if let Some(live) = &self.live {
             command.extend(live.attach.args_for(live.control));
             command.extend(self.token_args());
             return Some(command);
         }
         command.extend(self.profile.args.iter().cloned());
+        // A tool with the agent link would send the calls to the app's open window, or open it,
+        // once the person lets agents use the app: this server's engine is the windowless one.
+        if !self.profile.args.iter().any(|arg| arg == profiles::HEADLESS) && profiles::agent_link(cli) {
+            command.push(profiles::HEADLESS.to_string());
+        }
         command.extend(self.root_args());
         Some(command)
     }

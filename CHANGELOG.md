@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Windowless servers stay windowless when you let agents use an app.** The ArtCraft apps are moving to a new way of working in their open window: plain `<app>-cli mcp` sends each call to the window while you let agents use the app (in its Preferences › AI agents, or the launcher's AI agents switch), and opens the app when it's closed. FigCraft 0.21, WordCraft 0.21, PhotoCraft 0.24 and LightCraft 0.23 work like this, and their windowless servers were started that way: with the switch on, their work would have landed in your window. The hub now starts every tool that works like this with `--headless`, as it reads in the tool's help once for each version ([#50](https://github.com/AndrianLeah/craft-mcp-hub/issues/50)).
+
 ## 1.1.1
 
 - **Words no longer run under links.** At some window widths the version in the update notice ran under *See what's new*, and the hint next to the apps not installed ran under *Look in a folder…*. Both now give way when there isn't room for them.
