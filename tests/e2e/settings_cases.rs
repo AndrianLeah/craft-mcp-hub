@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 pub const ALL: &[Test] = &[
     ("settings_that_cant_be_read_are_never_changed", settings_that_cant_be_read_are_never_changed),
+    ("checks_that_nothing_started_ask_the_hub", checks_that_nothing_started_ask_the_hub),
     ("a_folder_saved_by_an_older_hub_is_still_given_and_then_written_anew", a_folder_saved_by_an_older_hub_is_still_given_and_then_written_anew),
     ("root_refuses_folders_the_engine_cant_take", root_refuses_folders_the_engine_cant_take),
     ("a_folder_given_from_where_the_command_runs_is_kept_whole", a_folder_given_from_where_the_command_runs_is_kept_whole),
@@ -182,8 +183,29 @@ fn settings_that_cant_be_read_are_never_changed() {
         let status = hub.status(port).unwrap_or_else(|| panic!("`crafthub {command}` stopped the server"));
         assert_eq!((&status["pid"], &status["engine"]["pid"]), (&running["pid"], &running["engine"]["pid"]), "`crafthub {command}` restarted the server");
         assert_eq!(hub.engine_starts().len(), starts, "`crafthub {command}` started an engine");
-        assert!(!port_in_use(moved.parse().unwrap()) && !port_in_use(added.parse().unwrap()), "`crafthub {command}` started a server");
+        assert!(!hub.server_started_on(moved.parse().unwrap()) && !hub.server_started_on(added.parse().unwrap()), "`crafthub {command}` started a server");
     }
+}
+
+/// A check that a command started no server asks the hub (`server_started_on`), never whether the
+/// port is free: any program on the computer may hold a port for an instant, so such a check
+/// failed now and then for nothing (on macOS, 2026-12-18). `port_in_use` stays for a server that
+/// must have let go of its own port. Read from the tests as they are on disk.
+fn checks_that_nothing_started_ask_the_hub() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("e2e");
+    // Spelled in two parts, so this line isn't one it finds.
+    let free = concat!("port", "_in_use(");
+    let mut wrong = Vec::new();
+    for entry in fs::read_dir(&dir).expect("the tests' folder").flatten() {
+        let path = entry.path();
+        let Ok(source) = fs::read_to_string(&path) else { continue };
+        for (n, line) in source.lines().enumerate() {
+            if line.contains(free) && line.to_lowercase().contains("started") {
+                wrong.push(format!("{}:{}: {}", path.file_name().unwrap_or_default().to_string_lossy(), n + 1, line.trim()));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "these tell whether a server started by whether its port is free; ask `hub.server_started_on(port)`:\n{}", wrong.join("\n"));
 }
 
 // ---------------------------------------------------------------- folders
@@ -576,7 +598,7 @@ fn on_starts_nothing_when_the_only_clients_file_is_broken() {
     assert!(said.contains(&format!("e2e: {} is not plain JSON", client.display())) && said.contains("so it was left as it is"), "{said}");
     assert_eq!(fs::read_to_string(&client).unwrap(), broken);
     assert_eq!(backups(&hub, "e2e"), Vec::<String>::new());
-    assert!(!port_in_use(port), "a server was started");
+    assert!(!hub.server_started_on(port), "a server was started");
     assert!(hub.engine_starts().is_empty());
     assert_eq!(listed(&hub, "fake")["state"], "Off");
 }
@@ -607,7 +629,7 @@ fn on_without_a_client_says_how_to_enable_one() {
     let port = hub.add_app("fake");
     let said = hub.run_failing(&["on", "fake"]);
     assert!(said.contains("No AI client is enabled, so there is nowhere to register the app. Enable one with `crafthub clients on <client>` ("), "{said}");
-    assert!(!port_in_use(port), "a server was started");
+    assert!(!hub.server_started_on(port), "a server was started");
     assert!(hub.engine_starts().is_empty());
 }
 

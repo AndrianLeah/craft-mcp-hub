@@ -505,6 +505,17 @@ impl TestHub {
         raw.answer(&json!("status"))?.get("result").cloned()
     }
 
+    /// Whether this hub started a server on the port: one answers there with this hub's status, or
+    /// an app's log says one started there, or tried to. What a test asks to tell that a command
+    /// started nothing, rather than `port_in_use`: any program on the computer may hold a port for
+    /// an instant, and a bind can fail for other reasons than the port being taken.
+    pub fn server_started_on(&self, port: u16) -> bool {
+        let said = [format!("started on 127.0.0.1:{port} ("), format!("Cannot use port {port}:")];
+        let logs = fs::read_dir(self.home.join("logs")).into_iter().flatten().flatten();
+        self.status(port).is_some()
+            || logs.filter_map(|entry| fs::read_to_string(entry.path()).ok()).any(|log| said.iter().any(|line| log.contains(line.as_str())))
+    }
+
     /// Waits until the server on the port says what `done` wants, and returns that status.
     pub fn wait_for_server(&self, port: u16, what: &str, done: impl Fn(&Value) -> bool) -> Value {
         wait_for(what, || self.status(port).filter(&done))

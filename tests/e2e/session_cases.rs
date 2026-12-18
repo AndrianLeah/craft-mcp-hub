@@ -576,7 +576,7 @@ fn the_doctor_reports_a_stopped_app() {
     assert!(report.contains(&format!("[--]  Server    nothing is running on port {port}")), "{report}");
     assert!(report.contains("What to do:"), "{report}");
     // Asking doesn't start anything.
-    assert!(!port_in_use(port), "the doctor started the server");
+    assert!(!hub.server_started_on(port), "the doctor started the server");
 }
 
 fn the_doctor_checks_a_running_app_end_to_end() {
