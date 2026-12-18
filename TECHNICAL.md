@@ -146,6 +146,7 @@ crafthub clients off vscode   # take the hub's servers out of it again
 ```
 
 - **The files stay the clients'.** The hub changes only its own entries, keeps the rest (key order, indentation, comments, including Zed's), backs the file up to `~/.crafthub/backup` first (the five newest copies), and leaves alone a file it can't parse, telling you so.
+- **Claude Code** is told through its `claude` program, which the hub looks for on PATH, in `~/.local/bin` and `~/.claude/local`, in the copy inside the Claude desktop app, and in the copy inside Claude Code's extension for VS Code, Cursor and Windsurf (the newest one, since its folder changes with each update). `CRAFTHUB_CLAUDE` names another one. Without it, `crafthub list` and `crafthub clients` say so.
 - **Claude Desktop** can write its settings back while it runs, dropping servers added meanwhile, so enable it while it is closed. If it happens, the app's row offers *Add it to Claude Desktop too*.
 - Devin Desktop and Devin CLI share one file, as do Antigravity's IDE and CLI. `GEMINI_CLI_HOME` and `COPILOT_HOME` move those clients' files, as they move the clients' own.
 - **Another client** that keeps its MCP servers in a JSON or TOML file can be described, by you or by the AI:
@@ -221,6 +222,7 @@ ArtCraft launcher from updating its app. So nothing of the hub runs longer than 
   documents it had open. Each session's next tool call says so, and the one after starts a new
   engine, on the library it had open. Pings and other notifications are not requests.
 - **A session that is done** calls `app_release` (the sessions are told to, when they connect): the engine stops at once, unless another session sent it a request within the quiet time (30 minutes), in which case it keeps running for them. Sessions that never sent one don't hold it. A private workspace the session leaves empty ends at once; a live server lets go of the app, which stays open. Other sessions that worked in the engine longer ago are told on their next call, as after a quiet stop.
+- **An engine that exits while no request waits for it**, as when the app's updater closes it, starts again on the next request, not at once: started again, it would hold the app's files while the update replaces them. One that exits during a request, or as it starts, is started again after a pause that grows while it keeps failing.
 - Requests that arrive while an engine starts wait for it.
 
 Set the minutes in `~/.crafthub/config.toml`, for every app or for one: `idle_stop_minutes` with
