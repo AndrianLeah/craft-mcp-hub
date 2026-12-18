@@ -1,7 +1,10 @@
 # How each app's command-line tool is started as a windowless MCP engine, and its default port.
 #
 #   port           default local port of the app's shared server
-#   args           what follows `<app>-cli` (default: ["mcp"])
+#   args           what follows `<app>-cli` (default: ["mcp"]). A tool whose help names
+#                  `--when-closed` and `--headless` (the suite's agent link: plain `mcp` works in the
+#                  app's open window while agents may use it) also gets `--headless`, read from its
+#                  help (`agent_link` in src/profiles.rs)
 #   library        the engine works on a photo library chosen at start (`--library DIR`): the hub then
 #                  starts it with none and gives the AI client library_list / library_open / library_close
 #   settings       the app's settings folders (under the system's per-user settings folder), where its

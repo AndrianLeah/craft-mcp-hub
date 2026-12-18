@@ -293,6 +293,12 @@ impl TestHub {
         Process::seen(wait_for("the engine to start its child", || latest_child(&self.starts(), engine.id)))
     }
 
+    /// Has the stand-in tool's help name the Craft suite's agent link from now on, as an app's
+    /// tool does once it works in the app's open window by itself.
+    pub fn tools_have_the_agent_link(&self) {
+        fs::write(self.record.with_extension("agent-link"), "").expect("the stand-in engine can be given the agent link");
+    }
+
     /// Has the engine refuse to start from now on: it exits at once, saying why.
     pub fn refuse_engine_starts(&self) {
         fs::write(self.record.with_extension("refuse"), "").expect("the stand-in engine can be told not to start");
@@ -351,6 +357,15 @@ impl TestHub {
         let control = self.on_free_port(|port| ["control", id, port].map(String::from).to_vec());
         lock(&self.ports).extend([port, live_port]);
         (port, live_port, control)
+    }
+
+    /// Adds the stand-in engine as an app started like a known one (`--like`), without reading its
+    /// help, on a free port. It is not turned on. Returns its port.
+    pub fn add_app_like(&self, id: &str, like: &str) -> u16 {
+        let engine = arg(self.engine());
+        let port = self.on_free_port(|port| ["add", id, "--cli", engine, "--like", like, "--port", port, "--off"].map(String::from).to_vec());
+        lock(&self.ports).push(port);
+        port
     }
 
     /// Adds an app of the catalog, as the hub finds it, on a free port. It is not turned on.
