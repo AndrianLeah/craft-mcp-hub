@@ -136,6 +136,99 @@ fn lists_mcp(help: &str) -> bool {
     help.split(|c: char| c.is_whitespace() || matches!(c, ',' | '|' | '[' | ']' | '{' | '}' | '(' | ')' | ':')).any(|word| word == "mcp")
 }
 
+/// The flag that keeps a tool with the agent link in its session without a window.
+pub const HEADLESS: &str = "--headless";
+
+/// How long a tool's help may take: the tool is only asked what it can do.
+const HELP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Whether the tool has the Craft suite's agent link (December 2026): its plain `mcp` sends each
+/// call to the app's open window while the person lets agents use the app, and works without a
+/// window otherwise; `--headless` keeps it there. Its help names `--when-closed` and `--headless`.
+/// The help is read once per version of the tool.
+pub fn agent_link(cli: &[String]) -> bool {
+    let Some((program, prefix)) = cli.split_first() else { return false };
+    let stamp = crate::paths::file_stamp(Path::new(program));
+    let key = cli.join(" ");
+    let cache = help_cache::file();
+    if let Some(known) = stamp.and_then(|stamp| help_cache::get(&cache, &key, stamp)) {
+        return known;
+    }
+    let help = |extra: &[&str]| {
+        let args: Vec<String> = prefix.iter().cloned().chain(extra.iter().map(|s| s.to_string())).collect();
+        proc::run_for(Path::new(program), &args, HELP_TIMEOUT)
+    };
+    // Some tools (LightCraft, MaterialCraft) refuse `mcp --help` and describe `mcp` in their help.
+    let mcp = help(&["mcp", "--help"]);
+    let (linked, read) = if names_agent_link(&mcp.text) {
+        (true, true)
+    } else {
+        let general = help(&["--help"]);
+        (names_agent_link(&general.text), mcp.ok || general.ok)
+    };
+    // A help that couldn't be read is asked again next time, rather than taken for an old tool.
+    if let Some(stamp) = stamp.filter(|_| read) {
+        help_cache::put(&cache, &key, stamp, linked);
+    }
+    linked
+}
+
+fn names_agent_link(help: &str) -> bool {
+    takes(help, "--when-closed") && takes(help, HEADLESS)
+}
+
+/// What each tool's help said, kept in the hub's folder by the tool's command line and the stamp of
+/// its program, so listing the apps doesn't run every tool. An answer is read again after a day,
+/// for a program whose stamp doesn't follow the app's updates (`flatpak`).
+mod help_cache {
+    use crate::paths::{self, FileStamp};
+    use serde::{Deserialize, Serialize};
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    const MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+
+    #[derive(Serialize, Deserialize)]
+    pub(super) struct Entry {
+        pub(super) modified: (u64, u32),
+        pub(super) len: u64,
+        pub(super) checked: u64,
+        pub(super) agent_link: bool,
+    }
+
+    pub(super) fn file() -> PathBuf {
+        paths::hub_home().join("tool-help.json")
+    }
+
+    fn since_epoch(time: SystemTime) -> Duration {
+        time.duration_since(UNIX_EPOCH).unwrap_or_default()
+    }
+
+    pub(super) fn load(file: &Path) -> BTreeMap<String, Entry> {
+        std::fs::read_to_string(file).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+    }
+
+    pub(super) fn get(file: &Path, key: &str, (modified, len): FileStamp) -> Option<bool> {
+        let entries = load(file);
+        let entry = entries.get(key)?;
+        let modified = since_epoch(modified);
+        let fresh = since_epoch(SystemTime::now()).as_secs().saturating_sub(entry.checked) < MAX_AGE.as_secs();
+        (entry.modified == (modified.as_secs(), modified.subsec_nanos()) && entry.len == len && fresh).then_some(entry.agent_link)
+    }
+
+    pub(super) fn put(file: &Path, key: &str, (modified, len): FileStamp, agent_link: bool) {
+        let mut entries = load(file);
+        let modified = since_epoch(modified);
+        let checked = since_epoch(SystemTime::now()).as_secs();
+        entries.insert(key.to_string(), Entry { modified: (modified.as_secs(), modified.subsec_nanos()), len, checked, agent_link });
+        if let Ok(text) = serde_json::to_string_pretty(&entries) {
+            // Only a cache: an answer that can't be kept is worked out again next time.
+            let _ = crate::files::write_atomic(file, text.as_bytes());
+        }
+    }
+}
+
 fn from_help(help: &str) -> Profile {
     let mut profile = Profile { probe: false, ..Profile::default() };
     // Some tools look for the desktop app first unless told to run on their own.
@@ -260,6 +353,50 @@ mod tests {
         assert_eq!(connect.live.unwrap().args, ["mcp", "--connect", "127.0.0.1:{port}"]);
         // A word that only contains the flag's name is not the flag.
         assert_eq!(from_help("--connect-timeout <S>  how long to wait").live, None);
+    }
+
+    #[test]
+    fn knows_a_tool_with_the_agent_link_from_its_help() {
+        // How the tools with it name the two options (FigCraft 0.21, WordCraft 0.21, VectorCraft
+        // 0.26, LightCraft 0.23 and MaterialCraft 0.5).
+        for help in [
+            "Options:\n      --headless\n          Never use the open app\n      --when-closed <launch|headless|error>\n          While agents may use FigCraft but it is closed",
+            "wordcraft-cli mcp [--automation-read-root DIR --automation-write-root DIR] [--headless]\n                    [--when-closed launch|headless|error] [--author NAME]",
+            "vectorcraft-cli mcp [--headless] [--when-closed launch|headless|error] [--automation-read-root DIR]...",
+            "        --headless        always work without a window\n        --when-closed launch|headless|error",
+            "materialcraft-cli mcp [--headless] [--when-closed launch|headless|error] [--read-root <dir>] [--write-root <dir>]",
+        ] {
+            assert!(names_agent_link(help), "{help}");
+        }
+        // SolidCraft's `--headless` predates it, and the others reach the app with a port.
+        for help in [
+            "solidcraft-cli mcp [--headless] [--in design.sc|script.json] [--connect 127.0.0.1:PORT [--token T]]",
+            "usage: deckcraft-cli mcp [--connect PORT] [--sample] [--automation-read-root DIR]...",
+            "x-cli mcp [--when-closed-hint] [--headless-ish]",
+            "",
+        ] {
+            assert!(!names_agent_link(help), "{help}");
+        }
+        assert!(!agent_link(&[]));
+    }
+
+    #[test]
+    fn a_tools_help_is_read_again_for_another_version() {
+        let file = std::env::temp_dir().join(format!("crafthub-tool-help-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        let then = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000);
+        help_cache::put(&file, "figcraft-cli", (then, 100), true);
+        assert_eq!(help_cache::get(&file, "figcraft-cli", (then, 100)), Some(true));
+        // An update changes the program's size or time: its help is read again.
+        assert_eq!(help_cache::get(&file, "figcraft-cli", (then, 101)), None);
+        assert_eq!(help_cache::get(&file, "figcraft-cli", (then + std::time::Duration::from_micros(1), 100)), None);
+        assert_eq!(help_cache::get(&file, "wordcraft-cli", (then, 100)), None);
+        // So is an answer older than a day, for a program whose stamp doesn't follow the app's.
+        let mut entries = help_cache::load(&file);
+        entries.get_mut("figcraft-cli").unwrap().checked -= 25 * 60 * 60;
+        std::fs::write(&file, serde_json::to_string(&entries).unwrap()).unwrap();
+        assert_eq!(help_cache::get(&file, "figcraft-cli", (then, 100)), None);
+        let _ = std::fs::remove_file(&file);
     }
 
     #[test]
