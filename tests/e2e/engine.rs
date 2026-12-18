@@ -49,6 +49,12 @@ Usage: fake-engine mcp [--library DIR] [--automation-read-root DIR]... [--automa
 Repeat either flag to grant access to more folders.
 ";
 
+/// What a tool with the Craft suite's agent link adds to its help: plain `mcp` works in the app's
+/// open window while the person lets agents use the app.
+const AGENT_LINK_HELP: &str = "
+With the agent link: mcp [--headless] [--when-closed launch|headless|error]
+";
+
 /// Set, the test program sleeps until it is ended: a program an engine started.
 pub const SLEEP_VAR: &str = "CRAFTHUB_E2E_SLEEP";
 
@@ -67,7 +73,8 @@ fn value_of<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
 pub fn run(record: PathBuf) -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|arg| arg == "--help") {
-        print!("{HELP}");
+        let link = if record.with_extension("agent-link").exists() { AGENT_LINK_HELP } else { "" };
+        print!("{HELP}{link}");
         return ExitCode::SUCCESS;
     }
     if args.first().map(String::as_str) != Some("mcp") {

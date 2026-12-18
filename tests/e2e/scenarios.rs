@@ -21,6 +21,7 @@ pub const ALL: &[Test] = &[
     ("the_bridge_follows_the_server_to_another_port", the_bridge_follows_the_server_to_another_port),
     ("library_open_restarts_the_engine_on_the_library", library_open_restarts_the_engine_on_the_library),
     ("the_engine_gets_the_folders_it_may_use", the_engine_gets_the_folders_it_may_use),
+    ("a_tool_with_the_agent_link_stays_windowless", a_tool_with_the_agent_link_stays_windowless),
     ("turning_an_app_off_stops_its_server", turning_an_app_off_stops_its_server),
     ("zed_settings_keep_their_comments", zed_settings_keep_their_comments),
     ("a_server_nothing_uses_stops_and_the_next_session_starts_it", a_server_nothing_uses_stops_and_the_next_session_starts_it),
@@ -568,6 +569,18 @@ fn the_engine_gets_the_folders_it_may_use() {
     hub.run(&["root", "fake", "--anywhere"]);
     assert_eq!(hub.engine_args(), ["mcp"]);
     assert_eq!(hub.engine_starts().len(), 3);
+}
+
+/// Plain `mcp` of a tool with the agent link sends the calls to the app's open window, or opens
+/// it, once the person lets agents use the app: the windowless server keeps its engine without a
+/// window. A known app's profile doesn't say so; the tool's help does.
+fn a_tool_with_the_agent_link_stays_windowless() {
+    let hub = TestHub::new("a_tool_with_the_agent_link_stays_windowless");
+    hub.tools_have_the_agent_link();
+    hub.add_app_like("fake", "gridcraft");
+    let checked = hub.run(&["check", "fake"]);
+    assert!(checked.contains("OK"), "{checked}");
+    assert_eq!(hub.engine_args(), ["mcp", "--headless"]);
 }
 
 /// The app's entry in the test client's settings file.

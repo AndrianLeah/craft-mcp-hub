@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Windowless servers stay windowless when you let agents use an app.** The ArtCraft apps are moving to a new way of working in their open window: plain `<app>-cli mcp` sends each call to the window while you let agents use the app (in its Preferences › AI agents, or the launcher's AI agents switch), and opens the app when it's closed. FigCraft 0.21, WordCraft 0.21, PhotoCraft 0.24 and LightCraft 0.23 work like this, and their windowless servers were started that way: with the switch on, their work would have landed in your window. The hub now starts every tool that works like this with `--headless`, as it reads in the tool's help once for each version ([#50](https://github.com/AndrianLeah/craft-mcp-hub/issues/50)).
 - **An app's update isn't held up by the hub.** When the ArtCraft launcher's updater closed an app's engine while nobody was using it, the hub started the engine again within a second or two, so the update found the app running again and failed. An engine that exits with no request waiting now starts again on the next request; one that fails during a request is still started again at once.
 
 ## 1.1.1

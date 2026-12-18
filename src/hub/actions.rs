@@ -249,7 +249,7 @@ pub fn update_tool(id: &str) -> Result<bool, String> {
 
 /// Starts the app's server (restarting one that runs with other settings) and waits for its engine.
 pub(super) fn start_server(app: &App) -> Result<(), String> {
-    if app.engine_command().is_none() {
+    if !app.installed() {
         return Err(format!("{} is not installed.", app.name));
     }
     if let Probe::Up(running) = control::status(app.port) {
