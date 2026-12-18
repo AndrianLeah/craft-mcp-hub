@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.2.1
 
 - **An AI client starting no longer opens the app.** Claude Code asks every server, as it connects, whether it speaks a newer MCP (`server/discover`, before `initialize`). A live server took that for work and opened its app, so opening VS Code or a Claude Code chat opened FigCraft, and with several live servers on, every one of their apps. The hub now answers that question itself, as a server of this MCP does, and a live server opens its app only for work: a tool call, a read or a prompt.
 
