@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **An AI client starting no longer opens the app.** Claude Code asks every server, as it connects, whether it speaks a newer MCP (`server/discover`, before `initialize`). A live server took that for work and opened its app, so opening VS Code or a Claude Code chat opened FigCraft, and with several live servers on, every one of their apps. The hub now answers that question itself, as a server of this MCP does, and a live server opens its app only for work: a tool call, a read or a prompt.
+
 ## 1.2.0
 
 - **Live servers work in the app's window the new way.** FigCraft 0.21 and WordCraft 0.21 dropped the control port their live servers attached to, so every call in FigCraft Live failed, and WordCraft Live didn't start ([#50](https://github.com/AndrianLeah/craft-mcp-hub/issues/50)). For the apps whose tools now find their open window by themselves (FigCraft, WordCraft, VectorCraft, PhotoCraft, LightCraft, CADCraft, TextureCraft and MaterialCraft), the live server opens the app plainly and lets the tool work in its window, while you let AI agents use it: the app's *Preferences › AI agents › Let AI agents use this window*. Only you can turn that on. When it is off, your assistant asks you to, where its app can ask you, and goes on once you have. LightCraft gets a live server too. Older versions of the apps work as before.

@@ -9,6 +9,12 @@ pub(super) const SESSION_WAKE: Duration = Duration::from_secs(1);
 /// How long a write to a session may wait for it to take what it is sent.
 pub(super) const SESSION_WRITE_LIMIT: Duration = Duration::from_secs(30);
 
+/// Whether a request is work: a tool call, a read or a prompt. Only work counts as a session
+/// working, and only work opens a live server's app.
+pub(super) fn is_work(method: &str) -> bool {
+    matches!(method, "tools/call" | "resources/read" | "prompts/get")
+}
+
 /// A session's next line; `None` when it closed, or was let go for not reading what it was sent.
 /// A wake with nothing to read keeps what came of the line so far.
 pub(super) fn session_line(reader: &mut BufReader<TcpStream>, client: &Client) -> Option<String> {
@@ -165,6 +171,14 @@ impl Server {
             client.send_value(&rpc::result(&id, json!({})));
             return;
         }
+        // A client's probe for a newer MCP than the hub speaks, sent before `initialize` (Claude
+        // Code does): not knowing the method tells the client to use `initialize`. The hub answers
+        // it, as it answers `initialize`: it would otherwise wake the engine, or open a live
+        // server's app, for every client that starts.
+        if method == "server/discover" {
+            client.send_value(&rpc::error(&id, -32601, "Method not found: server/discover. This server speaks MCP through initialize."));
+            return;
+        }
         workspace.touch();
         if method == "tools/call" {
             let params = message.get("params");
@@ -216,8 +230,8 @@ impl Server {
                 client.send_value(&rpc::result(&id, answer));
                 return;
             }
-            // Anything else acts on the app: it is opened first if it isn't open.
-            if !lists_only(&method) {
+            // Work acts on the app: it is opened first if it isn't open. Nothing else opens it.
+            if is_work(&method) {
                 if let Err(why) = self.ensure_app() {
                     // The person doesn't let agents use the window: a session whose client can put a
                     // question to them asks them to, and the call goes on once they have. Asked
@@ -243,7 +257,7 @@ impl Server {
 
     /// Sends a session's request on to its workspace's engine.
     fn forward_work(&self, client: &Arc<Client>, workspace: &Arc<Workspace>, id: Value, message: Map<String, Value>, method: &str, first_page: bool) {
-        if matches!(method, "tools/call" | "resources/read" | "prompts/get") {
+        if is_work(method) {
             *lock(&client.last_work) = Some(Instant::now());
             lock(&self.activity).record(Instant::now());
         }

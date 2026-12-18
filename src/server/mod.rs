@@ -94,7 +94,8 @@ pub type Note = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 /// A live server drives the desktop app, open on the person's screen, instead of a windowless
 /// engine: its engine is the app's command-line tool attached to the app's control port.
 ///
-/// The app is opened by the first request that needs it, never by a session connecting. Until
+/// The app is opened by the first work that needs it (a tool call, a read or a prompt: see
+/// `is_work`), never by a session connecting nor by anything else a session asks. Until
 /// then sessions are told what the engine answered the last time (kept in `cache`), or, the very
 /// first time, given `app_open` alone. When the engine comes up with other tools than the ones
 /// told, every session hears that the list changed. Closing the app is the person's call: the

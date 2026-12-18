@@ -253,9 +253,12 @@ start windowless, then ask the AI to save the document and open it in the app.
 
 ![The panel's Details: FigCraft and WordCraft each with their window, and an app's ··· menu with "Also with the app open"](docs/panel-live.webp)
 
-- **It opens the app when a tool needs it.** Connecting a session doesn't open it: until then,
+- **It opens the app when a tool needs it**: only for work (a tool call, a read or a prompt).
+  Connecting a session doesn't open it, nor does anything else a session asks: until then,
   sessions list the tools from the last time the app was open. The very first time, they get
-  `app_open` alone, then hear that the tools changed.
+  `app_open` alone, then hear that the tools changed. A client's probe for a newer MCP
+  (`server/discover`, which Claude Code sends before `initialize`) is answered by the hub, on
+  every server, as unknown, which tells the client to use `initialize`.
 - **The app's window must let AI agents use it**, for the apps whose tools find their window by
   themselves (their help names `--when-closed` and `--headless`): turn on *Preferences › AI agents ›
   Let AI agents use this window* in the app, or, with the ArtCraft Launcher's `AI-MCP` flag on, the
