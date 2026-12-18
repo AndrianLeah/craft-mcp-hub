@@ -13,11 +13,6 @@ pub(super) const LISTS: [(&str, &str, &str); 4] = [
     ("resources/templates/list", "resources", "resourceTemplates"),
 ];
 
-/// The requests a live server never opens the desktop app for: they only ask what there is.
-pub(super) fn lists_only(method: &str) -> bool {
-    LISTS.iter().any(|(list, _, _)| *list == method) || matches!(method, "logging/setLevel" | "completion/complete")
-}
-
 /// Whether a desktop app is closed, asked as its tool has just ended: an app that is closing may
 /// let its tool go a moment before its control port.
 pub(super) fn app_closed(live: &LiveSpec) -> bool {

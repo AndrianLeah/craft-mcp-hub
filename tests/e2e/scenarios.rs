@@ -23,6 +23,7 @@ pub const ALL: &[Test] = &[
     ("the_engine_gets_the_folders_it_may_use", the_engine_gets_the_folders_it_may_use),
     ("a_tool_with_the_agent_link_stays_windowless", a_tool_with_the_agent_link_stays_windowless),
     ("a_live_server_with_the_agent_link_works_in_the_window", a_live_server_with_the_agent_link_works_in_the_window),
+    ("a_live_server_opens_the_app_only_for_work", a_live_server_opens_the_app_only_for_work),
     ("a_live_engine_started_without_a_window_starts_again_in_it", a_live_engine_started_without_a_window_starts_again_in_it),
     ("a_live_server_asks_the_person_to_let_agents_in", a_live_server_asks_the_person_to_let_agents_in),
     ("turning_an_app_off_stops_its_server", turning_an_app_off_stops_its_server),
@@ -615,6 +616,37 @@ fn a_live_server_with_the_agent_link_works_in_the_window() {
     hub.let_agents_in(true);
     let echoed = a.tool("echo", json!({ "text": "again" }));
     assert_eq!(content(&echoed)["window"], true, "{echoed}");
+}
+
+/// Only work opens the app: a tool call, a read or a prompt. Nothing an AI client asks as it
+/// connects does, such as the probe for a newer MCP that Claude Code sends before `initialize`:
+/// with every app's live server on, opening an AI client would open every app.
+fn a_live_server_opens_the_app_only_for_work() {
+    let hub = TestHub::new("a_live_server_opens_the_app_only_for_work");
+    let live_port = hub.add_window_app("fake");
+    hub.let_agents_in(true);
+
+    let mut a = hub.connect("fake-live");
+    // The probe: a server of this MCP doesn't know it, which tells the client to use `initialize`.
+    // The hub answers it itself, without the app or the engine.
+    let probe = a.call("server/discover", json!({}));
+    assert_eq!(probe["error"]["code"], -32601, "{probe}");
+    assert!(hub.app_starts().is_empty(), "the probe opened the app");
+    assert!(hub.engine_starts().is_empty(), "the probe started the engine");
+
+    a.initialize("client-a");
+    a.call("tools/list", json!({}));
+    // A request that isn't work, unknown to the hub: the engine may answer it, the app isn't opened.
+    let unknown = a.call("x/anything", json!({}));
+    assert_eq!(unknown["error"]["code"], -32601, "{unknown}");
+    assert!(hub.app_starts().is_empty(), "a request that isn't work opened the app");
+    let status = hub.status(live_port).expect("the live server answers");
+    assert_eq!(status["live"]["appOpen"], false, "{status}");
+
+    // A tool call opens it, and works in its window.
+    let echoed = a.tool("echo", json!({ "text": "hello" }));
+    assert_eq!(content(&echoed)["window"], true, "{echoed}");
+    assert_eq!(hub.app_starts().len(), 1);
 }
 
 fn a_live_server_asks_the_person_to_let_agents_in() {
