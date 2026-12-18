@@ -300,15 +300,17 @@ impl TestHub {
     }
 
     /// Adds the stand-in engine as an app started like FigCraft whose tool has the agent link, with
-    /// a copy of the stand-in under a name of its own as its desktop app (the hub tells whether the
-    /// app runs by its program's name), and gives its live server a free port. The desktop app
-    /// publishes its window in `app_settings(id)` while `let_agents_in` says so. Nothing is turned
-    /// on. Returns the live server's port.
+    /// a copy of the stand-in under a short name of its own as its desktop app (the hub tells
+    /// whether the app runs by its program's name), and gives its live server a free port. The
+    /// desktop app publishes its window in `app_settings(id)` while `let_agents_in` says so.
+    /// Nothing is turned on. Returns the live server's port.
     pub fn add_window_app(&self, id: &str) -> u16 {
         self.tools_have_the_agent_link();
         fs::write(self.record.with_extension("window"), self.app_settings(id).to_string_lossy().as_bytes())
             .expect("the stand-in app can be given its settings folder");
-        let program = self.dir.join(format!("{id}-app-{}-{}{}", std::process::id(), self.name, std::env::consts::EXE_SUFFIX));
+        // Unique within its first 15 characters, all that `pgrep` compares on Linux.
+        let tag = self.name.bytes().fold(0x811c_9dc5_u32, |hash, byte| (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193));
+        let program = self.dir.join(format!("a{:04}{tag:08x}{}", std::process::id() % 10_000, std::env::consts::EXE_SUFFIX));
         fs::copy(self.engine(), &program).expect("the stand-in can be copied as the desktop app");
         let engine = arg(self.engine());
         let port = self.on_free_port(|port| {
