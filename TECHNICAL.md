@@ -221,6 +221,7 @@ ArtCraft launcher from updating its app. So nothing of the hub runs longer than 
   documents it had open. Each session's next tool call says so, and the one after starts a new
   engine, on the library it had open. Pings and other notifications are not requests.
 - **A session that is done** calls `app_release` (the sessions are told to, when they connect): the engine stops at once, unless another session sent it a request within the quiet time (30 minutes), in which case it keeps running for them. Sessions that never sent one don't hold it. A private workspace the session leaves empty ends at once; a live server lets go of the app, which stays open. Other sessions that worked in the engine longer ago are told on their next call, as after a quiet stop.
+- **An engine that exits while no request waits for it**, as when the app's updater closes it, starts again on the next request, not at once: started again, it would hold the app's files while the update replaces them. One that exits during a request, or as it starts, is started again after a pause that grows while it keeps failing.
 - Requests that arrive while an engine starts wait for it.
 
 Set the minutes in `~/.crafthub/config.toml`, for every app or for one: `idle_stop_minutes` with
