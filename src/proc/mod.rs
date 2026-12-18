@@ -295,9 +295,10 @@ fn spawn_detached_in(program: &Path, args: &[String], env: &[(String, String)], 
 /// Whether a program by this file name is running, as far as the system's process list tells.
 pub fn is_running(file_name: &str) -> bool {
     if cfg!(windows) {
+        // As CSV: the table cuts names longer than 25 characters.
         let filter = format!("IMAGENAME eq {file_name}");
-        let listed = run(Path::new("tasklist"), &["/FI", filter.as_str(), "/NH"]);
-        listed.ok && listed.stdout.to_ascii_lowercase().contains(&file_name.to_ascii_lowercase())
+        let listed = run(Path::new("tasklist"), &["/FI", filter.as_str(), "/FO", "CSV", "/NH"]);
+        listed.ok && listed.stdout.to_ascii_lowercase().contains(&format!("\"{}\"", file_name.to_ascii_lowercase()))
     } else {
         // `pgrep -x` matches the first 15 characters of the name on Linux.
         let short: String = file_name.chars().take(15).collect();

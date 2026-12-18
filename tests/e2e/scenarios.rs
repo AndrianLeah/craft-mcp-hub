@@ -21,6 +21,9 @@ pub const ALL: &[Test] = &[
     ("library_open_restarts_the_engine_on_the_library", library_open_restarts_the_engine_on_the_library),
     ("the_engine_gets_the_folders_it_may_use", the_engine_gets_the_folders_it_may_use),
     ("a_tool_with_the_agent_link_stays_windowless", a_tool_with_the_agent_link_stays_windowless),
+    ("a_live_server_with_the_agent_link_works_in_the_window", a_live_server_with_the_agent_link_works_in_the_window),
+    ("a_live_engine_started_without_a_window_starts_again_in_it", a_live_engine_started_without_a_window_starts_again_in_it),
+    ("a_live_server_asks_the_person_to_let_agents_in", a_live_server_asks_the_person_to_let_agents_in),
     ("turning_an_app_off_stops_its_server", turning_an_app_off_stops_its_server),
     ("zed_settings_keep_their_comments", zed_settings_keep_their_comments),
     ("a_server_nothing_uses_stops_and_the_next_session_starts_it", a_server_nothing_uses_stops_and_the_next_session_starts_it),
@@ -549,6 +552,100 @@ fn the_engine_gets_the_folders_it_may_use() {
 /// Plain `mcp` of a tool with the agent link sends the calls to the app's open window, or opens
 /// it, once the person lets agents use the app: the windowless server keeps its engine without a
 /// window. A known app's profile doesn't say so; the tool's help does.
+fn a_live_server_with_the_agent_link_works_in_the_window() {
+    let hub = TestHub::new("a_live_server_with_the_agent_link_works_in_the_window");
+    let live_port = hub.add_window_app("fake");
+    hub.let_agents_in(true);
+
+    // A command opens the app plainly: a window started with a control port never accepts agents.
+    let mut a = hub.connect("fake-live");
+    a.initialize("client-a");
+    let echoed = a.tool("echo", json!({ "text": "hello" }));
+    assert_eq!(content(&echoed)["text"], "hello", "{echoed}");
+    assert_eq!(content(&echoed)["window"], true, "the call went to the window: {echoed}");
+    let opened = hub.app_starts();
+    assert_eq!(opened.len(), 1);
+    assert_eq!(opened[0]["args"], json!([]));
+    // The tool finds the window by itself, and is told to fail rather than work without one.
+    assert_eq!(hub.engine_args()[..3], ["mcp", "--when-closed", "error"]);
+    let status = hub.status(live_port).expect("the live server answers");
+    assert_eq!(status["live"]["appOpen"], true, "{status}");
+    // The doctor makes one call that reaches the app.
+    let report = hub.run(&["doctor", "fake-live"]);
+    assert!(report.contains("agent_folders reached the open app"), "{report}");
+
+    // The person stops letting agents use the app: calls are refused, with what to turn on, and
+    // never reach the tool, which would work without the window.
+    hub.let_agents_in(false);
+    let status = hub.wait_for_server(live_port, "the window to stop accepting agents", |status| status["live"]["appOpen"] == false);
+    assert_eq!(status["engine"]["state"], "ready", "{status}");
+    let refused = a.call("tools/call", json!({ "name": "echo", "arguments": { "text": "no" } }));
+    let why = refused["error"]["message"].as_str().unwrap_or_default();
+    assert!(why.contains("Let AI agents use this window"), "{refused}");
+    assert_eq!(hub.app_starts().len(), 1, "the app was open: it isn't opened again");
+    let report = hub.run(&["doctor", "fake-live"]);
+    assert!(report.contains("doesn't let agents use it"), "{report}");
+
+    // And lets them again: the calls go to the window again.
+    hub.let_agents_in(true);
+    let echoed = a.tool("echo", json!({ "text": "again" }));
+    assert_eq!(content(&echoed)["window"], true, "{echoed}");
+}
+
+fn a_live_server_asks_the_person_to_let_agents_in() {
+    let hub = TestHub::new("a_live_server_asks_the_person_to_let_agents_in");
+    let live_port = hub.add_window_app("fake");
+    hub.let_agents_in(true);
+    let mut a = hub.connect("fake-live");
+    a.initialize_with("client-a", json!({ "elicitation": {} }));
+    a.tool("echo", json!({ "text": "open" }));
+    hub.let_agents_in(false);
+    hub.wait_for_server(live_port, "the window to stop accepting agents", |status| status["live"]["appOpen"] == false);
+
+    // The app is open and keeps agents out: the person is asked, through the session's client, to
+    // let them in, and the call goes on once they have.
+    let call = a.request("tools/call", json!({ "name": "echo", "arguments": { "text": "asked" } }));
+    let asked = a.expect("the question to the person", |message| message["method"] == "elicitation/create");
+    let question = asked["params"]["message"].as_str().unwrap_or_default();
+    assert!(question.contains("Let AI agents use this window"), "{asked}");
+    hub.let_agents_in(true);
+    a.send(&json!({ "jsonrpc": "2.0", "id": asked["id"], "result": { "action": "accept", "content": {} } }));
+    let answer = a.answer(&call);
+    assert_eq!(content(&answer["result"])["window"], true, "{answer}");
+
+    // Declined: the call is refused, with what to turn on.
+    hub.let_agents_in(false);
+    hub.wait_for_server(live_port, "the window to stop accepting agents", |status| status["live"]["appOpen"] == false);
+    let call = a.request("tools/call", json!({ "name": "echo", "arguments": { "text": "declined" } }));
+    let asked = a.expect("the question to the person", |message| message["method"] == "elicitation/create");
+    a.send(&json!({ "jsonrpc": "2.0", "id": asked["id"], "result": { "action": "decline" } }));
+    let answer = a.answer(&call);
+    let why = answer["error"]["message"].as_str().unwrap_or_default();
+    assert!(why.contains("didn't let AI agents") && why.contains("Preferences › AI agents"), "{answer}");
+    assert_eq!(hub.app_starts().len(), 1);
+}
+
+fn a_live_engine_started_without_a_window_starts_again_in_it() {
+    let hub = TestHub::new("a_live_engine_started_without_a_window_starts_again_in_it");
+    let live_port = hub.add_window_app("fake");
+    hub.let_agents_in(false);
+
+    // The first session ever: the engine starts without the app to say what it has, while the
+    // person doesn't let agents in. Some tools then work without a window for their whole run.
+    let mut a = hub.connect("fake-live");
+    a.initialize("client-a");
+    hub.wait_for_server(live_port, "the engine to start", |status| status["engine"]["state"] == "ready");
+    assert_eq!(hub.engine_starts().len(), 1);
+    assert!(hub.app_starts().is_empty(), "connecting doesn't open the app");
+
+    // Once a window accepts agents, the engine is started again before the call, which goes there.
+    hub.let_agents_in(true);
+    let echoed = a.tool("echo", json!({ "text": "hello" }));
+    assert_eq!(content(&echoed)["window"], true, "{echoed}");
+    assert_eq!(hub.engine_starts().len(), 2);
+    assert_eq!(hub.app_starts().len(), 1);
+}
+
 fn a_tool_with_the_agent_link_stays_windowless() {
     let hub = TestHub::new("a_tool_with_the_agent_link_stays_windowless");
     hub.tools_have_the_agent_link();

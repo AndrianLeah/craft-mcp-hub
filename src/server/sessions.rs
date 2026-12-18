@@ -126,6 +126,12 @@ impl Server {
         let workspace = self.workspace_of(client);
         let Some(method) = message.get("method").and_then(Value::as_str).map(str::to_owned) else {
             workspace.touch();
+            // An answer to the server's own question.
+            let asked = id.as_ref().and_then(Value::as_str).and_then(|id| lock(&self.own_asks).remove(id));
+            if let Some(waiting) = asked {
+                let _ = waiting.send(message);
+                return;
+            }
             // The request may be from an engine the session has since left.
             let _ = self.workspaces().iter().any(|workspace| workspace.answer_engine(client, &message));
             return;
@@ -213,13 +219,31 @@ impl Server {
             // Anything else acts on the app: it is opened first if it isn't open.
             if !lists_only(&method) {
                 if let Err(why) = self.ensure_app() {
+                    // The person doesn't let agents use the window: a session whose client can put a
+                    // question to them asks them to, and the call goes on once they have. Asked
+                    // apart, as their answer arrives on this session's connection.
+                    if self.agents_kept_out() && client.can_ask_person() {
+                        let (server, client, workspace) = (self.clone(), client.clone(), workspace.clone());
+                        thread::spawn(move || {
+                            if let Err(why) = server.ask_to_let_agents_in(&client) {
+                                client.send_value(&rpc::error(&id, -32000, &why));
+                                return;
+                            }
+                            server.forward_work(&client, &workspace, id, message, &method, first_page);
+                        });
+                        return;
+                    }
                     client.send_value(&rpc::error(&id, -32000, &why));
                     return;
                 }
             }
         }
+        self.forward_work(client, &workspace, id, message, &method, first_page);
+    }
 
-        if matches!(method.as_str(), "tools/call" | "resources/read" | "prompts/get") {
+    /// Sends a session's request on to its workspace's engine.
+    fn forward_work(&self, client: &Arc<Client>, workspace: &Arc<Workspace>, id: Value, message: Map<String, Value>, method: &str, first_page: bool) {
+        if matches!(method, "tools/call" | "resources/read" | "prompts/get") {
             *lock(&client.last_work) = Some(Instant::now());
             lock(&self.activity).record(Instant::now());
         }
@@ -379,7 +403,7 @@ impl Server {
             "workspaces": private,
             "live": self.common.spec.live.as_ref().map(|live| json!({
                 "control": live.control,
-                "appOpen": control::port_in_use(live.control),
+                "appOpen": live.app_open(),
                 "open": proc::display_command(&live.open),
             })),
         })
@@ -397,12 +421,12 @@ impl Server {
         match &self.common.spec.live {
             Some(_) => format!(
                 "Another AI session ({who}) is working in {app} right now, in the same window. Ask the user whether to wait until it has finished. \
-                 Then send the call again: this notice comes only once."
+                 Then send the call again: {ONCE}."
             ),
             None => format!(
                 "Another AI session ({who}) is working in {app} right now, and shares its open documents, selection and undo history with you. \
                  Ask the user whether to wait until it has finished, or to work apart on a private engine of your own (workspace_open). \
-                 Then send the call again: this notice comes only once."
+                 Then send the call again: {ONCE}."
             ),
         }
     }

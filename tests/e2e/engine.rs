@@ -27,6 +27,15 @@
 //! is: it ends at once when nothing listens on the port, and when the app goes away later. Started
 //! with `--control PORT`, it is that desktop app: it listens on the port until it is ended, and
 //! writes its starts down too, marked `app`.
+//!
+//! With the agent link (a file named like its record with the extension `window`, holding the
+//! app's settings folder), started with no argument, it is that desktop app as the Craft apps are now:
+//! while a file with the extension `consent` exists (the person lets agents use it), it publishes
+//! `agent-connection.json` in the settings folder, with the port it listens on. Started with
+//! `mcp --when-closed …`, the engine sends each call to that window: with no window, it fails as
+//! the real tools do; started without consent, it works without a window for its whole run, as
+//! FigCraft's tool does. Its answers say whether they came from the window, and it lists
+//! `agent_folders` too.
 
 use serde_json::{json, Value};
 use std::fs::OpenOptions;
@@ -81,6 +90,10 @@ pub fn run(record: PathBuf) -> ExitCode {
         if let Some(port) = value_of(&args, "--control").and_then(|port| port.parse().ok()) {
             return desktop_app(record, port, &args);
         }
+        // Opened plainly, as the hub opens an app whose window accepts agents.
+        if let Some(folder) = window_folder(&record).filter(|_| args.is_empty()) {
+            return window_app(record, folder, &args);
+        }
     }
     if let Some(port) = value_of(&args, "--attach").and_then(|port| port.parse::<u16>().ok()) {
         match reach_app(port) {
@@ -117,7 +130,9 @@ pub fn run(record: PathBuf) -> ExitCode {
     let library = args.iter().position(|arg| arg == "--library").and_then(|i| args.get(i + 1)).cloned();
     let attached = value_of(&args, "--attach").and_then(|port| port.parse::<u16>().ok());
     let mute = record.with_extension("mute").exists();
-    let mut engine = Engine { library, held: None, attached, mute, asking: None, asked: 0 };
+    let window = args.iter().any(|arg| arg == "--when-closed").then(|| window_folder(&record)).flatten();
+    let window = window.map(|folder| Window { folder, consent_at_start: record.with_extension("consent").exists() });
+    let mut engine = Engine { library, held: None, attached, mute, asking: None, asked: 0, window, in_window: None };
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         if let Ok(message) = serde_json::from_str::<Value>(&line) {
@@ -182,6 +197,59 @@ fn desktop_app(record: PathBuf, port: u16, args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// The settings folder of the stand-in desktop app with the agent link, when it has it.
+fn window_folder(record: &std::path::Path) -> Option<PathBuf> {
+    let folder = std::fs::read_to_string(record.with_extension("window")).ok()?;
+    Some(PathBuf::from(folder.trim()))
+}
+
+/// The port of the stand-in desktop app's window that accepts agents, if one does.
+fn window_port(folder: &std::path::Path) -> Option<u16> {
+    let text = std::fs::read_to_string(folder.join("agent-connection.json")).ok()?;
+    let port = serde_json::from_str::<Value>(&text).ok()?.get("port")?.as_u64()?;
+    let port = u16::try_from(port).ok()?;
+    reach_app(port).is_ok().then_some(port)
+}
+
+/// The stand-in desktop app with the agent link: it listens on a port of its own, and publishes it
+/// in its settings folder while the person lets agents use it.
+fn window_app(record: PathBuf, folder: PathBuf, args: &[String]) -> ExitCode {
+    let started_at = crafthub::proc::running(std::process::id()).map_or(0, |me| me.started_at);
+    let start = json!({ "app": true, "pid": std::process::id(), "startedAt": started_at, "args": args });
+    let written = OpenOptions::new().create(true).append(true).open(&record).and_then(|mut file| file.write_all(format!("{start}\n").as_bytes()));
+    let Ok(listener) = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)) else { return ExitCode::FAILURE };
+    let (Ok(()), Ok(address)) = (written, listener.local_addr()) else { return ExitCode::FAILURE };
+    thread::spawn(move || {
+        for mut connection in listener.incoming().flatten() {
+            thread::spawn(move || {
+                let mut buffer = [0u8; 64];
+                while matches!(connection.read(&mut buffer), Ok(n) if n > 0) {}
+            });
+        }
+    });
+    let file = folder.join("agent-connection.json");
+    let connection = json!({ "version": 1, "pid": std::process::id(), "port": address.port(), "tokenFile": folder.join("agent-control.token"), "app": "1.0" });
+    loop {
+        let consent = record.with_extension("consent").exists();
+        if consent && !file.exists() {
+            let _ = std::fs::create_dir_all(&folder);
+            let _ = std::fs::write(&file, connection.to_string());
+        } else if !consent && file.exists() {
+            let _ = std::fs::remove_file(&file);
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// An engine with the agent link: where its calls go.
+struct Window {
+    /// The desktop app's settings folder.
+    folder: PathBuf,
+    /// The person let agents use the app when the engine started: without it, it works without a
+    /// window for its whole run.
+    consent_at_start: bool,
+}
+
 struct Engine {
     library: Option<String>,
     /// The `rendezvous` call waiting for a second one: its id and text.
@@ -193,6 +261,10 @@ struct Engine {
     /// The `ask` call waiting for its client's answer: the id the engine asked under, and the call's.
     asking: Option<(String, Value)>,
     asked: u64,
+    /// With the agent link: the app's window, where its calls go.
+    window: Option<Window>,
+    /// Whether the call being answered went to the window.
+    in_window: Option<bool>,
 }
 
 fn send(message: &Value) {
@@ -245,7 +317,15 @@ impl Engine {
                 }),
             ),
             "ping" => answer(id, json!({})),
-            "tools/list" => answer(id, json!({ "tools": tools() })),
+            "tools/list" => {
+                let mut listed = tools();
+                if let (Some(list), Some(_)) = (listed.as_array_mut(), &self.window) {
+                    list.push(
+                        json!({ "name": "agent_folders", "description": "The folders agents may use.", "inputSchema": { "type": "object", "properties": {} } }),
+                    );
+                }
+                answer(id, json!({ "tools": listed }));
+            }
             "tools/call" => self.call(id.clone(), &params),
             _ => send(&json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": format!("Unknown method {method}") } })),
         }
@@ -261,7 +341,16 @@ impl Engine {
                 return answer(&id, json!({ "content": [{ "type": "text", "text": format!("can't reach the app: {e}") }], "isError": true }));
             }
         }
+        // With the agent link, a call goes to the window while one accepts agents, as the real
+        // tools find it again on every call.
+        if let Some(window) = &self.window {
+            self.in_window = Some(window.consent_at_start && window_port(&window.folder).is_some());
+            if window.consent_at_start && self.in_window == Some(false) {
+                return answer(&id, json!({ "content": [{ "type": "text", "text": "fake isn't running: open it, then try again." }], "isError": true }));
+            }
+        }
         match name {
+            "agent_folders" if self.window.is_some() => answer(&id, self.reply(&id, "folders")),
             "echo" => {
                 if let Some(token) = params.get("_meta").and_then(|meta| meta.get("progressToken")) {
                     let steps = arguments.get("steps").and_then(Value::as_u64).unwrap_or(0);
@@ -305,7 +394,7 @@ impl Engine {
     fn reply(&self, id: &Value, text: &str) -> Value {
         json!({
             "content": [{ "type": "text", "text": text }],
-            "structuredContent": { "text": text, "engineId": id, "pid": std::process::id(), "library": self.library, "attached": self.attached },
+            "structuredContent": { "text": text, "engineId": id, "pid": std::process::id(), "library": self.library, "attached": self.attached, "window": self.in_window },
             "isError": false
         })
     }

@@ -291,6 +291,8 @@ pub fn close_library(port: u16) -> Result<(), String> {
 
 pub struct CheckOk {
     pub tools: usize,
+    /// The tools' names.
+    pub names: Vec<String>,
     pub millis: u128,
     pub server: String,
 }
@@ -317,9 +319,41 @@ pub fn check(port: u16) -> Result<CheckOk, String> {
     if let Some(why) = failure(&tools) {
         return Err(why);
     }
+    let listed = tools.get("result").and_then(|r| r.get("tools")).and_then(Value::as_array).cloned().unwrap_or_default();
     Ok(CheckOk {
-        tools: tools.get("result").and_then(|r| r.get("tools")).and_then(Value::as_array).map_or(0, Vec::len),
+        tools: listed.len(),
+        names: listed.iter().filter_map(|tool| tool.get("name").and_then(Value::as_str).map(String::from)).collect(),
         millis: started.elapsed().as_millis(),
         server: init.get("result").and_then(Value::as_object).map(rpc::server_label).unwrap_or_default(),
     })
+}
+
+/// One call of a tool that takes no arguments through the server, as a session would make it: for
+/// a live server, one that reaches the open app. The tool's text, or why it failed.
+pub fn call_tool(port: u16, tool: &str) -> Result<String, String> {
+    let mut conn = Conn::open(port, Duration::from_secs(1)).ok_or_else(|| format!("the program on port {port} does not answer"))?;
+    let params = json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "crafthub-check", "version": crate::VERSION } });
+    conn.call("call-1", "initialize", Some(params), Duration::from_secs(30)).ok_or("no answer to initialize")?;
+    conn.send_line(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }).to_string());
+    let mut call = |id: &str| -> Result<String, String> {
+        let answer = conn
+            .call(id, "tools/call", Some(json!({ "name": tool, "arguments": {} })), Duration::from_secs(60))
+            .ok_or_else(|| format!("no answer to {tool}"))?;
+        if let Some(error) = answer.get("error") {
+            return Err(error.get("message").and_then(Value::as_str).unwrap_or("error").to_string());
+        }
+        let result = answer.get("result").cloned().unwrap_or_default();
+        let text: Vec<&str> =
+            result.get("content").and_then(Value::as_array).into_iter().flatten().filter_map(|part| part.get("text").and_then(Value::as_str)).collect();
+        let text = text.join(" ");
+        if result.get("isError").and_then(Value::as_bool) == Some(true) {
+            return Err(text);
+        }
+        Ok(text)
+    };
+    match call("call-2") {
+        // Another session is working: told once, and the check is no work of a person's.
+        Err(why) if why.contains(crate::server::ONCE) => call("call-3"),
+        answered => answered,
+    }
 }

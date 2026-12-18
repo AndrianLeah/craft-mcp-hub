@@ -173,7 +173,14 @@ pub(super) fn running_state(app: &App, probe: Probe) -> AppState {
         Probe::Up(status) => {
             let stale = stale(app, &status);
             let open = status.live.as_ref().is_some_and(|live| live.app_open);
+            let window = app.live.as_ref().is_some_and(|live| live.window.is_some());
             let mut state = match status.engine.state.as_str() {
+                "ready" if window && !open => AppState::new(
+                    StateKind::On,
+                    "On",
+                    format!("{} · app closed, or not letting agents in", plural(status.sessions, "session", "sessions")),
+                    "The app is closed, or doesn't let AI agents use its window (its Preferences › AI agents). The next command opens it if it's closed.",
+                ),
                 "ready" if app.live.is_some() && !open => AppState::new(
                     StateKind::On,
                     "On",
@@ -181,7 +188,10 @@ pub(super) fn running_state(app: &App, probe: Probe) -> AppState {
                     "The app was closed. The next command that needs it opens it again.",
                 ),
                 "ready" if app.live.is_some() => {
-                    let tip = format!("Server pid {} · attached to the app on port {}", status.pid, app.live.as_ref().map_or(0, |live| live.control));
+                    let tip = match app.live.as_ref() {
+                        Some(live) if live.window.is_none() => format!("Server pid {} · attached to the app on port {}", status.pid, live.control),
+                        _ => format!("Server pid {} · working in the app's window, which lets agents use it", status.pid),
+                    };
                     AppState::new(StateKind::On, "On", format!("{} · app open", plural(status.sessions, "session", "sessions")), tip)
                 }
                 "idle" if app.live.is_some() => {

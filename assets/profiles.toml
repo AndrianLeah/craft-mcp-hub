@@ -24,7 +24,9 @@
 #                                with the app's folders
 #                    token_file  the flag that takes a file holding the control token, given to
 #                                both the desktop app and the tool
-#                  The hub opens the desktop app with `--control PORT`.
+#                  The hub opens the desktop app with `--control PORT`. A tool whose help names the
+#                  agent link (`--when-closed` and `--headless`) works in the app's open window
+#                  instead, whatever `live` says: see src/agent_link.rs.
 #
 # An app that isn't listed here is probed when it is added (see `probe` in src/profiles.rs).
 

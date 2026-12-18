@@ -299,6 +299,37 @@ impl TestHub {
         fs::write(self.record.with_extension("agent-link"), "").expect("the stand-in engine can be given the agent link");
     }
 
+    /// Adds the stand-in engine as an app started like FigCraft whose tool has the agent link, with
+    /// a copy of the stand-in under a name of its own as its desktop app (the hub tells whether the
+    /// app runs by its program's name), and gives its live server a free port. The desktop app
+    /// publishes its window in `app_settings(id)` while `let_agents_in` says so. Nothing is turned
+    /// on. Returns the live server's port.
+    pub fn add_window_app(&self, id: &str) -> u16 {
+        self.tools_have_the_agent_link();
+        fs::write(self.record.with_extension("window"), self.app_settings(id).to_string_lossy().as_bytes())
+            .expect("the stand-in app can be given its settings folder");
+        let program = self.dir.join(format!("{id}-app-{}-{}{}", std::process::id(), self.name, std::env::consts::EXE_SUFFIX));
+        fs::copy(self.engine(), &program).expect("the stand-in can be copied as the desktop app");
+        let engine = arg(self.engine());
+        let port = self.on_free_port(|port| {
+            ["add", id, "--cli", engine, "--app", arg(&program), "--like", "figcraft", "--port", port, "--off"].map(String::from).to_vec()
+        });
+        let live = format!("{id}-live");
+        let live_port = self.on_free_port(|port| ["port", live.as_str(), port].map(String::from).to_vec());
+        lock(&self.ports).extend([port, live_port]);
+        live_port
+    }
+
+    /// Has the person let agents use the stand-in desktop app with the agent link, or not.
+    pub fn let_agents_in(&self, yes: bool) {
+        let consent = self.record.with_extension("consent");
+        if yes {
+            fs::write(consent, "").expect("consent can be given");
+        } else {
+            let _ = fs::remove_file(consent);
+        }
+    }
+
     /// Has the engine refuse to start from now on: it exits at once, saying why.
     pub fn refuse_engine_starts(&self) {
         fs::write(self.record.with_extension("refuse"), "").expect("the stand-in engine can be told not to start");

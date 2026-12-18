@@ -113,6 +113,21 @@ pub struct LiveSpec {
     pub cache: PathBuf,
     /// How long the app may take to open its control port.
     pub open_timeout: Duration,
+    /// For a tool with the agent link: the folders where the app's window says that it accepts
+    /// agents (see [`crate::agent_link`]). The tool finds the window by itself; the server checks
+    /// that it will before each call. `None` for a tool that attaches to the control port.
+    pub window: Option<Vec<PathBuf>>,
+}
+
+impl LiveSpec {
+    /// Whether the app is open as its tool needs it: its window accepts agents, or something
+    /// listens on its control port.
+    pub fn app_open(&self) -> bool {
+        match &self.window {
+            Some(dirs) => crate::agent_link::window_port(dirs).is_some(),
+            None => control::port_in_use(self.control),
+        }
+    }
 }
 
 /// When a server looks for a newer engine program.
@@ -252,6 +267,11 @@ struct Client {
 }
 
 impl Client {
+    /// Whether its AI client can put a question to the person (MCP elicitation).
+    fn can_ask_person(&self) -> bool {
+        lock(&self.capabilities).contains_key("elicitation")
+    }
+
     fn send(&self, line: &str) {
         let mut data = Vec::with_capacity(line.len() + 1);
         data.extend_from_slice(line.as_bytes());
@@ -298,6 +318,10 @@ struct Common {
     cache: Mutex<Cache>,
 }
 
+/// How the notice that another session is working ends: it comes once per session, and a check of
+/// the hub's own sends its call again after it.
+pub const ONCE: &str = "this notice comes only once";
+
 /// An engine, and what is under way with it: the requests sent to it and those it put to sessions.
 /// The server's own is [`SHARED`]; a session can open a private one, which ends some time after
 /// its last session left.
@@ -321,6 +345,10 @@ struct Workspace {
     switching: AtomicBool,
     /// The engine is being stopped for being idle, so its exit is not a failure.
     idling: AtomicBool,
+    /// A live server's engine with the agent link was started while no window accepted agents:
+    /// some tools then work without a window for their whole run, so it is started again once one
+    /// does.
+    without_window: AtomicBool,
     switch_gate: Mutex<()>,
     wake: Mutex<bool>,
     wake_changed: Condvar,
@@ -347,6 +375,9 @@ struct Server {
     started_at: u64,
     /// Held while a live server opens the desktop app, so that it is opened once.
     app_gate: Mutex<()>,
+    /// The server's own questions to sessions waiting on their answer, by the id they were sent under.
+    own_asks: Mutex<HashMap<String, mpsc::Sender<Map<String, Value>>>>,
+    next_ask: AtomicU64,
 }
 
 /// Blocks the signals that ask a server to stop, in this thread and every thread it starts after,
@@ -431,6 +462,8 @@ pub fn run(spec: ServerSpec) -> i32 {
         connections: AtomicUsize::new(0),
         started_at: timefmt::now_secs(),
         app_gate: Mutex::new(()),
+        own_asks: Mutex::new(HashMap::new()),
+        next_ask: AtomicU64::new(0),
     });
 
     #[cfg(unix)]
@@ -505,6 +538,7 @@ impl Workspace {
             asked: Mutex::new(HashMap::new()),
             switching: AtomicBool::new(false),
             idling: AtomicBool::new(false),
+            without_window: AtomicBool::new(false),
             switch_gate: Mutex::new(()),
             wake: Mutex::new(false),
             wake_changed: Condvar::new(),
