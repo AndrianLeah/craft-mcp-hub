@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **An app's update isn't held up by the hub.** When the ArtCraft launcher's updater closed an app's engine while nobody was using it, the hub started the engine again within a second or two, so the update found the app running again and failed. An engine that exits with no request waiting now starts again on the next request; one that fails during a request is still started again at once.
+
 ## 1.1.1
 
 - **Words no longer run under links.** At some window widths the version in the update notice ran under *See what's new*, and the hint next to the apps not installed ran under *Look in a folder…*. Both now give way when there isn't room for them.

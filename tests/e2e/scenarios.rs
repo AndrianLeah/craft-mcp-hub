@@ -16,6 +16,7 @@ pub const ALL: &[Test] = &[
     ("notifications_reach_every_session", notifications_reach_every_session),
     ("the_token_is_required", the_token_is_required),
     ("a_crashed_engine_is_restarted", a_crashed_engine_is_restarted),
+    ("an_engine_that_exits_between_requests_waits_for_the_next_one", an_engine_that_exits_between_requests_waits_for_the_next_one),
     ("the_bridge_reconnects_when_the_server_restarts", the_bridge_reconnects_when_the_server_restarts),
     ("the_bridge_follows_the_server_to_another_port", the_bridge_follows_the_server_to_another_port),
     ("library_open_restarts_the_engine_on_the_library", library_open_restarts_the_engine_on_the_library),
@@ -421,6 +422,30 @@ fn a_crashed_engine_is_restarted() {
     let after = content(&a.tool("echo", json!({ "text": "after" })))["pid"].clone();
     assert_ne!(before, after);
     assert_eq!(hub.engine_starts().len(), 2);
+}
+
+/// An app's updater closes its engine while nobody is using it: started again at once, the engine
+/// would hold the app's files while the update replaces them. It starts on the next request.
+fn an_engine_that_exits_between_requests_waits_for_the_next_one() {
+    let hub = TestHub::new("an_engine_that_exits_between_requests_waits_for_the_next_one");
+    let port = hub.add_app("fake");
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    let before = content(&a.tool("echo", json!({ "text": "before" })))["pid"].clone();
+
+    kill_hard(before.as_u64().expect("the engine said its process id"));
+    let status = hub.wait_for_server(port, "the engine to rest", |status| status["engine"]["state"] == "idle" && status["engine"]["pid"] == 0);
+    assert_eq!(status["engine"]["restarts"], 0, "{status}");
+    // Longer than the pause before a failed engine's first restart.
+    thread::sleep(Duration::from_secs(3));
+    assert_eq!(hub.engine_starts().len(), 1, "nothing started it again");
+
+    // The next request starts it, and is answered by it.
+    let after = content(&a.tool("echo", json!({ "text": "after" })))["pid"].clone();
+    assert_ne!(before, after);
+    assert_eq!(hub.engine_starts().len(), 2);
+    let status = hub.status(port).expect("the server answers");
+    assert_eq!(status["engine"]["restarts"], 0, "a start on request is a wake-up, not a restart: {status}");
 }
 
 fn the_bridge_reconnects_when_the_server_restarts() {

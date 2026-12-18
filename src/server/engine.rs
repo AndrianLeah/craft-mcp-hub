@@ -14,7 +14,8 @@ impl Workspace {
     }
 
     /// Keeps an engine running: restarts it when it exits, backing off while it keeps failing. One
-    /// stopped for being idle waits, without counting as a failure, until something wakes it.
+    /// stopped for being idle, or that exits with no request waiting, waits, without counting as a
+    /// failure, until something wakes it.
     pub(super) fn engine_loop(self: Arc<Self>) {
         let mut failures: u32 = 0;
         // A live server's engine needs the desktop app, which may well be closed: it waits for a
@@ -27,6 +28,7 @@ impl Workspace {
             self.switching.store(false, Ordering::SeqCst);
             let began = Instant::now();
             let ended = self.run_engine();
+            let was_ready = matches!(lock(&self.engine).state, EngineState::Ready);
             if self.ended() {
                 break;
             }
@@ -52,6 +54,20 @@ impl Workspace {
                 self.rest_until_woken(
                     &format!("{} was closed as this request reached it: send it again to open it", live.name),
                     &format!("{} is not open: the engine waits for a request that needs it.", live.name),
+                );
+                continue;
+            }
+            // An engine that was working and exits with no request waiting (the app's updater
+            // closing it, a crash between requests) starts again on the next request, not now:
+            // started again at once, it would hold the app's files while the update replaces them.
+            // One that fails as it starts, or during a request, is restarted as before.
+            if was_ready && self.in_flight() == 0 {
+                failures = 0;
+                lock(&self.engine).last_error = ended.clone();
+                self.log(&ended);
+                self.rest_until_woken(
+                    "The engine exited as this request reached it: send it again",
+                    "Nothing was waiting for the engine: it starts again on the next request.",
                 );
                 continue;
             }
