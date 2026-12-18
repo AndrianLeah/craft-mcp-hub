@@ -33,7 +33,7 @@ impl Workspace {
                 break;
             }
             if self.switching.load(Ordering::Relaxed) {
-                self.fail("Library change: restarting the engine", EngineState::Starting);
+                self.fail("Restarting the engine", EngineState::Starting);
                 failures = 0;
                 continue;
             }
@@ -47,7 +47,7 @@ impl Workspace {
             }
             // A live server's engine ends when the desktop app is closed. That is the person's
             // call, not a failure: the app isn't opened again until a request needs it.
-            if let Some(live) = self.common.spec.live.as_ref().filter(|live| app_closed(live.control)) {
+            if let Some(live) = self.common.spec.live.as_ref().filter(|live| app_closed(live)) {
                 failures = 0;
                 lock(&self.engine).last_error = ended.clone();
                 self.log(&ended);
@@ -225,6 +225,9 @@ impl Workspace {
             // This start answers every wake asked for before it.
             *lock(&self.wake) = false;
             self.idling.store(false, Ordering::SeqCst);
+        }
+        if let Some(live) = self.common.spec.live.as_ref().filter(|live| live.window.is_some()) {
+            self.without_window.store(!live.app_open(), Ordering::SeqCst);
         }
         *lock(&self.exit_note) = None;
         self.engine_changed.notify_all();

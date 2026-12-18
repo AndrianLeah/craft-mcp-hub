@@ -49,7 +49,7 @@ pub(super) fn set_up_live(base: &str, port: Option<u16>, control: Option<u16>) -
     let lock = config::lock()?;
     let hub = Hub::load();
     let app = hub.app(base).ok_or_else(|| unknown(base))?;
-    if app.profile.live.is_none() {
+    if !app.drives_window() {
         return Err(cannot_go_live(&app));
     }
     let id = live_id(base);
@@ -118,7 +118,7 @@ pub fn set_control(id: &str, port: u16) -> Result<(), String> {
     Config::load().writable()?;
     let base = live_base(id).unwrap_or_else(|| id.to_string());
     let app = Hub::load().app(&base).ok_or_else(|| unknown(&base))?;
-    if app.profile.live.is_none() {
+    if !app.drives_window() {
         return Err(cannot_go_live(&app));
     }
     set_up(&base)?;

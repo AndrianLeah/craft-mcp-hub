@@ -10,7 +10,7 @@ use crate::config::Config;
 use crate::control::{self, Probe};
 use crate::hub::{self, App, Hub};
 use crate::rpc::clip;
-use crate::{fetch, logger, paths, proc, timefmt};
+use crate::{agent_link, fetch, logger, paths, proc, timefmt};
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -103,6 +103,10 @@ pub fn planned(id: &str) -> Vec<(Topic, String)> {
     lines.extend(clients::enabled(&Config::load()).iter().map(|client| (Topic::Client, client.name.to_string())));
     lines
 }
+
+/// The tool the doctor calls to see that a live server's engine reaches the open app: the apps
+/// that drive their window have it, and it only reads.
+const REACH_TOOL: &str = "agent_folders";
 
 /// Where Claude Code keeps its per-project MCP logs.
 fn claude_log_base() -> PathBuf {
@@ -214,6 +218,9 @@ pub fn diagnose(id: &str, mut progress: impl FnMut(&[Check])) -> Diagnosis {
 /// For a live server: the desktop app it opens, and whether it is open.
 fn desktop(app: &App, out: &mut Vec<String>, checks: &mut Vec<Check>, todo: &mut Vec<String>) {
     let Some(live) = &app.live else { return };
+    if let Some(dirs) = &live.window {
+        return window(app, dirs, out, checks, todo);
+    }
     let open = control::port_in_use(live.control);
     match (&live.desktop, open) {
         (_, true) => {
@@ -239,6 +246,42 @@ fn desktop(app: &App, out: &mut Vec<String>, checks: &mut Vec<Check>, todo: &mut
     }
     if live.desktop.is_some() || open {
         out.push(format!("      Opened by hand, it must be given `--control {}`, and the folders it may use.", live.control));
+    }
+}
+
+/// For a live server whose tool has the agent link: whether the app's window lets agents use it.
+fn window(app: &App, dirs: &[PathBuf], out: &mut Vec<String>, checks: &mut Vec<Check>, todo: &mut Vec<String>) {
+    let Some(live) = &app.live else { return };
+    let name = Hub::load().app(&live.base).map_or_else(|| live.base.clone(), |base| base.name);
+    let running = live
+        .desktop
+        .as_ref()
+        .and_then(|desktop| desktop.first())
+        .and_then(|program| Path::new(program).file_name())
+        .is_some_and(|file| proc::is_running(&file.to_string_lossy()));
+    match agent_link::window_port(dirs) {
+        Some(port) => {
+            out.push(format!("[OK]  App       open, and its window lets agents use it (port {port})"));
+            checks.push(Check::new(Topic::App, "App", Mark::Ok, "open, and lets agents use its window"));
+        }
+        None if running => {
+            out.push("[!!]  App       open, but its window doesn't let agents use it: the server's commands are refused until it does".to_string());
+            todo.push(agent_link::consent_steps(&name));
+            checks.push(Check::new(Topic::App, "App", Mark::Warn, "open, but not letting agents in"));
+        }
+        None if live.desktop.is_some() => {
+            out.push(format!(
+                "[--]  App       not open: the first command that needs it opens it as {}",
+                proc::display_command(&app.desktop_command().unwrap_or_default())
+            ));
+            out.push(format!("      Its window must let agents use it: {name} › Preferences › AI agents › Let AI agents use this window."));
+            checks.push(Check::new(Topic::App, "App", Mark::Off, "not open: the first command opens it"));
+        }
+        None => {
+            out.push("[!!]  App       not open, and its desktop app was not found next to its command-line tool, so the server can't open it".to_string());
+            todo.push(format!("Open {name} yourself, or tell the hub where it is: crafthub add {} --app <path>.", live.base));
+            checks.push(Check::new(Topic::App, "App", Mark::Warn, "not found: open it yourself"));
+        }
     }
 }
 
@@ -430,6 +473,24 @@ fn server(
         "ready" => {
             out.push(format!("[OK]  Engine    ready: {} (pid {}, restarts: {})", engine.server, engine.pid, engine.restarts));
             match &test {
+                // Listing the tools doesn't reach a live server's app: one call does, while it is
+                // open (the doctor never opens it).
+                Ok(ok) if app.live.is_some() && status.live.as_ref().is_some_and(|live| live.app_open) && ok.names.iter().any(|name| name == REACH_TOOL) => {
+                    match control::call_tool(port, REACH_TOOL) {
+                        Ok(_) => {
+                            out.push(format!("[OK]  App call  {REACH_TOOL} reached the open app"));
+                            checks.push(Check::new(Topic::Engine, "Engine", Mark::Ok, format!("ready, with {} tools, and reaches the app", ok.tools)));
+                        }
+                        Err(why) => {
+                            out.push(format!("[XX]  App call  {REACH_TOOL} failed in the open app: {}", clip(&why, 300)));
+                            todo.push(format!("The open app refuses the engine's calls: {}", clip(&why, 300)));
+                            checks.push(
+                                Check::new(Topic::Engine, "Engine", Mark::Fail, format!("ready, but the app refuses its calls: {}", clip(&why, 120)))
+                                    .fix(Fix::Restart),
+                            );
+                        }
+                    }
+                }
                 Ok(ok) => checks.push(Check::new(Topic::Engine, "Engine", Mark::Ok, format!("ready, with {} tools", ok.tools))),
                 Err(why) => checks.push(Check::new(Topic::Engine, "Engine", Mark::Fail, format!("doesn't answer: {why}")).fix(Fix::Restart)),
             }

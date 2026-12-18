@@ -44,7 +44,7 @@ control panel / crafthub ──────────────────�
 - **`crafthub serve <app>`** is the shared server: it runs the engine, forwards each session's requests, returns each answer to whoever asked, and stops the engine, then itself, when [nothing uses them](#when-nothing-uses-an-app). A session that [works apart](#private-engines) gets an engine of its own from the same server, and its requests go there. The engine is always windowless: a tool whose plain `mcp` would work in the app's open window once you let agents use the app (its help names `--when-closed` and `--headless`) is started with `--headless`. What each tool's help said is kept for each version of the tool in `~/.crafthub/tool-help.json`.
 - **Every program the hub starts ends with it.** An engine runs with every program it starts as one group: a job on Windows, a process group on macOS and Linux. Whatever stops an engine (nothing using it, a library change, a private workspace ending, a crash, an update, turning the app off) ends the whole group, and an engine that doesn't exit when its input closes is ended after 5 seconds. A server ended hard takes its engines along on Windows; on macOS and Linux the next server for the app ends what it left. A server stops its engines on SIGTERM, SIGINT and SIGHUP before it goes. The programs the hub runs to look at things (an app's help, a download, a signature check) are ended if they hang. The panel's **Details** lists each engine's group: the engine, the programs it started, how long each has run and the memory each holds, and the server's own.
 - **Questions from the engine** (a model's answer through sampling, or a question for you through elicitation) go to the session whose request the engine is working on, and are refused rather than sent to the wrong one. When the engine asks which folders it may use (`roots/list`), the server answers with the app's [folders](#files-the-apps-may-use).
-- **`crafthub serve <app>-live`** is a [live server](#live-servers): its engine is the app's tool attached to the desktop app's control port, started when a request needs it, after opening the app. It keeps what the engine listed last time in `~/.crafthub/live`, to answer while the app is closed.
+- **`crafthub serve <app>-live`** is a [live server](#live-servers): its engine is the app's tool working in the desktop app's open window, started when a request needs it, after opening the app. It keeps what the engine listed last time in `~/.crafthub/live`, to answer while the app is closed.
 - **The list of apps** comes from the ArtCraft launcher's signed catalog, so a new app shows up as soon as the launcher knows it, plus the hub's own [extra apps](#adding-apps).
 
 ## Install in detail
@@ -253,29 +253,39 @@ start windowless, then ask the AI to save the document and open it in the app.
 
 ![The panel's Details: FigCraft and WordCraft each with their window, and an app's ··· menu with "Also with the app open"](docs/panel-live.webp)
 
-- **It opens the app when a tool needs it**, with a control port (`--control <port>`, 7705 for
-  FigCraft and so on: `crafthub control <app> <port>` changes it), and attaches the app's
-  command-line tool to it. Connecting a session doesn't open it: until then, sessions list the
-  tools from the last time the app was open. The very first time, they get `app_open` alone, then
-  hear that the tools changed.
-- **An app already open on that port is used as it is**, so you can open it yourself, from the
-  ArtCraft launcher for instance, with `--control <port>`. An app opened without it can't be
-  reached: close it, and the next tool call opens it again.
+- **It opens the app when a tool needs it.** Connecting a session doesn't open it: until then,
+  sessions list the tools from the last time the app was open. The very first time, they get
+  `app_open` alone, then hear that the tools changed.
+- **The app's window must let AI agents use it**, for the apps whose tools find their window by
+  themselves (their help names `--when-closed` and `--headless`): turn on *Preferences › AI agents ›
+  Let AI agents use this window* in the app, or, with the ArtCraft Launcher's `AI-MCP` flag on, the
+  launcher's *Settings › AI agents* switch. Only you can: the apps refuse it from agents, and the
+  hub never changes it. The hub opens the app plainly (a window opened with a control port never
+  lets agents in), and checks before each call that the window lets them in: the tool would
+  otherwise do the work without a window, out of your sight. When the app keeps them out, a session
+  whose AI client can put questions to you (MCP elicitation) asks you to turn it on and goes on
+  once you have; other sessions are told what to turn on.
+- **Other apps are opened with a control port** (`--control <port>`, 7707 for DeckCraft and so on:
+  `crafthub control <app> <port>` changes it), and the app's tool attaches to it. An app already
+  open on that port is used as it is, so you can open it yourself, from the ArtCraft launcher for
+  instance, with `--control <port>`. An app opened without it can't be reached: close it, and the
+  next tool call opens it again.
 - **Closing the app is yours to do.** The hub never closes it, and doesn't open it again until a
   tool needs it.
-- **Files:** the app is opened with the folders the app may use, where it takes them.
 - Sessions share the one window, as they share the engine.
 
 | App | Live server | Kept to folders |
 | --- | --- | --- |
-| FigCraft, VectorCraft, PhotoCraft | yes | yes |
-| DeckCraft, DesignCraft, SolidCraft, SoundCraft, FilmCraft, EffectCraft, CADCraft, TextureCraft, MaterialCraft, MailCraft | yes | no: their desktop apps have no option for it |
-| WordCraft | not for now: since 0.20.1 its tool refuses to attach until the app keeps its control channel to the folders | – |
+| FigCraft, WordCraft, VectorCraft, PhotoCraft, LightCraft, CADCraft, TextureCraft, MaterialCraft | yes, in the window while you let agents use it | to the app's own agent folders (its *Preferences › AI agents*) |
+| DeckCraft, DesignCraft, SolidCraft, SoundCraft, FilmCraft, EffectCraft, MailCraft | yes, on a control port | no: their desktop apps have no option for it |
 | AniCraft | no: in this mode its tool wants folders too, which the hub gives only the windowless engine | – |
-| LightCraft, PdfCraft, GridCraft, Craft Anything | no: their tools' `mcp` can't attach to the app | – |
+| PdfCraft, GridCraft, Craft Anything | no: their tools' `mcp` can't attach to the app | – |
 
-A custom app gets one when its tool's help names `--attach`, `--connect` or `--bridge`; give its
-desktop app with `crafthub add <id> --cli <tool> --app <app>` when it isn't next to the tool.
+Older versions of the apps in the first row work on a control port too: FigCraft, VectorCraft and
+PhotoCraft opened with the folders the app may use, WordCraft before 0.21 not at all (its tool
+refused to attach). A custom app gets a live server when its tool's help names the agent link,
+`--attach`, `--connect` or `--bridge`; give its desktop app with
+`crafthub add <id> --cli <tool> --app <app>` when it isn't next to the tool.
 
 ## Private engines
 
@@ -330,7 +340,7 @@ Settings, the access token and logs are in `~/.crafthub` (`%USERPROFILE%\.crafth
 Known limits:
 
 - **Engines use any file you can until you keep them to folders**, as when their tools run on their own; GridCraft, LightCraft, FilmCraft and Craft Anything can't be kept to any.
-- **A desktop app's control port is the app's, not the hub's.** A live server's engine reaches the app on it without the hub's token: the app decides who may drive it (PhotoCraft asks for a token, which the hub gives it and its tool). The same goes for its folders: only FigCraft, VectorCraft and PhotoCraft can be opened kept to some, and an app you open yourself uses the folders you open it with.
+- **A desktop app's window is the app's, not the hub's.** A live server's engine reaches it without the hub's token: the app decides who may drive it, with the token it keeps for agents in its settings folder, or the control token PhotoCraft asks for on a control port, which the hub gives it and its tool. The same goes for its folders: the app keeps agents to its own agent folders, or, on a control port, only FigCraft, VectorCraft and PhotoCraft can be opened kept to some, and an app you open yourself uses the folders you open it with.
 - **An older signed catalog passes too:** a signature says who published it, not when. That is as much as the launcher checks.
 - **The update check** is one request a day to github.com, sending nothing but the request itself.
 - **Programs running as you are trusted:** they can read the token, as they can read everything else of yours.

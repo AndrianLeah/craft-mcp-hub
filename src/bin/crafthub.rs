@@ -820,6 +820,7 @@ fn serve(id: &str) -> i32 {
         open: app.desktop_command().unwrap_or_default(),
         cache: hub::live_cache_file(&live.base),
         open_timeout: std::time::Duration::from_secs(60),
+        window: live.window.clone(),
     });
     // The windowless server tells sessions how to bring the work into the open app, once the app's
     // live server is set up.

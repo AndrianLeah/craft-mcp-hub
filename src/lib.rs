@@ -4,6 +4,7 @@
 //! command-line engine runs once inside it, and every AI client session connects to that one engine
 //! through `crafthub connect <app>`, which is what the client launches as a stdio MCP server.
 
+pub mod agent_link;
 pub mod catalog;
 pub mod clients;
 pub mod config;
