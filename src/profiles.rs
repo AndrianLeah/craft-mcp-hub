@@ -148,7 +148,8 @@ const HELP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 /// The help is read once per version of the tool.
 pub fn agent_link(cli: &[String]) -> bool {
     let Some((program, prefix)) = cli.split_first() else { return false };
-    let stamp = crate::paths::file_stamp(Path::new(program));
+    // A program given by its name alone (`flatpak`) is the one on PATH.
+    let stamp = crate::paths::file_stamp(Path::new(program)).or_else(|| crate::paths::find_in_path(program).and_then(|found| crate::paths::file_stamp(&found)));
     let key = cli.join(" ");
     let cache = help_cache::file();
     if let Some(known) = stamp.and_then(|stamp| help_cache::get(&cache, &key, stamp)) {
@@ -166,9 +167,10 @@ pub fn agent_link(cli: &[String]) -> bool {
         let general = help(&["--help"]);
         (names_agent_link(&general.text), mcp.ok || general.ok)
     };
-    // A help that couldn't be read is asked again next time, rather than taken for an old tool.
-    if let Some(stamp) = stamp.filter(|_| read) {
-        help_cache::put(&cache, &key, stamp, linked);
+    // A help that couldn't be read (a tool that hangs or crashes) is asked again a few minutes later
+    // rather than taken for an old tool for a day, and isn't run on every listing meanwhile.
+    if let Some(stamp) = stamp {
+        help_cache::put(&cache, &key, stamp, linked, !read);
     }
     linked
 }
@@ -179,7 +181,8 @@ fn names_agent_link(help: &str) -> bool {
 
 /// What each tool's help said, kept in the hub's folder by the tool's command line and the stamp of
 /// its program, so listing the apps doesn't run every tool. An answer is read again after a day,
-/// for a program whose stamp doesn't follow the app's updates (`flatpak`).
+/// for a program whose stamp doesn't follow the app's updates (`flatpak`), and a help that couldn't
+/// be read after ten minutes.
 mod help_cache {
     use crate::paths::{self, FileStamp};
     use serde::{Deserialize, Serialize};
@@ -188,6 +191,7 @@ mod help_cache {
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     const MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+    const UNREAD_MAX_AGE: Duration = Duration::from_secs(10 * 60);
 
     #[derive(Serialize, Deserialize)]
     pub(super) struct Entry {
@@ -195,6 +199,9 @@ mod help_cache {
         pub(super) len: u64,
         pub(super) checked: u64,
         pub(super) agent_link: bool,
+        /// The help couldn't be read: `agent_link` is a guess.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pub(super) unread: bool,
     }
 
     pub(super) fn file() -> PathBuf {
@@ -213,15 +220,16 @@ mod help_cache {
         let entries = load(file);
         let entry = entries.get(key)?;
         let modified = since_epoch(modified);
-        let fresh = since_epoch(SystemTime::now()).as_secs().saturating_sub(entry.checked) < MAX_AGE.as_secs();
+        let max_age = if entry.unread { UNREAD_MAX_AGE } else { MAX_AGE };
+        let fresh = since_epoch(SystemTime::now()).as_secs().saturating_sub(entry.checked) < max_age.as_secs();
         (entry.modified == (modified.as_secs(), modified.subsec_nanos()) && entry.len == len && fresh).then_some(entry.agent_link)
     }
 
-    pub(super) fn put(file: &Path, key: &str, (modified, len): FileStamp, agent_link: bool) {
+    pub(super) fn put(file: &Path, key: &str, (modified, len): FileStamp, agent_link: bool, unread: bool) {
         let mut entries = load(file);
         let modified = since_epoch(modified);
         let checked = since_epoch(SystemTime::now()).as_secs();
-        entries.insert(key.to_string(), Entry { modified: (modified.as_secs(), modified.subsec_nanos()), len, checked, agent_link });
+        entries.insert(key.to_string(), Entry { modified: (modified.as_secs(), modified.subsec_nanos()), len, checked, agent_link, unread });
         if let Ok(text) = serde_json::to_string_pretty(&entries) {
             // Only a cache: an answer that can't be kept is worked out again next time.
             let _ = crate::files::write_atomic(file, text.as_bytes());
@@ -385,7 +393,7 @@ mod tests {
         let file = std::env::temp_dir().join(format!("crafthub-tool-help-{}.json", std::process::id()));
         let _ = std::fs::remove_file(&file);
         let then = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000);
-        help_cache::put(&file, "figcraft-cli", (then, 100), true);
+        help_cache::put(&file, "figcraft-cli", (then, 100), true, false);
         assert_eq!(help_cache::get(&file, "figcraft-cli", (then, 100)), Some(true));
         // An update changes the program's size or time: its help is read again.
         assert_eq!(help_cache::get(&file, "figcraft-cli", (then, 101)), None);
@@ -396,6 +404,13 @@ mod tests {
         entries.get_mut("figcraft-cli").unwrap().checked -= 25 * 60 * 60;
         std::fs::write(&file, serde_json::to_string(&entries).unwrap()).unwrap();
         assert_eq!(help_cache::get(&file, "figcraft-cli", (then, 100)), None);
+        // A help that couldn't be read counts for ten minutes only.
+        help_cache::put(&file, "hangs-cli", (then, 7), false, true);
+        assert_eq!(help_cache::get(&file, "hangs-cli", (then, 7)), Some(false));
+        let mut entries = help_cache::load(&file);
+        entries.get_mut("hangs-cli").unwrap().checked -= 11 * 60;
+        std::fs::write(&file, serde_json::to_string(&entries).unwrap()).unwrap();
+        assert_eq!(help_cache::get(&file, "hangs-cli", (then, 7)), None);
         let _ = std::fs::remove_file(&file);
     }
 
