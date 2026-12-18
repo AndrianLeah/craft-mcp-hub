@@ -427,6 +427,10 @@ fn list(only: Option<&str>, as_json: bool) -> bool {
     if new > 0 {
         println!("\n{new} installed app(s) not added yet: `crafthub setup` adds and turns them on.");
     }
+    // `crafthub on` can't register an app with Claude Code without its program: say what can.
+    if registered.clients().any(|client| client.id == clients::CLAUDE_CODE) && !clients::claude_found() {
+        println!("\n{}.", clients::NO_CLAUDE);
+    }
     // The apps whose tool can also drive their open desktop app, and don't do it yet.
     let set_up: Vec<&str> = rows.iter().filter_map(|(app, _)| app.live.as_ref().map(|live| live.base.as_str())).collect();
     let can: Vec<&str> =
@@ -595,6 +599,9 @@ fn list_clients(as_json: bool) -> bool {
             if is_enabled(client.id) { "yes" } else { "-" },
             client.settings_file().display()
         );
+    }
+    if is_enabled(clients::CLAUDE_CODE) && !clients::claude_found() {
+        println!("\n{}.", clients::NO_CLAUDE);
     }
     println!("\n`crafthub clients on <client>` registers the apps that are on with it; `off` takes them out again.");
     println!("A client that isn't listed: `crafthub clients add <id> --file <its MCP settings file>` (see `crafthub guide`).");

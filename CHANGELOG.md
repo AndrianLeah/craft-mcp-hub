@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Claude Code used only in VS Code gets the apps.** The hub registers apps with Claude Code through its `claude` program, and didn't look in the copy that comes with Claude Code's extension for VS Code: with no other copy, Claude Code showed as on, and no app was registered in it ([#51](https://github.com/AndrianLeah/craft-mcp-hub/issues/51)). The hub now finds the extension's copy, in VS Code, Cursor and Windsurf, the newest one after each update. When it finds none, `crafthub list` and `crafthub clients` say so, and that `CRAFTHUB_CLAUDE` names the program.
+
 ## 1.1.1
 
 - **Words no longer run under links.** At some window widths the version in the update notice ran under *See what's new*, and the hint next to the apps not installed ran under *Look in a folder…*. Both now give way when there isn't room for them.

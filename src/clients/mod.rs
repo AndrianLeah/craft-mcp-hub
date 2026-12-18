@@ -491,8 +491,17 @@ fn backup_of(file: &str, prefix: &str) -> bool {
 
 // ---------------------------------------------------------------- Claude Code
 
+/// Why an app can't be registered with Claude Code, which the hub registers apps with through its
+/// `claude` program, and what to do.
+pub const NO_CLAUDE: &str = "Claude Code's `claude` program was not found on this computer, and the hub registers apps with Claude Code through it: set CRAFTHUB_CLAUDE to the program's path";
+
+/// Whether the hub can register apps with Claude Code: its `claude` program is found.
+pub fn claude_found() -> bool {
+    find_claude().is_some()
+}
+
 fn claude(args: &[&str]) -> Result<proc::Output, String> {
-    let program = find_claude().ok_or("Claude Code's command-line program was not found on this computer")?;
+    let program = find_claude().ok_or(NO_CLAUDE)?;
     Ok(proc::run(&program, args))
 }
 
@@ -955,5 +964,32 @@ mod tests {
         fs::write(&file, "{}").unwrap();
         assert!(client(Found::File).detected());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn finds_claude_in_the_vs_code_extension_newest_first() {
+        let home = std::env::temp_dir().join(format!("crafthub-claude-ext-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let name = paths::exe_name("claude");
+        assert_eq!(claude_in_editor_extensions(&home, &name), None);
+        let place = |editor: &str, folder: &str, age_secs: u64| {
+            let dir = home.join(editor).join("extensions").join(folder).join("resources").join("native-binary");
+            fs::create_dir_all(&dir).unwrap();
+            let file = dir.join(&name);
+            fs::write(&file, "").unwrap();
+            let when = std::time::SystemTime::now() - std::time::Duration::from_secs(age_secs);
+            fs::File::options().write(true).open(&file).unwrap().set_modified(when).unwrap();
+            file
+        };
+        place(".vscode", "anthropic.claude-code-2.1.300-win32-x64", 300);
+        let newest = place(".vscode", "anthropic.claude-code-2.1.348-win32-x64", 100);
+        // Another publisher's extension, and an update still unpacking, are passed over.
+        place(".vscode", "someone.claude-code-helper-1.0.0", 10);
+        fs::create_dir_all(home.join(".vscode").join("extensions").join("anthropic.claude-code-2.1.349-win32-x64")).unwrap();
+        assert_eq!(claude_in_editor_extensions(&home, &name), Some(newest));
+        // The editors built on VS Code keep their extensions in a folder of their own.
+        let cursor = place(".cursor", "anthropic.claude-code-2.1.350-win32-x64", 50);
+        assert_eq!(claude_in_editor_extensions(&home, &name), Some(cursor));
+        let _ = fs::remove_dir_all(&home);
     }
 }
