@@ -83,8 +83,10 @@ pub(super) fn uninstall_progress(ctx: &egui::Context, progress: &Uninstalling) {
         }
         if progress.finished {
             step_line(ui, LineMark::Done, &tr!("Your ArtCraft apps are still here."), th().text);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                close = ui.add(window_button(tr!("Close"), Look::Raised)).clicked();
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    close = ui.add(window_button(tr!("Close"), Look::Raised)).clicked();
+                });
             });
         } else {
             ui.label(RichText::new(tr!("Keep this window open until it's done.")).size(12.5).color(th().muted));
@@ -515,11 +517,13 @@ impl Panel {
                     });
                 }
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                let ready = !form.cli.is_empty() && valid_id(&form.id) && recognized != Some(false);
-                add = ui.add_enabled(!busy && ready, window_button(tr!("Add and turn on"), Look::Primary)).clicked();
-                close |= ui.add(window_button(tr!("Cancel"), Look::Raised)).clicked();
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let ready = !form.cli.is_empty() && valid_id(&form.id) && recognized != Some(false);
+                    add = ui.add_enabled(!busy && ready, window_button(tr!("Add and turn on"), Look::Primary)).clicked();
+                    close |= ui.add(window_button(tr!("Cancel"), Look::Raised)).clicked();
+                });
             });
         });
         if add {
@@ -591,8 +595,10 @@ impl Panel {
             if steps.is_empty() {
                 close |= modal_head(ui, Some(Badge::Off), &tr!("Uninstall Craft MCP Hub?"), "", true);
                 ui.label(RichText::new(tr!("There is nothing to remove.")).color(th().text));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    close |= ui.add(window_button(tr!("Close"), Look::Raised)).clicked();
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        close |= ui.add(window_button(tr!("Close"), Look::Raised)).clicked();
+                    });
                 });
                 return;
             }

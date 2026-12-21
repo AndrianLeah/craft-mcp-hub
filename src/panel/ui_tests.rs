@@ -379,7 +379,7 @@ fn sweep_screens() {
 }
 
 /// Every window, and every menu, at every width and down to the lowest window: it fits in the
-/// window, and nothing in it covers anything else.
+/// window, nothing in it covers anything else, and once it has found its size it keeps it.
 fn sweep_windows_and_menus() {
     let windows = [
         "files",
@@ -404,10 +404,15 @@ fn sweep_windows_and_menus() {
     for (scene, role) in windows.iter().map(|scene| (scene, Role::Dialog)).chain(menus.iter().map(|scene| (scene, Role::Menu))) {
         for width in [480.0, 640.0, 1000.0] {
             for height in [320.0, 800.0] {
-                let panel = Driver::new(scene, width, height);
+                let mut panel = Driver::new(scene, width, height);
+                // A window that grows while nothing changes (a row that takes all the height left
+                // in it) stretches before the person's eyes.
+                let before = panel.groups(role).first().map(|(_, bounds, _)| *bounds);
+                panel.frames(10);
                 let groups = panel.groups(role);
                 assert_eq!(groups.len(), 1, "{scene} at {width}×{height}: {:?}", panel.names());
                 let (name, bounds, inside) = &groups[0];
+                assert_eq!(before, Some(*bounds), "{scene} ({name}) at {width}×{height} keeps changing size");
                 let fits = bounds.x0 >= -0.5 && bounds.y0 >= -0.5 && bounds.x1 <= f64::from(width) + 0.5 && bounds.y1 <= f64::from(height) + 0.5;
                 assert!(fits, "{scene} ({name}) at {width}×{height} is at {bounds:?}");
                 let past = past_the_edges(inside, width);
