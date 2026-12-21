@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Windows keep their size.** *Add a custom app*, and the uninstall window when there is nothing to remove or once it is done, grew a little taller every moment after they opened, until they filled the panel's height, with their buttons adrift in the middle. They now stay as tall as what they show.
+
 ## 1.2.1
 
 - **An AI client starting no longer opens the app.** Claude Code asks every server, as it connects, whether it speaks a newer MCP (`server/discover`, before `initialize`). A live server took that for work and opened its app, so opening VS Code or a Claude Code chat opened FigCraft, and with several live servers on, every one of their apps. The hub now answers that question itself, as a server of this MCP does, and a live server opens its app only for work: a tool call, a read or a prompt.
