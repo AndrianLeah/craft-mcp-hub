@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.2.2
 
 - **Windows keep their size.** *Add a custom app*, and the uninstall window when there is nothing to remove or once it is done, grew a little taller every moment after they opened, until they filled the panel's height, with their buttons adrift in the middle. They now stay as tall as what they show.
 
