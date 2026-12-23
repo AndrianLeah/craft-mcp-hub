@@ -187,7 +187,7 @@ impl Server {
             let notice = if meets_the_others { self.busy_notice(client, &workspace) } else { None };
             let answer = match (notice, own) {
                 (Some(notice), _) => Some(Err(notice)),
-                (None, Some(tool)) => Some(self.call_own(tool, client, &workspace, params.and_then(|p| p.get("arguments")).unwrap_or(&Value::Null))),
+                (None, Some(tool)) => Some(self.call_own(tool, client, id, &workspace, params.and_then(|p| p.get("arguments")).unwrap_or(&Value::Null))),
                 (None, None) => None,
             };
             if let Some(answer) = answer {
@@ -244,14 +244,14 @@ impl Server {
         })
     }
 
-    /// Does what one of the hub's own tools is for.
-    fn call_own(&self, tool: HubTool, client: &Arc<Client>, workspace: &Arc<Workspace>, arguments: &Value) -> Result<String, String> {
+    /// Does what one of the hub's own tools is for. `id` is the request's.
+    fn call_own(&self, tool: HubTool, client: &Arc<Client>, id: &Value, workspace: &Arc<Workspace>, arguments: &Value) -> Result<String, String> {
         match tool {
             HubTool::LibraryList => workspace.call_library_list(),
             HubTool::LibraryOpen => self.call_library_open(client, workspace, arguments),
             HubTool::LibraryClose => workspace.call_library_close(client),
             HubTool::WorkspaceList => self.call_workspace_list(client),
-            HubTool::WorkspaceOpen => self.call_workspace_open(client, arguments),
+            HubTool::WorkspaceOpen => self.call_workspace_open(client, id, arguments),
             HubTool::WorkspaceLeave => self.call_workspace_leave(client),
             HubTool::AppOpen => self.call_app_open(),
             HubTool::AppRelease => Ok(self.call_app_release(client)),

@@ -38,14 +38,23 @@ impl Server {
         Ok(json!({ "current": current, "workspaces": workspaces }).to_string())
     }
 
-    /// `workspace_open`: a new private workspace, or the open one named.
-    pub(super) fn call_workspace_open(&self, client: &Arc<Client>, arguments: &Value) -> Result<String, String> {
+    /// `workspace_open`: a new private workspace, or the open one named. `id` is the request's: a
+    /// session that has given up on it, or gone, while the engine started stays where it is, as it
+    /// won't hear that it has moved.
+    pub(super) fn call_workspace_open(&self, client: &Arc<Client>, id: &Value, arguments: &Value) -> Result<String, String> {
         self.has_workspaces()?;
-        match arguments.get("name").and_then(Value::as_str).filter(|name| !name.is_empty()) {
-            Some(SHARED) => self.move_to(client, &self.shared),
-            Some(name) => self.join_workspace(client, name),
-            None => self.open_workspace(client),
+        let (to, new) = match arguments.get("name").and_then(Value::as_str).filter(|name| !name.is_empty()) {
+            Some(SHARED) => (self.shared.clone(), false),
+            Some(name) => (self.find_workspace(client, name)?, false),
+            None => (self.open_workspace(client)?, true),
+        };
+        if !client.holds(id) {
+            if new {
+                self.end_workspace_now(&to);
+            }
+            return Err("The session had given up on this before the engine was ready".to_string());
         }
+        self.move_to(client, &to)
     }
 
     /// `workspace_leave`.
@@ -54,15 +63,12 @@ impl Server {
         self.move_to(client, &self.shared)
     }
 
-    /// Starts a private workspace and moves the session to it once its engine is ready.
-    fn open_workspace(&self, client: &Arc<Client>) -> Result<String, String> {
-        match self.start_workspace(None, client) {
-            Ok((workspace, _)) => self.move_to(client, &workspace),
-            Err(why) => {
-                let current = lock(&client.workspace).clone();
-                Err(format!("The private engine did not start: {why}. This session is still on `{current}`."))
-            }
-        }
+    /// A new private workspace for the session, once its engine is ready.
+    fn open_workspace(&self, client: &Client) -> Result<Arc<Workspace>, String> {
+        self.start_workspace(None, client).map(|(workspace, _)| workspace).map_err(|why| {
+            let current = lock(&client.workspace).clone();
+            format!("The private engine did not start: {why}. This session is still on `{current}`.")
+        })
     }
 
     /// The private workspace `name`, started if it isn't open (with a new name when `None`), once
@@ -189,9 +195,9 @@ impl Server {
         }
     }
 
-    /// Moves the session to an open private workspace, which shares its engine with the sessions
+    /// The open private workspace of this name, for the session to share its engine with those
     /// already there.
-    fn join_workspace(&self, client: &Arc<Client>, name: &str) -> Result<String, String> {
+    fn find_workspace(&self, client: &Client, name: &str) -> Result<Arc<Workspace>, String> {
         let found = lock(&self.private).get(name).cloned();
         if let Some(workspace) = found {
             // One still starting is joined once its engine is ready, never before: if it fails,
@@ -200,7 +206,7 @@ impl Server {
                 let current = lock(&client.workspace).clone();
                 return Err(format!("Workspace `{name}` has no engine running: {why}. This session is still on `{current}`."));
             }
-            return self.move_to(client, &workspace);
+            return Ok(workspace);
         }
         let ended = lock(&self.ended).iter().rev().find(|(ended, _)| ended == name).map(|(_, at)| *at);
         if let Some(at) = ended {
@@ -228,7 +234,8 @@ impl Server {
             let private = lock(&self.private);
             if to.is_private() && !private.contains_key(&to.name) {
                 drop(private);
-                return self.join_workspace(client, &to.name);
+                let to = self.find_workspace(client, &to.name)?;
+                return self.move_to(client, &to);
             }
             let mut current = lock(&client.workspace);
             if *current == to.name {

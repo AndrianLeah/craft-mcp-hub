@@ -30,6 +30,7 @@ pub const ALL: &[Test] = &[
     ("a_session_from_another_server_is_told_what_it_lost_with_it", a_session_from_another_server_is_told_what_it_lost_with_it),
     ("a_bridge_knows_which_server_has_its_sessions_documents", a_bridge_knows_which_server_has_its_sessions_documents),
     ("a_private_engine_that_starts_slowly_is_waited_for", a_private_engine_that_starts_slowly_is_waited_for),
+    ("a_private_engine_given_up_on_as_it_starts_leaves_the_session_where_it_is", a_private_engine_given_up_on_as_it_starts_leaves_the_session_where_it_is),
     ("a_library_is_free_once_the_private_engine_that_had_it_has_exited", a_library_is_free_once_the_private_engine_that_had_it_has_exited),
 ];
 
@@ -573,6 +574,28 @@ fn a_private_engine_that_starts_slowly_is_waited_for() {
     let opened = a.answer(&opening);
     assert_eq!(opened["result"]["isError"], false, "{opened}");
     echo(&mut a);
+}
+
+/// The person stops the call as the engine starts: the assistant takes it that nothing was opened,
+/// so its next call is for the engine it was on. The one nobody waits for doesn't stay either.
+fn a_private_engine_given_up_on_as_it_starts_leaves_the_session_where_it_is() {
+    let hub = TestHub::new("a_private_engine_given_up_on_as_it_starts_leaves_the_session_where_it_is");
+    let port = hub.add_app("fake");
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    let shared = echo(&mut a)["pid"].clone();
+    hub.engines_take_to_start(Duration::from_secs(2));
+    let opening = a.request("tools/call", json!({ "name": "workspace_open", "arguments": {} }));
+    hub.wait_for_server(port, "the private engine to be starting", |status| status["workspaces"][0]["state"] == "starting");
+    a.send(&json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": opening } }));
+    assert_eq!(echo(&mut a)["pid"], shared);
+    hub.wait_for_server(port, "the private engine to go", |status| status["workspaces"] == json!([]));
+
+    // The same when the session itself goes.
+    a.request("tools/call", json!({ "name": "workspace_open", "arguments": {} }));
+    hub.wait_for_server(port, "another private engine to be starting", |status| status["workspaces"][0]["state"] == "starting");
+    drop(a);
+    hub.wait_for_server(port, "that one to go too", |status| status["workspaces"] == json!([]));
 }
 
 /// Two engines writing one catalog would spoil it.
