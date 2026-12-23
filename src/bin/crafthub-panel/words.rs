@@ -303,7 +303,12 @@ pub fn uninstall_steps(steps: &[Step], clients: &[&str]) -> Vec<String> {
     let set_up: Vec<&str> =
         steps.iter().filter_map(|step| if let Step::TurnOff { name, set_up: true, .. } = step { Some(name.as_str()) } else { None }).collect();
     let apps = if !set_up.is_empty() {
-        Some(tr!("Turn off {apps} and take them out of every AI assistant", apps = set_up.join(", ")))
+        Some(trn!(
+            "Turn off {apps} and take it out of every AI assistant",
+            "Turn off {apps} and take them out of every AI assistant",
+            set_up.len(),
+            apps = set_up.join(", ")
+        ))
     } else if !steps.iter().any(|step| turned_off(&step)) {
         None
     } else if clients.is_empty() {
@@ -522,6 +527,7 @@ mod tests {
         for (set_up, clients) in [(true, vec!["Codex"]), (false, vec!["Codex"]), (false, Vec::new())] {
             said.extend(uninstall_steps(&[turn_off(set_up), turn_off(set_up)], &clients));
         }
+        said.extend(uninstall_steps(&[turn_off(true)], &[]));
         said.extend([undone(&Undone::Delete { path: "x".into(), why: owned("in use") }), undone(&Undone::KeepSettings(broken()))]);
         said.extend([None, Some(vec!["a".into(), "b".into()])].map(|programs| left_over(&LeftOver { folder: "x".into(), programs })));
         said
@@ -623,6 +629,27 @@ mod tests {
             "The server is up, but the PhotoCraft engine does not start: no licence\nIt could not be registered everywhere either.\nCodex: it is read-only\nCursor: it is gone"
         );
         assert_eq!(check_in_short(&engine().into(), Duration::ZERO), problem(&engine()), "a server that didn't start for the check");
+    }
+
+    /// What uninstalling will do, over its short form, which has it in the same way: "Spegnere", not
+    /// "Spegni", as the one who does it is the hub.
+    #[test]
+    fn the_steps_of_uninstalling_read_as_the_list_they_explain() {
+        let app = |name: &str| Step::TurnOff { id: name.to_lowercase(), name: owned(name), set_up: true };
+        let one = uninstall_steps(&[app("PhotoCraft"), Step::DeleteApp("x".into())], &[]);
+        assert_eq!(one, ["Turn off PhotoCraft and take it out of every AI assistant", "Delete x"]);
+        crate::ui_tests::alone_in("words::tests::the_steps_of_uninstalling_read_as_the_list_they_explain", None, || {
+            lang::choose("it");
+            let settings = Step::DeleteHubFiles { home: "x".into(), keep_settings: Some(broken()) };
+            assert_eq!(
+                uninstall_steps(&[app("PhotoCraft"), app("FigCraft"), Step::DeleteApp("x".into()), settings], &[]),
+                [
+                    "Spegnere PhotoCraft, FigCraft e toglierle da tutti gli assistenti AI",
+                    "Eliminare x",
+                    "Eliminare x (token di accesso, log, backup, strumenti scaricati) e tenere config.toml, che non si può leggere",
+                ]
+            );
+        });
     }
 
     #[test]
