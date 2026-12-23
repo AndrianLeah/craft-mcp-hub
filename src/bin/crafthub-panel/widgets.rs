@@ -262,6 +262,13 @@ fn accessible_group<R>(ctx: &egui::Context, id: egui::Id, role: egui::accesskit:
     ctx.with_accessibility_parent(id, add)
 }
 
+/// What a screen reader says about a control after its name: what is only painted by it.
+pub fn describe(response: &egui::Response, words: &str) {
+    if !words.is_empty() {
+        response.ctx.accesskit_node_builder(response.id, |node| node.set_description(words));
+    }
+}
+
 /// Where a group is on the screen, once it is drawn.
 fn set_group_bounds(ctx: &egui::Context, id: egui::Id, rect: Rect) {
     let scale = f64::from(ctx.pixels_per_point());

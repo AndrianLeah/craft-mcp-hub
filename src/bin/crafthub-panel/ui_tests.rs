@@ -6,6 +6,7 @@
 use crate::app::{Panel, Tab};
 use crate::jobs::Job;
 use crate::note::NOTE_LASTS;
+use crate::shared::{CheckResult, Link, Note};
 use crate::widgets::style_panel;
 use crate::windows::Window;
 use crate::{lang, model};
@@ -15,6 +16,7 @@ use eframe::egui::accesskit::{Action, Node, NodeId, Role, Toggled};
 use eframe::egui::{self, pos2, vec2, Pos2, Rect};
 use std::collections::HashMap;
 use std::sync::mpsc::Receiver;
+use std::time::Instant;
 
 /// The panel of a demo scene, driven frame by frame.
 struct Driver {
@@ -263,6 +265,11 @@ impl Driver {
             .collect();
         rows.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
         rows.into_iter().map(|(_, name)| name).collect()
+    }
+
+    /// What a screen reader says of the control named `name` after its name.
+    fn said_of(&self, name: &str) -> &str {
+        self.node(Role::Button, name).description().unwrap_or("")
     }
 
     /// The middle of the Details' search: the text field at the top; the ports' fields come after it.
@@ -885,6 +892,42 @@ fn the_note_after_a_problem_leads_to_the_diagnosis_and_can_be_put_away() {
     let mut panel = Driver::new("feedback-problem", 1000.0, 900.0);
     panel.click(Role::Button, "Close");
     assert!(lock(&panel.panel.shared).note.is_none());
+}
+
+/// What Check all found shows on the card of every app it checked: in use or not, and when it is the
+/// app's window that doesn't answer.
+#[test]
+fn a_check_shows_on_every_card() {
+    for width in [480.0, 1000.0] {
+        // Nobody uses these apps.
+        let panel = Driver::new("rows-1", width, 1400.0);
+        assert_eq!(panel.said_of("PhotoCraft"), "24 tools, 180 ms", "at {width}");
+        assert_eq!(panel.said_of("VectorCraft"), "no answer in 10 s", "at {width}");
+        assert_eq!(panel.said_of("PdfCraft"), "Ready", "one that wasn't checked says its state, at {width}");
+        // FigCraft answers, its window doesn't.
+        let checked = |panel: &mut Panel| {
+            let mut shared = lock(&panel.shared);
+            for (id, ok, short) in [("figcraft", true, "24 tools, 90 ms"), ("figcraft-live", false, "no answer in 10 s"), ("photocraft-live", true, "ok")] {
+                shared.checks.insert(id.into(), CheckResult { ok, short: short.into(), text: String::new(), at: Instant::now() });
+            }
+        };
+        let panel = Driver::with("main", width, 1400.0, checked);
+        assert_eq!(panel.said_of("FigCraft"), "no answer in 10 s, in its window", "at {width}");
+        assert_eq!(panel.said_of("PhotoCraft"), "ok", "its window was checked, at {width}");
+        assert_eq!(panel.said_of("WordCraft"), "Not added to Codex yet", "at {width}");
+    }
+}
+
+/// A note that names many apps goes over several lines instead of past the window's edges.
+#[test]
+fn a_long_note_stays_in_the_window() {
+    let said = "PhotoCraft, VectorCraft, FigCraft, WordCraft, SolidCraft, PdfCraft, LightCraft, FilmCraft and SoundCraft don't answer.";
+    for width in [480.0, 1000.0] {
+        let panel = Driver::with("main", width, 900.0, |panel| lock(&panel.shared).say(Note::problem(said, "See what's wrong", Link::Error)));
+        let note = panel.bounds(Role::Label, said).expect("the note");
+        assert!(note.x0 >= 0.0 && note.x1 <= f64::from(width), "at {width}: {note:?}");
+        assert!(panel.has(Role::Link, "See what's wrong") && panel.has(Role::Button, "Close"));
+    }
 }
 
 /// A note goes by itself after a while, and the same words said again show again: someone who does

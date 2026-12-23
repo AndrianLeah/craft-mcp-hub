@@ -361,7 +361,10 @@ impl Work<'_> {
             (1, []) => Note::done(tr!("The app that is on answers."), ""),
             (n, []) => Note::done(tr!("All {n} apps that are on answer.", n = n), ""),
             (_, [one]) => Note::problem(tr!("{name} doesn't answer.", name = self.name(one)), &see, Link::Diagnose(one.clone())),
-            (_, [first, ..]) => Note::problem(tr!("{n} apps don't answer.", n = failing.len()), &see, Link::Diagnose(first.clone())),
+            (_, [first, ..]) => {
+                let apps = names(&failing.iter().map(|id| self.name(id)).collect::<Vec<_>>());
+                Note::problem(tr!("{apps} don't answer.", apps = apps), &see, Link::Diagnose(first.clone()))
+            }
         }
     }
 
@@ -847,7 +850,8 @@ mod tests {
                 assert!(state.checks.get(id).is_some_and(|check| !check.ok), "{id} is checked");
             }
             let note = state.note.as_ref().expect("a note");
-            assert!(note.tone == Tone::Problem && note.text == format!("{} apps don't answer.", on.len()), "{}", note.text);
+            let names: Vec<&str> = on.iter().map(|(_, name)| name.as_str()).collect();
+            assert!(note.tone == Tone::Problem && note.text == format!("{} don't answer.", and_list(&names)), "{}", note.text);
             assert!(matches!(&note.link, Some((_, Link::Diagnose(first))) if *first == on[0].0));
         });
     }

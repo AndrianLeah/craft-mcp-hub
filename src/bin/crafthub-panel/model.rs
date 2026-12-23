@@ -2,12 +2,13 @@
 //! what needs the person. No drawing here, so it can be tested on its own.
 
 use crate::lang;
-use crate::shared::{ClientRow, DiagnosisView, Row};
-use crate::text::{and_list, apps, sentence};
+use crate::shared::{Busy, CheckResult, ClientRow, DiagnosisView, Row};
+use crate::text::{and_list, apps, file_name, sentence};
 use crafthub::clients;
 use crafthub::control::Status;
 use crafthub::doctor::{Check, Fix, Mark, Topic};
-use crafthub::hub::StateKind;
+use crafthub::hub::{self, StateKind};
+use std::collections::HashMap;
 
 /// A chat counts as using an app while it works in it, and for this long after its last request:
 /// as long as an engine stays up for a quiet session. A chat that only connected (some AI clients
@@ -444,6 +445,61 @@ pub fn state_word(state: CardState) -> String {
         CardState::Elsewhere => tr!("Set up by another tool"),
         CardState::Uninstalled => tr!("Not installed"),
     }
+}
+
+/// How a card's line reads, for its colour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tint {
+    Good,
+    Quiet,
+    /// Something waits for the person.
+    Mild,
+    Bad,
+}
+
+/// The line under an app's name on its card.
+#[derive(Debug)]
+pub struct CardLine {
+    pub text: String,
+    pub tint: Tint,
+    /// ✓ or ×, for what a check found.
+    pub mark: Option<&'static str>,
+    /// The whole of it, for whoever points at the line; empty when the line says it all.
+    pub more: String,
+}
+
+/// What a card says about its app: what is being done to it, else what needs the person, else what
+/// the last check found, else its state.
+pub fn card_line(card: &Card, busy: Option<&Busy>, checks: &HashMap<String, CheckResult>) -> CardLine {
+    let line = |text: String, tint: Tint| CardLine { text, tint, mark: None, more: String::new() };
+    if let Some(busy) = busy {
+        return line(busy.doing.clone(), Tint::Quiet);
+    }
+    if let (Some(problem), Some(words)) = (&card.problem, card_problem_words(card)) {
+        let more = if let Problem::Failed(why) = problem { why.clone() } else { String::new() };
+        return CardLine { more, ..line(words, if problem.is_mild() { Tint::Mild } else { Tint::Bad }) };
+    }
+    // The app's own check, or its window's when that is the one that failed.
+    let (own, window) = (checks.get(&card.id), checks.get(&hub::live_id(&card.id)));
+    let failed_there = window.filter(|check| !check.ok && own.is_none_or(|own| own.ok));
+    if let Some(check) = failed_there.or(own).or(window) {
+        let text = if failed_there.is_some() { tr!("{problem}, in its window", problem = check.short) } else { check.short.clone() };
+        let (tint, mark) = if check.ok { (Tint::Good, "✓") } else { (Tint::Bad, "×") };
+        return CardLine { mark: Some(mark), more: check.text.clone(), ..line(text, tint) };
+    }
+    let mut said = state_word(card.state);
+    if let Some(library) = card.library.as_ref().filter(|_| !card.chats.is_empty()) {
+        said = tr!("Library: {name}", name = file_name(library)) + " · " + &said.to_lowercase();
+    }
+    line(
+        said,
+        match card.state {
+            CardState::Working | CardState::Ready => Tint::Good,
+            CardState::Failed => Tint::Bad,
+            CardState::New => Tint::Mild,
+            CardState::Idle | CardState::Starting | CardState::Off | CardState::Elsewhere | CardState::Uninstalled => Tint::Quiet,
+        },
+    )
 }
 
 /// What a card says about its problem, in a few words: and that it is its window's.

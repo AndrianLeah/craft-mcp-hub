@@ -4,13 +4,13 @@
 use crate::app::{Now, Panel};
 use crate::jobs::Job;
 use crate::lang;
-use crate::model::{self, Card, CardState, Problem};
+use crate::model::{self, Card, CardLine, CardState, Problem, Tint};
 use crate::shared::{ClientRow, Note};
-use crate::text::{and_list, file_name};
+use crate::text::and_list;
 use crate::theme::{self, th};
 use crate::widgets::{
-    caption, dot, fold, galley, in_the_middle, link, menu_heading, menu_item, paint_caption, paint_text, paint_turning, place_of, put_button, words, Flat,
-    Look, Popup, SMALL_SIZE,
+    caption, describe, dot, fold, galley, in_the_middle, link, menu_heading, menu_item, paint_caption, paint_text, paint_turning, place_of, put_button, words,
+    Flat, Look, Popup, SMALL_SIZE,
 };
 use crafthub::sync::lock;
 use crafthub::update_check::{self, Newer};
@@ -55,6 +55,22 @@ fn paint_activity(ui: &Ui, rect: Rect, minutes: &[u32], color: Color32) {
         let bar = Rect::from_min_max(pos2(x, rect.bottom() - height), pos2(x + (step - 1.5).max(1.0), rect.bottom()));
         painter.rect_filled(bar, CornerRadius::same(1), if *count == 0 { th().empty } else { color.gamma_multiply(0.9) });
     }
+}
+
+/// A card's line, starting at `at`; what there is more to say, over it.
+fn paint_line(ui: &Ui, at: Pos2, line: &CardLine, size: f32, room: f32) -> Rect {
+    let color = match line.tint {
+        Tint::Good => th().jade_text,
+        Tint::Quiet => th().muted,
+        Tint::Mild => th().amber_text,
+        Tint::Bad => th().red_text,
+    };
+    let text = line.mark.map_or_else(|| line.text.clone(), |mark| format!("{mark} {}", line.text));
+    let said = paint_text(ui, at, &text, size, color, room);
+    if !line.more.is_empty() {
+        ui.interact(said, ui.id().with("more about it"), Sense::hover()).on_hover_text(&line.more);
+    }
+    said
 }
 
 impl Panel {
@@ -409,37 +425,14 @@ impl Panel {
         let room_for_text = right - text_x;
         paint_text(ui, pos2(text_x, rect.center().y - 9.0), &card.name, 15.5, th().strong, room_for_text);
         let line_y = rect.center().y + 10.0;
+        let line = model::card_line(card, working_on, &now.checks);
+        describe(&response, &line.text);
         let mut x = text_x;
-        if let Some(busy) = working_on {
+        if working_on.is_some() {
             paint_turning(ui, pos2(x + 6.0, line_y), 5.0, th().on);
-            paint_text(ui, pos2(x + 17.0, line_y), &busy.doing, 12.5, th().muted, room_for_text - 17.0);
-        } else if let Some(problem) = &card.problem {
-            let color = if problem.is_mild() { th().amber_text } else { th().red_text };
-            let said = paint_text(ui, pos2(x, line_y), &model::card_problem_words(card).unwrap_or_default(), 12.5, color, room_for_text);
-            if let Problem::Failed(why) = problem {
-                if !why.is_empty() {
-                    ui.interact(said, ui.id().with(("why", &card.id)), Sense::hover()).on_hover_text(why);
-                }
-            }
-            x = said.right();
-        } else if let Some(check) = now.checks.get(&card.id) {
-            let color = if check.ok { th().jade_text } else { th().red_text };
-            let mark = if check.ok { "✓" } else { "×" };
-            let said = paint_text(ui, pos2(x, line_y), &format!("{mark} {}", check.short), 12.5, color, room_for_text);
-            ui.interact(said, ui.id().with(("check", &card.id)), Sense::hover()).on_hover_text(&check.text);
-            x = said.right();
-        } else {
-            let color = match card.state {
-                CardState::Working => th().jade_text,
-                CardState::Failed => th().red_text,
-                _ => th().muted,
-            };
-            let mut said = model::state_word(card.state);
-            if let Some(library) = &card.library {
-                said = tr!("Library: {name}", name = file_name(library)) + " · " + &said.to_lowercase();
-            }
-            x = paint_text(ui, pos2(x, line_y), &said, 12.5, color, room_for_text).right();
+            x += 17.0;
         }
+        x = paint_line(ui, pos2(x, line_y), &line, 12.5, right - x).right();
         // In a narrow window, who is using it: a dot per chat.
         if room == Room::Small {
             let mut dot_x = x + 10.0;
@@ -481,16 +474,19 @@ impl Panel {
         let text_x = rect.left() + 30.0;
         paint_text(ui, pos2(text_x, rect.center().y - 9.0), &card.name, 14.5, th().strong, right - text_x);
         let line_y = rect.center().y + 10.0;
-        if let Some(busy) = working_on {
+        let line = model::card_line(card, working_on, &now.checks);
+        describe(&response, &line.text);
+        if working_on.is_some() {
             paint_turning(ui, pos2(text_x + 5.0, line_y), 4.5, th().on);
-            paint_text(ui, pos2(text_x + 15.0, line_y), &busy.doing, 12.0, th().muted, right - text_x - 15.0);
+            paint_line(ui, pos2(text_x + 15.0, line_y), &line, 12.0, right - text_x - 15.0);
+        } else if line.mark.is_some() {
+            paint_line(ui, pos2(text_x, line_y), &line, 12.0, right - text_x);
         } else {
-            let (mark, ring, color) = match card.state {
-                CardState::Ready => (th().on, true, th().jade_text),
-                CardState::Starting => (th().on, true, th().muted),
-                CardState::New => (th().amber, false, th().amber_text),
-                CardState::Failed => (th().red, false, th().red_text),
-                _ => (th().caption, true, th().muted),
+            let (mark, ring) = match card.state {
+                CardState::Ready | CardState::Starting => (th().on, true),
+                CardState::New => (th().amber, false),
+                CardState::Failed => (th().red, false),
+                _ => (th().caption, true),
             };
             let center = pos2(text_x + 4.0, line_y);
             if ring {
@@ -498,7 +494,7 @@ impl Panel {
             } else {
                 ui.painter().circle_filled(center, 4.0, mark);
             }
-            paint_text(ui, pos2(text_x + 13.0, line_y), &model::state_word(card.state), 12.0, color, right - text_x - 13.0);
+            paint_line(ui, pos2(text_x + 13.0, line_y), &line, 12.0, right - text_x - 13.0);
         }
         if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             self.open_details(&card.id);
