@@ -20,17 +20,21 @@ pub fn take(file: &Path, wait: Duration) -> io::Result<Option<Lock>> {
     }
     let locked = files::private_options().write(true).create(true).truncate(false).open(file)?;
     let deadline = Instant::now() + wait;
-    loop {
-        match locked.try_lock() {
-            Ok(()) => return Ok(Some(Lock(locked))),
-            Err(TryLockError::WouldBlock) if Instant::now() < deadline => thread::sleep(Duration::from_millis(25)),
-            Err(TryLockError::WouldBlock) => return Ok(None),
-            // A home folder on a disk that has no locks, as some network ones: two changes at the
-            // same moment are rare, and refusing every change would be worse.
-            Err(TryLockError::Error(e)) if e.kind() == io::ErrorKind::Unsupported => return Ok(Some(Lock(locked))),
-            Err(TryLockError::Error(e)) => return Err(e),
+    while held(&locked.try_lock()) {
+        if Instant::now() >= deadline {
+            return Ok(None);
         }
+        thread::sleep(Duration::from_millis(25));
     }
+    Ok(Some(Lock(locked)))
+}
+
+/// Whether trying a lock found that someone holds it. Any other error comes from a disk that has no
+/// locks, as some network ones: each system has several for it, and the file is open by then. The
+/// lock counts as taken there: two changes at the same moment are rare, and refusing every change
+/// would be worse.
+fn held(tried: &Result<(), TryLockError>) -> bool {
+    matches!(tried, Err(TryLockError::WouldBlock))
 }
 
 #[cfg(test)]
@@ -57,6 +61,21 @@ mod tests {
             drop(first);
         });
         assert!(take(&file, Duration::ZERO).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_disk_without_locks_stops_no_change() {
+        let without: &[i32] = if cfg!(windows) {
+            &[1, 50] // ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED
+        } else if cfg!(target_os = "macos") {
+            &[45, 77, 102] // ENOTSUP, ENOLCK, EOPNOTSUPP
+        } else {
+            &[37, 38, 95] // ENOLCK, ENOSYS, EOPNOTSUPP
+        };
+        for code in without {
+            assert!(!held(&Err(TryLockError::Error(io::Error::from_raw_os_error(*code)))), "error {code}");
+        }
+        assert!(held(&Err(TryLockError::WouldBlock)) && !held(&Ok(())));
     }
 
     /// A program that holds the lock and is ended (Ctrl-C, a crash) must not stop the next one.
