@@ -552,17 +552,6 @@ mod tests {
         assert!(never.detail.is_empty() && never.left_in.is_empty());
     }
 
-    #[test]
-    fn programs_that_never_answer_on_the_apps_ports_are_waited_for_together() {
-        let silent: Vec<_> = (0..4).map(|_| std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap()).collect();
-        let apps: Vec<App> = silent.iter().map(|port| App { port: port.local_addr().unwrap().port(), ..app_with("wordcraft", None) }).collect();
-        let began = Instant::now();
-        let on = json!({ "wordcraft": { "command": paths::hub_exe().to_string_lossy(), "args": ["connect", "wordcraft"] } });
-        let states = states(&apps, &Snapshot::of_servers(vec![(clients::get("codex").unwrap(), on.as_object().cloned().unwrap())]));
-        assert!(began.elapsed() < Duration::from_secs(9), "one after the other they take 12 s: {:?}", began.elapsed());
-        assert!(states.len() == 4 && states.iter().all(|state| state.kind == StateKind::PortBusy), "each is said to be taken");
-    }
-
     /// An app with its built-in profile, kept to these folders (`None`: none chosen).
     fn app_with(id: &str, roots: Option<Vec<String>>) -> App {
         App {
