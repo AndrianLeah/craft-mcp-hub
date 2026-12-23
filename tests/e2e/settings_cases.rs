@@ -40,6 +40,7 @@ pub const ALL: &[Test] = &[
     ("uninstall_with_settings_that_cant_be_read_still_cleans_the_clients", uninstall_with_settings_that_cant_be_read_still_cleans_the_clients),
     ("paths_with_spaces_and_accents_reach_the_engine_whole", paths_with_spaces_and_accents_reach_the_engine_whole),
     ("a_library_outside_the_apps_folders_is_refused", a_library_outside_the_apps_folders_is_refused),
+    ("a_hub_folder_given_from_the_current_one_is_the_servers_too", a_hub_folder_given_from_the_current_one_is_the_servers_too),
     ("apps_in_a_folder_named_for_them_are_found_and_run_from_there", apps_in_a_folder_named_for_them_are_found_and_run_from_there),
 ];
 
@@ -121,6 +122,21 @@ fn text(result: &Value) -> &str {
 /// The stand-in engine's program name on this system.
 fn engine_name(hub: &TestHub) -> String {
     hub.engine().file_name().expect("a program has a name").to_string_lossy().into_owned()
+}
+
+/// `CRAFTHUB_HOME=./hub crafthub on fake`: the server the command starts runs in the hub's folder,
+/// and must not look for `./hub` from there.
+fn a_hub_folder_given_from_the_current_one_is_the_servers_too() {
+    let mut hub = TestHub::new("a_hub_folder_given_from_the_current_one_is_the_servers_too");
+    use_test_client(&hub);
+    hub.add_app("fake");
+    let full = hub.home.clone();
+    hub.home = Path::new(".").join(full.file_name().unwrap());
+    hub.run(&["on", "fake"]);
+    let checked = hub.run(&["check", "fake"]);
+    hub.home = full;
+    assert!(checked.contains("OK"), "{checked}");
+    assert!(!hub.home.join(hub.home.file_name().unwrap()).exists(), "the server made a hub folder in the hub's folder");
 }
 
 /// The hub under test finds the apps and the AI clients in the test's folders, and none of this

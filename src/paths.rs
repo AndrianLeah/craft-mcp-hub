@@ -58,10 +58,11 @@ pub fn drives() -> Vec<String> {
 /// The hub's own folder (settings, token, logs). It is in the home folder rather than the platform's
 /// app-data folder on purpose: Claude's desktop app on Windows is an MSIX package, and what its child
 /// processes write under AppData lands in a private copy that other programs can't see.
+/// `CRAFTHUB_HOME` gives another, as a full path or from the current folder.
 pub fn hub_home() -> PathBuf {
-    match std::env::var_os("CRAFTHUB_HOME") {
-        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
-        _ => home_dir().join(".crafthub"),
+    match env_dir("CRAFTHUB_HOME") {
+        Some(dir) => std::path::absolute(&dir).unwrap_or(dir),
+        None => home_dir().join(".crafthub"),
     }
 }
 
@@ -251,18 +252,16 @@ pub fn panel_exe() -> PathBuf {
 
 /// A program on PATH. On Windows `name` is tried with the usual executable extensions.
 pub fn find_in_path(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
     let names: Vec<String> =
         if cfg!(windows) && !name.contains('.') { ["exe", "cmd", "bat"].iter().map(|ext| format!("{name}.{ext}")).collect() } else { vec![name.to_string()] };
-    for dir in std::env::split_paths(&path) {
-        for name in &names {
-            let candidate = dir.join(name);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
-    None
+    first_in(&std::env::var_os("PATH")?, &names)
+}
+
+/// The first file with one of these names in the folders of `path`. An empty part (`;;`, or a `;` at
+/// the end) isn't one: a file in the current folder would be taken for it.
+fn first_in(path: &std::ffi::OsStr, names: &[String]) -> Option<PathBuf> {
+    let folders = std::env::split_paths(path).filter(|dir| !dir.as_os_str().is_empty());
+    folders.flat_map(|dir| names.iter().map(move |name| dir.join(name))).find(|file| file.is_file())
 }
 
 // ---------------------------------------------------------------- comparing paths
@@ -302,12 +301,16 @@ pub fn inside(path: &str, root: &str) -> bool {
         }
         resolved
     }
-    let (path, root) = (resolve(path), resolve(root));
+    let parts = |path: &str| resolve(path).components().map(|part| compared(&part.as_os_str().to_string_lossy())).collect::<Vec<_>>();
+    parts(path).starts_with(&parts(root))
+}
+
+/// A path's text as the system compares it: on Windows, whatever the case.
+fn compared(text: &str) -> String {
     if cfg!(windows) {
-        let lower = |path: &Path| path.components().map(|part| part.as_os_str().to_string_lossy().to_lowercase()).collect::<Vec<_>>();
-        lower(&path).starts_with(&lower(&root))
+        text.to_lowercase()
     } else {
-        path.starts_with(&root)
+        text.to_string()
     }
 }
 
@@ -323,18 +326,33 @@ pub fn same_place(a: &str, b: &str) -> bool {
 /// Whether two paths are the same as written: separators at the end aside, and on Windows whatever
 /// the case.
 pub fn same_path(a: &str, b: &str) -> bool {
-    let (a, b) = (trim_path(a), trim_path(b));
-    if cfg!(windows) {
-        a.eq_ignore_ascii_case(b)
-    } else {
-        a == b
-    }
+    compared(trim_path(a)) == compared(trim_path(b))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::testing::Folder;
+
+    #[test]
+    fn an_empty_part_of_path_is_no_folder() {
+        let dir = Folder::new("path");
+        let (name, here) = (exe_name("zz-cli"), exe_name("zz-here"));
+        std::fs::write(dir.join(&name), "").unwrap();
+        // The tests run in the package's folder, which has this file.
+        let path = |parts: &[&Path]| std::env::join_paths(parts).unwrap();
+        let empty = Path::new("");
+        assert_eq!(first_in(&path(&[empty, &dir, empty]), &[here, name.clone()]), Some(dir.join(&name)));
+        assert!(Path::new("Cargo.toml").is_file());
+        assert_eq!(first_in(&path(&[&dir, empty]), &["Cargo.toml".to_string()]), None);
+    }
+
+    #[test]
+    fn on_windows_paths_are_the_same_whatever_the_case() {
+        assert_eq!(same_path(r"C:\Users\Nicolò\Città\", r"c:\users\NICOLÒ\CITTÀ"), cfg!(windows));
+        assert_eq!(same_path("/Volumes/Art", "/volumes/art"), cfg!(windows));
+        assert!(same_path("/Volumes/Art/", "/Volumes/Art") && !same_path("/Volumes/Art", "/Volumes/Arte"));
+    }
 
     /// A file written into the hub's folder without a function here would be missing from
     /// [`HUB_FILES`], and stay behind when the hub is uninstalled.

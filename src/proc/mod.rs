@@ -311,6 +311,10 @@ fn spawn_detached_in(program: &Path, args: &[String], env: &[(String, String)], 
     let mut command = Command::new(program);
     command.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     command.envs(env.iter().map(|(name, value)| (name, value)));
+    // As a full path: given from the current folder, it would be another one from `dir`.
+    if std::env::var_os("CRAFTHUB_HOME").is_some() {
+        command.env("CRAFTHUB_HOME", crate::paths::hub_home());
+    }
     if dir.is_dir() {
         command.current_dir(dir);
     }
