@@ -120,8 +120,8 @@ pub enum Problem {
     },
     /// The hub's settings couldn't be changed.
     Settings(SettingsError),
-    /// Nothing was downloaded: the list of apps.
-    Download(DownloadError),
+    /// The list of apps is the one there was.
+    Catalog(UpdateError),
     /// In the words of what failed: fetching an app's tool.
     Other(String),
 }
@@ -156,7 +156,7 @@ impl fmt::Display for Problem {
             Problem::EngineFailed { app, why } => write!(f, "The server is up, but the {app} engine does not start: {why}"),
             Problem::NoServer(why) => why.fmt(f),
             Problem::Settings(why) => why.fmt(f),
-            Problem::Download(why) => why.fmt(f),
+            Problem::Catalog(why) => why.fmt(f),
             Problem::Other(why) => f.write_str(why),
             Problem::Check(why) => why.fmt(f),
             Problem::Library(why) => why.fmt(f),
@@ -240,12 +240,6 @@ impl From<String> for ActionError {
 impl From<SettingsError> for ActionError {
     fn from(why: SettingsError) -> ActionError {
         Problem::Settings(why).into()
-    }
-}
-
-impl From<DownloadError> for ActionError {
-    fn from(why: DownloadError) -> ActionError {
-        Problem::Download(why).into()
     }
 }
 

@@ -6,7 +6,7 @@ use crate::shared::{Removal, Shared};
 use crafthub::config::{Config, Theme};
 use crafthub::control::CheckOk;
 use crafthub::doctor::{self, Check, Diagnosis};
-use crafthub::hub::{self, ActionError, AddOptions, App, Hub};
+use crafthub::hub::{self, ActionError, AddOptions, App, Hub, Problem};
 use crafthub::sync::lock;
 use crafthub::uninstall::{self, LeftOver, Stage, Undone};
 use crafthub::{catalog, discover};
@@ -109,9 +109,9 @@ impl Actions for ThisHub {
     }
 
     fn update_catalog(&self) -> Result<usize, ActionError> {
-        let listed = catalog::update();
+        let listed = catalog::update().map_err(Problem::Catalog);
         discover::forget_all();
-        listed
+        Ok(listed?)
     }
 
     fn set_app_folders(&self, folders: &[String]) -> Result<Vec<String>, ActionError> {

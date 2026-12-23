@@ -1,11 +1,10 @@
 //! The apps as the hub sees them, and what can be done with them: add, turn on and off, move to
 //! another port, check.
 
-use crate::catalog::{self, Catalog, CatalogApp};
+use crate::catalog::{self, Catalog, CatalogApp, UpdateError};
 use crate::clients::{self, ClientError, Format, Snapshot};
 use crate::config::{self, AppConfig, Config, CustomClient, LiveConfig, PortOwner, ServerId, SettingsError, Theme, LIVE_SUFFIX};
 use crate::control::{self, CheckError, CheckOk, CloseError, EngineState, Occupant, StartError, Status, Stranger};
-use crate::download::DownloadError;
 use crate::profiles::{self, LiveProfile, Profile, Start};
 use crate::{agent_link, discover, fetch, paths, proc, timefmt, VERSION};
 use std::path::{Path, PathBuf};

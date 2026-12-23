@@ -5,6 +5,7 @@
 //! as it is.
 
 use crate::text::sentence;
+use crafthub::catalog::{Refusal, UpdateError};
 use crafthub::clients::{ClientError, Format, Unfit};
 use crafthub::config::{PortOwner, ServerId, SettingsError, Unreadable, LIVE_SUFFIX};
 use crafthub::control::{CheckError, CloseError, StartError, Stranger};
@@ -227,6 +228,31 @@ fn settings_error(error: &SettingsError) -> String {
     }
 }
 
+/// Why the list of apps is still the one there was.
+fn catalog_error(error: &UpdateError) -> String {
+    match error {
+        UpdateError::Download(why) => download_error(why),
+        UpdateError::Refused(why) => {
+            let why = match why {
+                Refusal::TooLarge => tr!("it is larger than it may be"),
+                Refusal::NoSignature => tr!("it has no signature"),
+                Refusal::NotASignature => tr!("its signature can't be read"),
+                Refusal::OtherSignature => tr!("its signature isn't ArtCraft's"),
+                Refusal::NoApp => tr!("it has no app the hub can read"),
+            };
+            tr!("The list of apps was downloaded, but not kept: {why}.", why = why)
+        }
+        UpdateError::NotWritten { file, why } => not_written(file, why),
+    }
+}
+
+fn download_error(error: &DownloadError) -> String {
+    match error {
+        DownloadError::NoCurl => tr!("curl was not found on this computer"),
+        DownloadError::Failed { url, why } => tr!("could not download {url}: {why}", url = url, why = why),
+    }
+}
+
 fn not_written(file: &Path, why: &WriteError) -> String {
     let why = match why {
         WriteError::ReadOnly(_) => tr!("it is read-only"),
@@ -382,8 +408,7 @@ fn problem(problem: &Problem) -> String {
         Problem::EngineFailed { app, why } => tr!("The server is up, but the {name} engine does not start: {why}", name = app, why = why),
         Problem::NoServer(why) => no_start(why),
         Problem::Settings(why) => settings_error(why),
-        Problem::Download(DownloadError::NoCurl) => tr!("curl was not found on this computer"),
-        Problem::Download(DownloadError::Failed { url, why }) => tr!("could not download {url}: {why}", url = url, why = why),
+        Problem::Catalog(why) => catalog_error(why),
         Problem::Other(why) => why.clone(),
         Problem::Check(why) => check_error(why),
         Problem::Library(why) => close_error(why),
@@ -573,6 +598,10 @@ mod tests {
         ]
     }
 
+    fn download_errors() -> [DownloadError; 2] {
+        [DownloadError::NoCurl, DownloadError::Failed { url: owned("https://example.com/a"), why: owned("no such host") }]
+    }
+
     /// Every way an assistant's settings can't be read or changed.
     fn client_errors() -> Vec<ClientError> {
         let (file, folder, why) = (|| "D:/mcp.json".into(), || "D:/backup".into(), || owned("access denied"));
@@ -725,8 +754,10 @@ mod tests {
             Problem::Port(PortConflict::Given { port: 7801, to: PortOwner::Desktop(id()) }),
         ];
         problems.extend(everyone().map(|by| Problem::Port(PortConflict::Used { port: 7801, by })));
-        let failed = DownloadError::Failed { url: owned("https://example.com/a"), why: owned("no such host") };
-        problems.extend([DownloadError::NoCurl, failed].map(Problem::Download));
+        problems.extend(download_errors().map(|why| Problem::Catalog(UpdateError::Download(why))));
+        let refusals = [Refusal::TooLarge, Refusal::NoSignature, Refusal::NotASignature, Refusal::OtherSignature, Refusal::NoApp];
+        problems.extend(refusals.map(|why| Problem::Catalog(UpdateError::Refused(why))));
+        problems.push(Problem::Catalog(UpdateError::NotWritten { file: "D:/catalog.toml".into(), why: WriteError::System(owned("the disk is full")) }));
         problems.extend(client_errors().into_iter().flat_map(|why| [Problem::Client(why.clone()), Problem::OldPlace(why)]));
         problems.extend(description_errors().map(Problem::Description));
         problems.extend(start_errors().map(Problem::NoServer));

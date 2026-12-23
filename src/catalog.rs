@@ -11,12 +11,15 @@
 //! own, so neither has a signature.
 
 use crate::config::LIVE_SUFFIX;
-use crate::hub::{valid_id, ActionError};
-use crate::{download, files, paths, sync};
+use crate::download::{self, DownloadError};
+use crate::files::{self, WriteError};
+use crate::hub::valid_id;
+use crate::{paths, sync};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::Deserialize;
+use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -34,7 +37,6 @@ const PUBLIC_KEY_PEM: &str = include_str!("../assets/launcher-catalog-public-key
 /// The launcher's limits. A larger catalog or signature is refused before it is checked.
 const MAX_CATALOG_BYTES: usize = 1 << 20;
 const MAX_SIGNATURE_BYTES: usize = 128;
-const NO_SIGNATURE: &str = "it has no signature";
 
 #[derive(Debug, Clone, Default)]
 pub struct CatalogApp {
@@ -157,26 +159,58 @@ fn pinned_key() -> &'static VerifyingKey {
     })
 }
 
-/// What a copy of the catalog gave: what it lists, or why it can't be used.
+/// Why a catalog isn't used: it doesn't check out, or lists nothing. As text these words go on what
+/// says so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    TooLarge,
+    NoSignature,
+    /// What came as its signature isn't one.
+    NotASignature,
+    /// It isn't what was signed, or not with the launcher's key.
+    OtherSignature,
+    NoApp,
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(match self {
+            Refusal::TooLarge => "it is larger than the 1 MiB a catalog may be",
+            Refusal::NoSignature => "it has no signature",
+            Refusal::NotASignature => "its signature is not an Ed25519 signature in base64",
+            Refusal::OtherSignature => "its signature doesn't match the ArtCraft launcher's key",
+            Refusal::NoApp => "it lists no app the hub can read",
+        })
+    }
+}
+
+impl From<Refusal> for String {
+    fn from(why: Refusal) -> String {
+        why.to_string()
+    }
+}
+
+/// What a copy of the catalog on this computer gave: what it lists, or why it can't be used, which
+/// only the command line says.
 type Checked = Result<Listed, String>;
 
 /// The apps in a signed catalog, if its signature checks out. As the launcher checks it: the
 /// signature is an Ed25519 signature over the catalog's exact bytes, in base64 with any whitespace
 /// around it, and it must pass the strict check (no weak keys, no malleable signatures).
-fn verified(toml_text: &str, signature: &str, key: &VerifyingKey) -> Checked {
+fn verified(toml_text: &str, signature: &str, key: &VerifyingKey) -> Result<Listed, Refusal> {
     if toml_text.len() > MAX_CATALOG_BYTES {
-        return Err("it is larger than the 1 MiB a catalog may be".into());
+        return Err(Refusal::TooLarge);
     }
     if signature.trim().is_empty() {
-        return Err(NO_SIGNATURE.into());
+        return Err(Refusal::NoSignature);
     }
     let signature = Some(signature)
         .filter(|signature| signature.len() <= MAX_SIGNATURE_BYTES)
         .and_then(|signature| STANDARD.decode(signature.trim()).ok())
         .and_then(|bytes| Signature::from_slice(&bytes).ok())
-        .ok_or("its signature is not an Ed25519 signature in base64")?;
-    key.verify_strict(toml_text.as_bytes(), &signature).map_err(|_| "its signature doesn't match the ArtCraft launcher's key")?;
-    parse(toml_text).ok_or_else(|| "it lists no app the hub can read".into())
+        .ok_or(Refusal::NotASignature)?;
+    key.verify_strict(toml_text.as_bytes(), &signature).map_err(|_| Refusal::OtherSignature)?;
+    parse(toml_text).ok_or(Refusal::NoApp)
 }
 
 /// A file's text. One larger than `max` bytes is refused unread.
@@ -209,7 +243,7 @@ fn from_launcher_copy(file: &Path, key: &VerifyingKey) -> Checked {
     let json = read_text(file, MAX_CATALOG_BYTES * 6 + MAX_SIGNATURE_BYTES * 6 + 1024)?;
     let saved: serde_json::Value = serde_json::from_str(&json).map_err(|_| "it is not the launcher's catalog file")?;
     let text = |key: &str| saved.get(key).and_then(serde_json::Value::as_str);
-    verified(text("catalog").ok_or("it holds no catalog")?, text("signature").unwrap_or_default(), key)
+    Ok(verified(text("catalog").ok_or("it holds no catalog")?, text("signature").unwrap_or_default(), key)?)
 }
 
 /// The downloaded copy's signature, kept next to it.
@@ -225,9 +259,9 @@ fn from_download(file: &Path, key: &VerifyingKey) -> Checked {
     let catalog = read_text(file, MAX_CATALOG_BYTES)?;
     let signature = signature_file(file);
     if !signature.exists() {
-        return Err(NO_SIGNATURE.into());
+        return Err(Refusal::NoSignature.into());
     }
-    verified(&catalog, &read_text(&signature, MAX_SIGNATURE_BYTES)?, key)
+    Ok(verified(&catalog, &read_text(&signature, MAX_SIGNATURE_BYTES)?, key)?)
 }
 
 /// A copy of the catalog as it was last checked.
@@ -320,15 +354,43 @@ fn with_extra_apps(mut catalog: Catalog) -> Catalog {
     catalog
 }
 
+/// Why there is no newer catalog than before. As text it is what the command line prints.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateError {
+    Download(DownloadError),
+    /// It was downloaded, and isn't one to use.
+    Refused(Refusal),
+    /// It couldn't be kept in this file.
+    NotWritten {
+        file: PathBuf,
+        why: WriteError,
+    },
+}
+
+impl fmt::Display for UpdateError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            UpdateError::Download(why) => why.fmt(f),
+            UpdateError::Refused(why) => write!(f, "The catalog from {CATALOG_URL} was not kept: {why}."),
+            UpdateError::NotWritten { why, .. } => why.fmt(f),
+        }
+    }
+}
+
 /// Downloads the current catalog and its signature, and keeps them once the signature checks out.
 /// It is the newest copy then, so the one in use. Returns how many apps it lists.
-pub fn update() -> Result<usize, ActionError> {
-    let catalog = download::text(CATALOG_URL, MAX_CATALOG_BYTES)?;
-    let signature = download::text(SIGNATURE_URL, MAX_SIGNATURE_BYTES)?;
-    let listed = verified(&catalog, &signature, pinned_key()).map_err(|why| format!("The catalog from {CATALOG_URL} was not kept: {why}."))?;
-    let file = paths::catalog_cache();
-    files::write_atomic(&signature_file(&file), signature.as_bytes()).map_err(|e| e.to_string())?;
-    files::write_atomic(&file, catalog.as_bytes()).map_err(|e| e.to_string())?;
+pub fn update() -> Result<usize, UpdateError> {
+    let catalog = download::text(CATALOG_URL, MAX_CATALOG_BYTES).map_err(UpdateError::Download)?;
+    let signature = download::text(SIGNATURE_URL, MAX_SIGNATURE_BYTES).map_err(UpdateError::Download)?;
+    keep(&catalog, &signature, &paths::catalog_cache(), pinned_key())
+}
+
+/// Keeps a downloaded catalog in `file`, and its signature next to it, once that checks out.
+fn keep(catalog: &str, signature: &str, file: &Path, key: &VerifyingKey) -> Result<usize, UpdateError> {
+    let listed = verified(catalog, signature, key).map_err(UpdateError::Refused)?;
+    let write = |file: &Path, text: &str| files::write_atomic(file, text.as_bytes()).map_err(|why| UpdateError::NotWritten { file: file.to_path_buf(), why });
+    write(&signature_file(file), signature)?;
+    write(file, catalog)?;
     Ok(listed.apps.len())
 }
 
@@ -437,8 +499,7 @@ former_names = ["D:Sneaky", "Fine"]
         let signature = sign(&key, SNAPSHOT);
         let tampered = SNAPSHOT.replacen("binary = \"photocraft\"", "binary = \"elsewhere\"", 1);
         assert_ne!(tampered, SNAPSHOT);
-        let why = verified(&tampered, &signature, &key.verifying_key()).unwrap_err();
-        assert!(why.contains("doesn't match"), "{why}");
+        assert_eq!(verified(&tampered, &signature, &key.verifying_key()).unwrap_err(), Refusal::OtherSignature);
         // The exact bytes are signed: other line ends are another catalog.
         assert!(verified(&SNAPSHOT.replace('\n', "\r\n"), &signature, &key.verifying_key()).is_err());
         let mut longer = SNAPSHOT.to_string();
@@ -449,25 +510,25 @@ former_names = ["D:Sneaky", "Fine"]
     #[test]
     fn a_catalog_without_a_signature_is_refused() {
         let key = test_key().verifying_key();
-        assert_eq!(verified(SNAPSHOT, "", &key).unwrap_err(), NO_SIGNATURE);
-        assert_eq!(verified(SNAPSHOT, " \n", &key).unwrap_err(), NO_SIGNATURE);
+        assert_eq!(verified(SNAPSHOT, "", &key).unwrap_err(), Refusal::NoSignature);
+        assert_eq!(verified(SNAPSHOT, " \n", &key).unwrap_err(), Refusal::NoSignature);
 
         let dir = Folder::new("catalog-unsigned");
         let file = dir.join("launcher-catalog.json");
         fs::write(&file, launcher_copy(SNAPSHOT, None)).unwrap();
-        assert_eq!(from_launcher_copy(&file, &key).unwrap_err(), NO_SIGNATURE);
+        assert_eq!(from_launcher_copy(&file, &key).unwrap_err(), "it has no signature");
         let downloaded = dir.join("catalog.toml");
         fs::write(&downloaded, SNAPSHOT).unwrap();
-        assert_eq!(from_download(&downloaded, &key).unwrap_err(), NO_SIGNATURE);
+        assert_eq!(from_download(&downloaded, &key).unwrap_err(), "it has no signature");
     }
 
     #[test]
     fn a_catalog_signed_with_another_key_is_refused() {
         let signed_by_test_key = sign(&test_key(), SNAPSHOT);
         let other = SigningKey::from_bytes(&[8; 32]).verifying_key();
-        assert!(verified(SNAPSHOT, &signed_by_test_key, &other).unwrap_err().contains("doesn't match"));
+        assert_eq!(verified(SNAPSHOT, &signed_by_test_key, &other).unwrap_err(), Refusal::OtherSignature);
         // Above all, the launcher's own key refuses it.
-        assert!(verified(SNAPSHOT, &signed_by_test_key, pinned_key()).unwrap_err().contains("doesn't match"));
+        assert_eq!(verified(SNAPSHOT, &signed_by_test_key, pinned_key()).unwrap_err(), Refusal::OtherSignature);
     }
 
     #[test]
@@ -475,11 +536,40 @@ former_names = ["D:Sneaky", "Fine"]
         let key = test_key();
         let short = STANDARD.encode([1u8; 63]);
         for signature in ["not base64!", short.as_str(), &"A".repeat(MAX_SIGNATURE_BYTES + 1)] {
-            let why = verified(SNAPSHOT, signature, &key.verifying_key()).unwrap_err();
-            assert!(why.contains("not an Ed25519 signature"), "{signature}: {why}");
+            assert_eq!(verified(SNAPSHOT, signature, &key.verifying_key()).unwrap_err(), Refusal::NotASignature, "{signature}");
         }
         let huge = "#".repeat(MAX_CATALOG_BYTES + 1);
-        assert!(verified(&huge, &sign(&key, &huge), &key.verifying_key()).unwrap_err().contains("larger"));
+        assert_eq!(verified(&huge, &sign(&key, &huge), &key.verifying_key()).unwrap_err(), Refusal::TooLarge);
+        assert_eq!(verified("# none", &sign(&key, "# none"), &key.verifying_key()).unwrap_err(), Refusal::NoApp);
+    }
+
+    /// One that doesn't check out leaves the copy there was, and what couldn't be done is said as ever.
+    #[test]
+    fn a_downloaded_catalog_is_kept_only_when_it_checks_out() {
+        let (key, dir) = (test_key(), Folder::new("catalog-kept"));
+        let (file, public) = (dir.join("catalog.toml"), key.verifying_key());
+        assert_eq!(keep(SNAPSHOT, &sign(&key, SNAPSHOT), &file, &public), Ok(built_in().len()));
+        assert!(from_download(&file, &public).is_ok());
+
+        let other = SNAPSHOT.replacen("PhotoCraft", "PhotoCraft 2", 1);
+        let refused = keep(&other, &sign(&key, SNAPSHOT), &file, &public).unwrap_err();
+        assert_eq!(refused, UpdateError::Refused(Refusal::OtherSignature));
+        assert_eq!(fs::read_to_string(&file).unwrap(), SNAPSHOT);
+
+        // A file is where its folder should be.
+        let nowhere = file.join("catalog.toml");
+        let UpdateError::NotWritten { file, why } = keep(SNAPSHOT, &sign(&key, SNAPSHOT), &nowhere, &public).unwrap_err() else { panic!("it was written") };
+        assert_eq!(file, signature_file(&nowhere));
+        assert_eq!(UpdateError::NotWritten { file, why: why.clone() }.to_string(), why.to_string(), "in the words of the system");
+
+        let said = |why: Refusal| UpdateError::Refused(why).to_string();
+        let not_kept = |why: &str| format!("The catalog from https://getartcraft.com/launcher-catalog.toml was not kept: {why}.");
+        assert_eq!(said(Refusal::TooLarge), not_kept("it is larger than the 1 MiB a catalog may be"));
+        assert_eq!(said(Refusal::NoSignature), not_kept("it has no signature"));
+        assert_eq!(said(Refusal::NotASignature), not_kept("its signature is not an Ed25519 signature in base64"));
+        assert_eq!(said(Refusal::OtherSignature), not_kept("its signature doesn't match the ArtCraft launcher's key"));
+        assert_eq!(said(Refusal::NoApp), not_kept("it lists no app the hub can read"));
+        assert_eq!(UpdateError::Download(DownloadError::NoCurl).to_string(), "curl was not found on this computer");
     }
 
     #[test]
@@ -519,7 +609,7 @@ former_names = ["D:Sneaky", "Fine"]
         assert_eq!(catalog.source, "the snapshot built into the hub");
         assert!(!catalog.signed);
         assert_eq!(catalog.skipped.len(), 2);
-        assert_eq!(catalog.skipped[1], format!("The downloaded copy ({}) was not used: {NO_SIGNATURE}.", downloaded.display()));
+        assert_eq!(catalog.skipped[1], format!("The downloaded copy ({}) was not used: it has no signature.", downloaded.display()));
         assert_eq!(catalog.apps.len(), built_in().len());
 
         // A signature added later is noticed.
