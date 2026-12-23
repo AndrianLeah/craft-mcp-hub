@@ -42,6 +42,7 @@
 - **An AI client that isn't here is left as it was found.** `crafthub clients on` for one that isn't on this computer made its settings file without a word, and turning it off left the file there: from then on the client counted as found. It says so now, and what the hub made goes with its last server.
 - **`crafthub setup` says where the apps really are, and which clients to restart.** It ended with "Registered in …" naming every enabled client, also one that had just refused them, and told to open a new session where only a restart loads them (Codex, Claude Desktop). `crafthub add` and `crafthub clients on` say it in the same way.
 - **`crafthub doctor` and `crafthub snippet` refuse an app that doesn't exist.** They ended well for a mistyped name, and `snippet` printed a server that could never start. With no app added, `snippet` printed nothing: it says why now.
+- **`crafthub guide` tells AI agents how live servers work now.** It still said that they open every app with a control port. An assistant that found an app's window closed to it would look for another port, instead of asking you to turn on *Preferences › AI agents › Let AI agents use this window*, which only you can.
 - **Decimal numbers keep their last digit.** A number with 16 or 17 digits, in an app's answer or in an AI client's settings file, could come out one unit off at the end.
 
 ## 1.2.2

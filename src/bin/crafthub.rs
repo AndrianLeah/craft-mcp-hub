@@ -68,7 +68,8 @@ enum Command {
     /// Move an app's server to another port
     Port { id: String, port: u16 },
     /// Set the control port the live server opens the desktop app with (`<app> --control PORT`) and
-    /// attaches to: give the app the same one when you open it yourself
+    /// attaches to: give the app the same one when you open it yourself. An app whose window lets AI
+    /// agents use it (its Preferences › AI agents) needs none
     Control {
         /// The app, or its live server
         id: String,
@@ -863,5 +864,76 @@ fn panel() -> bool {
             eprintln!("Could not open the control panel: {e}");
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::error::ErrorKind;
+    use clap::CommandFactory;
+
+    const TECHNICAL: &str = include_str!("../../TECHNICAL.md");
+
+    /// A command line as the documents write it, with something in place of what is in angle brackets.
+    fn filled_in(line: &str) -> Vec<String> {
+        let mut words = String::new();
+        let mut rest = line;
+        while let Some((before, after)) = rest.split_once('<') {
+            let (name, after) = after.split_once('>').unwrap_or_else(|| panic!("{line}"));
+            words.push_str(before);
+            words.push_str(match name {
+                "port" => "7801",
+                "command" => "list",
+                _ => "something",
+            });
+            rest = after.trim_start_matches('…');
+        }
+        words.push_str(rest);
+        // What is in quotes is one word.
+        let parts = words.split('"').enumerate();
+        parts.flat_map(|(n, part)| if n % 2 == 1 { vec![part.to_string()] } else { part.split_whitespace().map(str::to_string).collect() }).collect()
+    }
+
+    fn accepts(line: &str) {
+        match Cli::try_parse_from(filled_in(line)).map(|_| ()) {
+            Ok(()) => {}
+            Err(e) if e.kind() == ErrorKind::DisplayHelp => {}
+            Err(e) => panic!("`{line}`: {e}"),
+        }
+    }
+
+    /// The lines of a text that are commands to run as they are, without what is said after them.
+    fn commands(text: &str) -> Vec<&str> {
+        let lines = text.lines().map(str::trim_start).filter(|line| line.starts_with("crafthub "));
+        lines.map(|line| line.split("  ").next().unwrap_or(line)).map(|line| line.split(" #").next().unwrap_or(line).trim()).collect()
+    }
+
+    /// An AI agent runs the guide's commands as they are written, and a person the documents'.
+    #[test]
+    fn every_command_the_guide_and_the_documents_give_is_accepted() {
+        let guide = guide::text_for(&guide::Here::default());
+        let guided = commands(&guide);
+        assert!(guided.len() > 10, "{guided:?}");
+        // Also the ones in a sentence.
+        let said: Vec<&str> = guide.split('`').skip(1).step_by(2).filter(|said| said.starts_with("crafthub ")).collect();
+        assert!(said.len() > 10, "{said:?}");
+        let documented = [commands(TECHNICAL), commands(include_str!("../../README.md"))].concat();
+        assert!(documented.len() > 10, "{documented:?}");
+        guided.into_iter().chain(said).chain(documented).for_each(accepts);
+    }
+
+    /// Each is told of in TECHNICAL.md, in the table of commands or where it belongs.
+    #[test]
+    fn every_command_is_in_the_documents() {
+        Cli::command().debug_assert();
+        let cli = Cli::command();
+        let missing: Vec<&str> = cli
+            .get_subcommands()
+            .filter(|command| !command.is_hide_set())
+            .map(|command| command.get_name())
+            .filter(|name| !TECHNICAL.contains(&format!("`crafthub {name}")))
+            .collect();
+        assert_eq!(missing, Vec::<&str>::new(), "not in TECHNICAL.md");
     }
 }

@@ -4,19 +4,48 @@
 //! AI reads this guide, and tells the hub where it keeps its own MCP servers.
 
 use crate::clients::{self, Snapshot};
-use crate::hub::{self, Hub};
+use crate::hub::{self, App, Hub};
 use crate::paths;
+
+/// What the guide says of the computer it is read on.
+#[derive(Debug, Default)]
+pub struct Here<'a> {
+    /// The hub's program, and the folder of its own files.
+    pub program: String,
+    pub home: String,
+    pub installed: usize,
+    /// The apps that are on, by id.
+    pub on: Vec<&'a str>,
+    /// Those with a live server: in the window that lets agents use it, or on a control port.
+    pub in_window: Vec<&'a str>,
+    pub on_control_port: Vec<&'a str>,
+    /// The AI clients the hub knows, and those that are enabled.
+    pub known: Vec<&'a str>,
+    pub enabled: Vec<&'a str>,
+}
 
 pub fn text() -> String {
     let hub = Hub::load();
     let registered = Snapshot::take(&hub.config);
     let apps = hub.apps();
-    let on: Vec<&str> = apps.iter().filter(|app| hub::is_on(app, &registered)).map(|app| app.id.as_str()).collect();
-    let installed = apps.iter().filter(|app| app.installed()).count();
-    let live: Vec<&str> = apps.iter().filter(|app| app.installed() && app.can_go_live()).map(|app| app.id.as_str()).collect();
-    let enabled: Vec<&str> = registered.clients().map(|client| client.id).collect();
-    let known: Vec<&str> = clients::all_in(&hub.config).iter().map(|client| client.id).collect();
+    let ids = |which: &dyn Fn(&App) -> bool| -> Vec<&str> { apps.iter().filter(|app| which(app)).map(|app| app.id.as_str()).collect() };
+    let live = |app: &App| app.installed() && app.can_go_live();
+    text_for(&Here {
+        program: paths::hub_exe().display().to_string(),
+        home: paths::hub_home().display().to_string(),
+        installed: apps.iter().filter(|app| app.installed()).count(),
+        on: ids(&|app| hub::is_on(app, &registered)),
+        in_window: ids(&|app| live(app) && app.agent_link()),
+        on_control_port: ids(&|app| live(app) && !app.agent_link()),
+        known: clients::all_in(&hub.config).iter().map(|client| client.id).collect(),
+        enabled: registered.clients().map(|client| client.id).collect(),
+    })
+}
+
+/// The guide, with what it says of this computer.
+pub fn text_for(here: &Here) -> String {
     let list = |items: &[&str]| if items.is_empty() { "none".to_string() } else { items.join(", ") };
+    let live = [here.in_window.as_slice(), &here.on_control_port].concat();
 
     format!(
         r#"# Craft MCP Hub: guide for AI agents
@@ -87,11 +116,21 @@ turned on and off on its own:
 
     crafthub on <app>-live
 
-It opens the app (with a control port, `crafthub control <app> <port>`) the first time a tool
-needs it, not when a session connects, and never closes it. Documents made through the windowless
-`<app>` server are not in the app: save them to a file there, then open that file through
-`<app>-live`. Turn it on when the person wants to see or check the work in the app; it adds the
-app's tools a second time to every session.
+It opens the app the first time a tool needs it, not when a session connects, and never closes it.
+Documents made through the windowless `<app>` server are not in the app: save them to a file
+there, then open that file through `<app>-live`. Turn it on when the person wants to see or check
+the work in the app; it adds the app's tools a second time to every session.
+
+How it reaches the app depends on the app:
+
+- Here, in the window itself: {in_window}. The app's window must let AI agents use it, and only the
+  person can allow that: ask them to turn on *Preferences › AI agents › Let AI agents use this
+  window* in the app (with the ArtCraft Launcher's `AI-MCP` flag on: the launcher's *Settings › AI
+  agents* switch instead). When a tool answers that the window doesn't let agents in, ask for that
+  and call again: no command changes it, and a control port doesn't help.
+- Here, on a control port that the hub opens the app with: {on_control_port}. An app the person
+  opened without it can't be reached: ask them to close it, and the next call opens it again.
+  `crafthub control <app> <port>` changes the port, if another program has it.
 
 ## 3. Check, then reload
 
@@ -118,11 +157,32 @@ person which apps you can now use.
 - A fork or custom build of an app: `crafthub add <id> --cli <path to its command-line tool>`.
 - Every command: `crafthub --help`, and `crafthub <command> --help`.
 "#,
-        exe = paths::hub_exe().display(),
-        home = paths::hub_home().display(),
-        on = list(&on),
+        exe = here.program,
+        home = here.home,
+        installed = here.installed,
+        on = list(&here.on),
         live = if live.is_empty() { "none of the apps installed here".to_string() } else { live.join(", ") },
-        known = list(&known),
-        enabled = list(&enabled),
+        in_window = list(&here.in_window),
+        on_control_port = list(&here.on_control_port),
+        known = list(&here.known),
+        enabled = list(&here.enabled),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A live server works in the app's window only while the person lets agents use it, or on a
+    /// control port, by the app: the guide says which is which, and what to ask the person.
+    #[test]
+    fn each_live_server_has_its_own_way_to_the_app() {
+        let here = Here { in_window: vec!["figcraft"], on_control_port: vec!["deckcraft", "solidcraft"], ..Default::default() };
+        let text = text_for(&here).split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(text.contains("corrects it by hand: figcraft, deckcraft, solidcraft."), "{text}");
+        assert!(text.contains("in the window itself: figcraft. The app's window must let AI agents use it"), "{text}");
+        assert!(text.contains("Let AI agents use this window*"), "{text}");
+        assert!(text.contains("on a control port that the hub opens the app with: deckcraft, solidcraft."), "{text}");
+        assert!(text_for(&Here::default()).contains("corrects it by hand: none of the apps installed here."));
+    }
 }
