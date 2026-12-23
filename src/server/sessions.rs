@@ -3,9 +3,6 @@
 
 use super::*;
 
-/// How often a session's read wakes to see whether it was let go.
-pub(super) const SESSION_WAKE: Duration = Duration::from_secs(1);
-
 /// Whether a request for a list asks for its first page.
 fn first_page(message: &Map<String, Value>) -> bool {
     message.get("params").and_then(|p| p.get("cursor")).is_none_or(Value::is_null)
@@ -17,26 +14,6 @@ pub(super) fn is_work(method: &str) -> bool {
     matches!(method, "tools/call" | "resources/read" | "prompts/get")
 }
 
-/// A session's next line; `None` when it closed, or was let go for not reading what it was sent.
-/// A wake with nothing to read keeps what came of the line so far.
-pub(super) fn session_line(reader: &mut BufReader<TcpStream>, client: &Client) -> Option<String> {
-    use std::io::BufRead;
-    let mut buf = Vec::new();
-    loop {
-        match reader.read_until(b'\n', &mut buf) {
-            Ok(0) if buf.is_empty() => return None,
-            Ok(_) => break,
-            Err(e) if gave_up_waiting(&e) => {
-                if client.stalled.load(Ordering::SeqCst) {
-                    return None;
-                }
-            }
-            Err(_) => return None,
-        }
-    }
-    Some(rpc::line_text(buf))
-}
-
 impl Server {
     /// Serves a connection until it closes. It is `in_use` from its acceptance (in `run`) until it
     /// closes, or has been answered on the status and has asked for nothing else; and again from its
@@ -45,11 +22,9 @@ impl Server {
         let mut in_use = Some(in_use);
         let _ = stream.set_nodelay(true);
         let Ok(read_half) = stream.try_clone() else { return };
-        let mut reader = BufReader::new(read_half);
+        let mut reader = BufReader::new(Incoming::hello(read_half));
 
-        // The first line must be the hub token: it keeps other programs (and web pages) out. The
-        // wait is set on the handle that reads: on Windows a copy of a socket has a wait of its own.
-        let _ = reader.get_ref().set_read_timeout(Some(Duration::from_secs(5)));
+        // The first line must be the hub token: it keeps other programs (and web pages) out.
         // Read with a size limit: whoever hasn't shown the token yet can't make us buffer more than this.
         let hello = read_line(&mut (&mut reader).take(HELLO_LIMIT)).and_then(|line| serde_json::from_str::<Value>(&line).ok());
         let allowed = hello.as_ref().and_then(protocol::token_of).is_some_and(token::matches);
@@ -64,9 +39,7 @@ impl Server {
             let _ = std::io::copy(&mut (&mut reader).take(HELLO_LIMIT), &mut std::io::sink());
             return;
         }
-        // From now on the read wakes every second, to see whether the session was let go for not
-        // reading: on Windows, ending the connection through another handle doesn't wake it.
-        let _ = reader.get_ref().set_read_timeout(Some(SESSION_WAKE));
+        reader.get_mut().allowed();
 
         let id = self.next_client.fetch_add(1, Ordering::Relaxed) + 1;
         let Some(client) = Client::on(id, &stream, &self.uses).map(Arc::new) else { return };

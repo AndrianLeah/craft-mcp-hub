@@ -670,8 +670,9 @@ fn a_hello_past_the_limit_is_refused_even_with_the_right_token() {
     assert_eq!(content(&a.tool("echo", json!({ "text": "unharmed" })))["text"], "unharmed");
 }
 
-/// A connection that never presents the token (a program that connects and waits) is refused
-/// after a few seconds, so it doesn't hold the server's resources for good.
+/// A connection that never presents the token (a program that connects and waits, or that sends a
+/// byte now and then) is refused after a few seconds, so it doesn't hold the server's resources for
+/// good.
 fn a_connection_that_never_shows_the_token_is_let_go() {
     let hub = TestHub::new("a_connection_that_never_shows_the_token_is_let_go");
     let port = hub.add_app("fake");
@@ -680,11 +681,24 @@ fn a_connection_that_never_shows_the_token_is_let_go() {
     let server = hub.status(port).expect("the server answers")["pid"].clone();
 
     let mut silent = Wire::open(port);
+    let mut trickling = Wire::open(port);
     let opened = Instant::now();
+    let mut writer = trickling.stream.try_clone().unwrap();
+    let trickle = thread::spawn(move || {
+        while opened.elapsed() < DEADLINE && writer.write_all(b"x").is_ok() {
+            thread::sleep(Duration::from_millis(500));
+        }
+    });
     assert_eq!(silent.read(), Some(json!({ "hub": "denied" })));
     assert_eq!(silent.read(), None);
+    // The refusal, unless a reset for the last byte arrived first.
+    if let Some(said) = trickling.read() {
+        assert_eq!(said, json!({ "hub": "denied" }));
+        assert_eq!(trickling.read(), None);
+    }
     // 5 seconds, with room for a slow machine.
     assert!(opened.elapsed() < Duration::from_secs(20), "let go after {:?}", opened.elapsed());
+    trickle.join().expect("the writer ends");
 
     assert_eq!(hub.status(port).expect("the server answers")["pid"], server);
     assert_eq!(content(&a.tool("echo", json!({ "text": "unharmed" })))["text"], "unharmed");

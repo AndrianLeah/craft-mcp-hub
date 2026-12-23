@@ -8,6 +8,66 @@ const SESSION_QUEUE: usize = 1024;
 /// How long a write to a session may wait for it to take what it is sent.
 const SESSION_WRITE_LIMIT: Duration = Duration::from_secs(30);
 
+/// How long a connection has for all of its hello, however it sends it.
+const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How often a session's read wakes to see whether it was let go: on Windows, ending the connection
+/// through another handle doesn't wake it.
+const SESSION_WAKE: Duration = Duration::from_secs(1);
+
+/// What a connection sends. (The waits are set on the handle that reads: on Windows a copy of a
+/// socket has a wait of its own.)
+pub(super) struct Incoming {
+    stream: TcpStream,
+    /// Until it has shown the token: when it must have.
+    until: Option<Instant>,
+}
+
+impl Incoming {
+    pub(super) fn hello(stream: TcpStream) -> Incoming {
+        Incoming { stream, until: Some(Instant::now() + HELLO_TIMEOUT) }
+    }
+
+    /// It has shown the token: from now on it may be silent for as long as it likes.
+    pub(super) fn allowed(&mut self) {
+        self.until = None;
+        let _ = self.stream.set_read_timeout(Some(SESSION_WAKE));
+    }
+}
+
+impl Read for Incoming {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if let Some(until) = self.until {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(ErrorKind::TimedOut.into());
+            }
+            self.stream.set_read_timeout(Some(left))?;
+        }
+        self.stream.read(buf)
+    }
+}
+
+/// A session's next line; `None` when it closed, or was let go for not reading what it was sent.
+/// A wake with nothing to read keeps what came of the line so far.
+pub(super) fn session_line(reader: &mut BufReader<Incoming>, client: &Client) -> Option<String> {
+    use std::io::BufRead;
+    let mut buf = Vec::new();
+    loop {
+        match reader.read_until(b'\n', &mut buf) {
+            Ok(0) if buf.is_empty() => return None,
+            Ok(_) => break,
+            Err(e) if gave_up_waiting(&e) => {
+                if client.stalled.load(Ordering::SeqCst) {
+                    return None;
+                }
+            }
+            Err(_) => return None,
+        }
+    }
+    Some(rpc::line_text(buf))
+}
+
 /// A line on its way to a session.
 pub(super) struct Line {
     pub(super) text: Vec<u8>,
