@@ -15,7 +15,7 @@
 //! untouched when they can't be parsed.
 
 use crate::config::{Config, CustomClient};
-use crate::{files, paths, sync, timefmt};
+use crate::{paths, sync, timefmt};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;
@@ -24,6 +24,7 @@ use std::sync::Mutex;
 
 mod backup;
 mod claude_code;
+mod edit;
 mod formats;
 mod locations;
 mod snapshot;
@@ -305,28 +306,15 @@ impl Client {
         }
     }
 
-    /// Changes the client's settings file, once for all the apps: reads it, makes `change` to its
-    /// text for each app, keeps a copy of the old file, writes the new one.
+    /// Changes the client's settings file, once for all the apps: makes `change` to its text for each
+    /// app, and keeps a copy of the file as it was.
     fn edit(&self, apps: &[&str], change: impl Fn(&str, &str) -> Result<String, String>) -> Result<(), String> {
         let file = self.settings_file();
-        let existing = match fs::read_to_string(&file) {
-            Ok(text) => Some(text),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(format!("could not read {}: {e}", file.display())),
+        let keep = |text: &str| {
+            let left = |e| format!("could not keep a copy of {} in {} ({e}), so it was left as it is.", file.display(), paths::backup_dir().display());
+            self.back_up(&file, text).map_err(left)
         };
-        let text = existing.clone().unwrap_or_default();
-        let changed = apps
-            .iter()
-            .try_fold(text, |text, app| change(&text, app))
-            .map_err(|why| format!("{} {why}, so it was left as it is. `crafthub snippet <app>` prints the server to add by hand.", file.display()))?;
-        if existing.as_deref() == Some(changed.as_str()) {
-            return Ok(());
-        }
-        if let Some(text) = &existing {
-            self.back_up(&file, text)
-                .map_err(|e| format!("could not keep a copy of {} in {} ({e}), so it was left as it is.", file.display(), paths::backup_dir().display()))?;
-        }
-        files::write_atomic(&file, changed.as_bytes()).map_err(|e| format!("could not write {}: {e}", file.display()))
+        edit::edit(&file, &paths::clients_lock(), keep, |text| apps.iter().try_fold(text.to_string(), |text, app| change(&text, app)))
     }
 
     /// Keeps a copy of the settings as they are, before they are changed.
