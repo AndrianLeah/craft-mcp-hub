@@ -84,7 +84,8 @@ mod tests {
     fn a_program_that_is_ended_lets_go_of_its_lock() {
         const HELD: &str = "CRAFTHUB_TEST_HOLDS_LOCK";
         if let Some(file) = std::env::var_os(HELD) {
-            let _lock = take(Path::new(&file), Duration::ZERO).unwrap().expect("nobody holds it");
+            // The test below takes it for an instant again and again, to see whether this one has it.
+            let _lock = take(Path::new(&file), Duration::from_secs(10)).unwrap().expect("nobody keeps it");
             thread::sleep(Duration::from_secs(60));
             return;
         }
