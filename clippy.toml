@@ -5,6 +5,7 @@ disallowed-methods = [
     { path = "std::sync::Mutex::lock", reason = "a panic elsewhere would spread: use sync::lock" },
     { path = "std::sync::RwLock::read", reason = "a panic elsewhere would spread: use sync::read" },
     { path = "std::sync::RwLock::write", reason = "a panic elsewhere would spread: use sync::write" },
+    { path = "std::net::TcpStream::try_clone", reason = "a program we start may be given the copy, and keep the connection open: use proc::own_copy" },
     { path = "std::process::Command::output", reason = "it waits for as long as the program hangs: use proc::run or run_for" },
     { path = "std::process::Command::status", reason = "it waits for as long as the program hangs: use proc::run or run_for" },
 ]

@@ -136,7 +136,7 @@ impl Client {
     /// The session of a connection, with a thread that writes to it. `None` when the system gives
     /// no more handles on it.
     pub(super) fn on(id: u64, stream: &TcpStream, uses: &Arc<AtomicUsize>) -> Option<Client> {
-        let (writing, conn) = (stream.try_clone().ok()?, stream.try_clone().ok()?);
+        let (writing, conn) = (proc::own_copy(stream).ok()?, proc::own_copy(stream).ok()?);
         let _ = writing.set_write_timeout(Some(SESSION_WRITE_LIMIT));
         let (out, lines) = mpsc::sync_channel(SESSION_QUEUE);
         let stalled = Arc::new(AtomicBool::new(false));

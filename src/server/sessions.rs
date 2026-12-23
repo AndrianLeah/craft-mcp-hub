@@ -25,7 +25,7 @@ impl Server {
     pub(super) fn serve_client(self: Arc<Self>, stream: TcpStream, in_use: InUse) {
         let mut in_use = Some(in_use);
         let _ = stream.set_nodelay(true);
-        let Ok(read_half) = stream.try_clone() else { return };
+        let Ok(read_half) = proc::own_copy(&stream) else { return };
         let mut reader = BufReader::new(Incoming::hello(read_half));
 
         // The first line must be the hub token: it keeps other programs (and web pages) out.

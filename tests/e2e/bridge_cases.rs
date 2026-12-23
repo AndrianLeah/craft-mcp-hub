@@ -24,6 +24,7 @@ pub const ALL: &[Test] = &[
     ("a_connection_lost_to_a_server_that_goes_on_costs_a_session_nothing", a_connection_lost_to_a_server_that_goes_on_costs_a_session_nothing),
     ("what_was_open_on_the_shared_engine_is_said_to_be_gone_after_a_restart_too", what_was_open_on_the_shared_engine_is_said_to_be_gone_after_a_restart_too),
     ("a_session_stays_apart_though_its_server_goes_again_as_it_comes_back", a_session_stays_apart_though_its_server_goes_again_as_it_comes_back),
+    ("a_chat_goes_on_when_its_server_ends_though_the_app_it_opened_stays", a_chat_goes_on_when_its_server_ends_though_the_app_it_opened_stays),
     ("a_server_slow_to_say_who_it_is_is_stopped_all_the_same", a_server_slow_to_say_who_it_is_is_stopped_all_the_same),
     ("what_may_be_a_server_that_says_nothing_is_not_said_to_be_stopped", what_may_be_a_server_that_says_nothing_is_not_said_to_be_stopped),
 ];
@@ -410,4 +411,20 @@ fn what_may_be_a_server_that_says_nothing_is_not_said_to_be_stopped() {
     let said = hub.run_failing(&["remove", "fake"]);
     assert!(said.contains("fake is removed from the hub, but") && said.contains("may still run as it was"), "{said}");
     assert!(hub.run_failing(&["port", "fake", "7900"]).contains("`fake` is not"), "it is out of the hub");
+}
+
+/// On Windows the app a live server opens could be given the server's connections, which then went on
+/// for as long as its window was open: each open chat waited for a server that was no more.
+fn a_chat_goes_on_when_its_server_ends_though_the_app_it_opened_stays() {
+    let hub = TestHub::new("a_chat_goes_on_when_its_server_ends_though_the_app_it_opened_stays");
+    let (_, live_port, control) = hub.add_live_app("fake");
+    let mut a = hub.connect("fake-live");
+    a.initialize("client-a");
+    a.tool("app_open", json!({}));
+    let status = hub.wait_for_server(live_port, "the engine", |status| status["engine"]["state"] == "ready");
+    kill_hard(status["pid"].as_u64().unwrap());
+    let back = echo_once_back(&mut a);
+    assert_eq!(back["isError"], false, "{back}");
+    assert_eq!(hub.app_starts().len(), 1, "in the window that was open");
+    hub.close_app(control);
 }

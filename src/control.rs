@@ -107,7 +107,7 @@ impl Conn {
 
     fn over(stream: TcpStream) -> Option<Conn> {
         let _ = stream.set_nodelay(true);
-        Some(Conn { reader: BufReader::new(stream.try_clone().ok()?), stream })
+        Some(Conn { reader: BufReader::new(proc::own_copy(&stream).ok()?), stream })
     }
 
     pub fn send_line(&mut self, line: &str) -> bool {
@@ -121,7 +121,7 @@ impl Conn {
 
     /// A second handle on the connection, for writing while another thread reads.
     pub fn writer(&self) -> Option<TcpStream> {
-        self.stream.try_clone().ok()
+        proc::own_copy(&self.stream).ok()
     }
 
     /// Sends a request and returns its answer, skipping anything else that arrives meanwhile.
@@ -225,8 +225,8 @@ impl Conn {
 
 impl Drop for Conn {
     /// Ends the connection itself, not only our hold of it. On Windows a copy of a socket can be
-    /// inherited for an instant, as it is made, and a program another thread starts just then (a
-    /// server, an app) would keep the connection open for as long as it runs.
+    /// inherited for an instant, until `proc::own_copy` has made it ours, and a program another thread
+    /// starts just then (a server, an app) would keep the connection open for as long as it runs.
     fn drop(&mut self) {
         let _ = self.stream.shutdown(Shutdown::Both);
     }
