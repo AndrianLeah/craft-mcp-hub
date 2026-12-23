@@ -494,7 +494,8 @@ mod tests {
     #[test]
     fn a_program_is_ended_only_as_the_one_that_was_seen() {
         let (program, args) = hanging(60);
-        let mut child = quiet(Command::new(program).args(args)).spawn().unwrap();
+        // (The one the shell started goes on for its minute: with an output of its own, nobody waits for it.)
+        let mut child = quiet(Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())).spawn().unwrap();
         let seen = Seen::now(child.id()).unwrap();
         // Another one had its number before.
         let before = Seen { started: seen.started - 1, ..seen };

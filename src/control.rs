@@ -636,12 +636,11 @@ mod tests {
         assert!(began.elapsed() < Duration::from_secs(20), "it waited {:?}", began.elapsed());
     }
 
-    /// Below 1024 a port is the system's, on Linux.
+    /// Below 1024 a port is the system's, on Linux: for all but root, and not in every container.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_port_the_system_keeps_is_said_to_be_that() {
-        // SAFETY: it only asks who runs this.
-        if unsafe { libc::geteuid() } != 0 {
+        if take(1).is_err_and(|why| why.kind() == ErrorKind::PermissionDenied) {
             assert_eq!(occupant("fake", 1), Occupant::Other(Stranger::System));
         }
         assert_eq!(Stranger::System.to_string(), "the system, which keeps it for itself");

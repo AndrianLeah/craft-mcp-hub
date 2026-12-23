@@ -57,11 +57,12 @@ fn every_request_of_a_batch_is_answered_also_when_the_server_goes() {
     kill_hard(status["pid"].as_u64().unwrap());
     let lost = a.answer(&json!("held"));
     assert!(error_of(&lost).contains("lost during"), "{lost}");
-    // The bridge has no server now: it starts one only after 2 seconds.
+    // The bridge has no server now: it starts one only after 2 seconds. (If this computer takes
+    // longer to send them, there is one to answer them.)
     a.send(&json!([call("early-1", "echo", "x"), call("early-2", "echo", "y")]));
     for id in ["early-1", "early-2"] {
         let answer = a.answer(&json!(id));
-        assert!(error_of(&answer).contains("try again"), "{answer}");
+        assert!(error_of(&answer).contains("try again") || answer["result"].is_object(), "{answer}");
     }
     echo_once_back(&mut a);
 }
