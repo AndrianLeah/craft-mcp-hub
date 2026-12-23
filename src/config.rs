@@ -267,7 +267,15 @@ impl Config {
     fn save_to(&self, file: &Path, before: &Config) -> Result<(), String> {
         let whole = toml::to_string_pretty(self).map_err(|e| e.to_string())?;
         let text = match fs::read_to_string(file) {
-            Ok(text) if !text.trim().is_empty() => edited(files::without_bom(&text), before, self, &whole).unwrap_or(whole),
+            Ok(text) if !text.trim().is_empty() => {
+                let new = edited(files::without_bom(&text), before, self, &whole).unwrap_or(whole);
+                // Written back with the line endings it had: the TOML library ends every line with \n.
+                if text.contains("\r\n") {
+                    new.replace("\r\n", "\n").replace('\n', "\r\n")
+                } else {
+                    new
+                }
+            }
             _ => whole,
         };
         files::write_atomic(file, text.as_bytes()).map_err(|e| format!("cannot write {}: {e}", file.display()))
@@ -344,9 +352,9 @@ fn placed(item: &Item) -> Item {
 }
 
 /// Changes the settings: the only way to. `change` gets them as they are now, and what it leaves is
-/// written into the file; when it fails, or changes nothing, nothing is. The lock is held all along, so that the
-/// panel and a command changing them at the same moment don't undo each other's change: what takes
-/// long (a download, a tool's help) is done before, and `change` doesn't call this again.
+/// written into the file; when it fails, or changes nothing, nothing is. The lock is held all along,
+/// so that the panel and a command changing them at the same moment don't undo each other's change:
+/// what takes long (a download, a tool's help) is done before, and `change` doesn't call this again.
 pub fn update<T>(change: impl FnOnce(&mut Config) -> Result<T, String>) -> Result<T, String> {
     update_or(change)
 }
@@ -581,6 +589,22 @@ kept = 2026-11-16
             let expected = format!("{}{}", &text[..before], &text[after..]).replace("\"dark\"", "\"light\"").replace("7905", "7915");
             assert_eq!(now, expected);
         });
+    }
+
+    /// Saved by a program that ends its lines the way Windows does, it still has them all so.
+    #[test]
+    fn a_change_keeps_the_file_s_line_endings() {
+        for text in ["# mine\r\ntheme = \"dark\"\r\n\r\n[apps.photocraft]\r\nport = 7801\r\n", "# mine\r\n"] {
+            in_a_folder("endings", |file, lock| {
+                fs::write(file, text).unwrap();
+                update_in(file, lock, |config| {
+                    config.apps.insert("wordcraft".into(), AppConfig { port: 7806, ..AppConfig::default() });
+                    Ok::<_, String>(())
+                })
+                .unwrap();
+                assert_eq!(fs::read_to_string(file).unwrap(), format!("{text}\r\n[apps.wordcraft]\r\nport = 7806\r\n"));
+            });
+        }
     }
 
     /// The first time, and whatever was in the file before, the settings that are read back are
