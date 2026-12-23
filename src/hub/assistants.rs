@@ -110,14 +110,21 @@ pub fn add_client(id: &str, options: ClientOptions) -> Result<Option<Vec<String>
             (client.file.clone(), format, client.key.clone(), client.typed)
         };
         let moved = config.custom_clients.get(id).is_some_and(|old| place(old) != place(&described));
-        config.custom_clients.insert(id.to_string(), described);
         // It must be a file the hub can read, or registering the first app would fail later.
-        let readable = clients::all_in(config).into_iter().find(|client| client.id == id).is_some_and(|client| client.registered().is_some());
-        if !readable {
-            return Err(format!(
-                "{} could not be read as {format}, so the hub can't edit it. Add the servers by hand instead: `crafthub snippet` prints them.",
-                file.display()
-            ));
+        let mut can_read = |described: &CustomClient| {
+            config.custom_clients.insert(id.to_string(), described.clone());
+            clients::all_in(config).into_iter().find(|client| client.id == id).is_some_and(|client| client.registered().is_some())
+        };
+        if !can_read(&described) {
+            let with_comments = CustomClient { format: Format::Jsonc.to_string(), ..described.clone() };
+            return Err(if format == Format::Json && can_read(&with_comments) {
+                format!("{} could not be read as json, but as JSON with comments it can: add `--format jsonc`, which keeps them.", file.display())
+            } else {
+                format!(
+                    "{} could not be read as {format}, so the hub can't edit it. Add the servers by hand instead: `crafthub snippet` prints them.",
+                    file.display()
+                )
+            });
         }
         Ok((moved, clients::enabled(config).iter().any(|client| client.id == id)))
     })?;

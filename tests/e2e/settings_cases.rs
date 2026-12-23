@@ -716,7 +716,7 @@ fn a_described_client_keeps_its_comments_and_an_unknown_format_is_said() {
     let before = "{\n  // my servers\n  \"mcpServers\": {\n    \"mine\": { \"command\": \"npx\" } // the first\n  }\n}\n";
     fs::write(&file, before).unwrap();
     let said = hub.run_failing(&["clients", "add", "editor", "--file", arg(&file)]);
-    assert!(said.contains("could not be read as json"), "{said}");
+    assert!(said.contains("could not be read as json") && said.contains("--format jsonc"), "{said}");
     hub.run(&["clients", "add", "editor", "--file", arg(&file), "--format", "JSONC"]);
     hub.run(&["clients", "on", "editor"]);
     hub.add_app("fake");
