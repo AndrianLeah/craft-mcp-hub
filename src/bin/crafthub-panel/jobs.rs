@@ -1,10 +1,10 @@
 //! What the window asks the worker for. Each job says for itself what it is about, job by job: a
 //! new one doesn't compile until all of it is said.
 
-use crafthub::clients;
-use crafthub::hub::AddOptions;
+use crate::shared::Row;
+use crafthub::hub::{AddOptions, StateKind};
 
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Job {
     Add(String),
     AddCustom {
@@ -75,8 +75,31 @@ impl Job {
             Job::SetClient(..) | Job::SetLanguage(_) | Job::SetTheme(_) | Job::Uninstall => false,
         }
     }
-    /// What is going on while it runs. `name` is its app's or, for a job on every app, the one's
-    /// whose turn it is.
+
+    /// Whether it acts on this app: the one it is about or, for a job on every app, each one it
+    /// changes something for.
+    pub fn takes(&self, row: &Row) -> bool {
+        match self {
+            Job::SetUpNew => row.state.kind == StateKind::New,
+            Job::AllOn => row.app.configured && row.app.installed(),
+            Job::AllOff | Job::CheckAll => row.state.is_on(),
+            Job::Add(id)
+            | Job::Remove(id)
+            | Job::TurnOn(id)
+            | Job::TurnOff(id)
+            | Job::Restart(id)
+            | Job::SetPort(id, _)
+            | Job::SetRoots(id, _, _)
+            | Job::CloseLibrary(id)
+            | Job::Diagnose(id)
+            | Job::MoveAndTurnOn(id, _) => *id == row.app.id,
+            Job::AddCustom { .. } | Job::UpdateCatalog | Job::LookAgain | Job::SetAppFolders(_) => false,
+            Job::SetClient(..) | Job::SetLanguage(_) | Job::SetTheme(_) | Job::Uninstall => false,
+        }
+    }
+
+    /// What is going on while it runs. `name` is its app's or its assistant's; for a job on every
+    /// app, the one's whose turn it is.
     pub fn doing(&self, name: &str) -> Option<Doing> {
         let both = |status: String, row: String| Some(Doing { status, row });
         let status = |status: String| Some(Doing { status, row: String::new() });
@@ -90,8 +113,8 @@ impl Job {
             Job::CloseLibrary(_) => both(tr!("Releasing the library of {name}…", name = name), tr!("Releasing…")),
             Job::Diagnose(_) | Job::CheckAll => both(tr!("Checking {name}…", name = name), tr!("Checking…")),
             Job::AddCustom { id, .. } => status(tr!("Adding {name}…", name = id)),
-            Job::SetClient(id, true) => status(tr!("Adding your apps to {client}…", client = client_name(id))),
-            Job::SetClient(id, false) => status(tr!("Taking your apps out of {client}…", client = client_name(id))),
+            Job::SetClient(_, true) => status(tr!("Adding your apps to {client}…", client = name)),
+            Job::SetClient(_, false) => status(tr!("Taking your apps out of {client}…", client = name)),
             Job::UpdateCatalog => status(tr!("Fetching the list of apps…")),
             Job::LookAgain => status(tr!("Looking for the apps…")),
             Job::SetAppFolders(_) => status(tr!("Looking for apps in these folders…")),
@@ -116,8 +139,8 @@ impl Job {
             Job::SetUpNew => tr!("Not every new app could be set up."),
             Job::AllOn => tr!("Not every app could turn on."),
             Job::AllOff => tr!("Not every app could turn off."),
-            Job::SetClient(id, true) => tr!("Your apps couldn't be added to {client}.", client = client_name(id)),
-            Job::SetClient(id, false) => tr!("Your apps couldn't be taken out of {client}.", client = client_name(id)),
+            Job::SetClient(_, true) => tr!("Your apps couldn't be added to {client}.", client = name),
+            Job::SetClient(_, false) => tr!("Your apps couldn't be taken out of {client}.", client = name),
             Job::UpdateCatalog => tr!("The list of apps couldn't be fetched."),
             Job::SetAppFolders(_) => tr!("The folders couldn't be kept."),
             Job::SetLanguage(_) => tr!("The language couldn't be kept for next time."),
@@ -133,11 +156,6 @@ pub struct Doing {
     pub status: String,
     /// For the app's row, next to a turning mark: "Turning on…". Empty for a job about no app.
     pub row: String,
-}
-
-/// An assistant's name, by its id.
-pub fn client_name(id: &'static str) -> &'static str {
-    clients::get(id).map_or(id, |client| client.name)
 }
 
 #[cfg(test)]

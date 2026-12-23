@@ -60,7 +60,7 @@ pub fn free_port(config: &Config, preferred: Option<u16>) -> u16 {
     (profiles::FIRST_FREE_PORT..u16::MAX).find(|p| !taken(*p) && !reserved.contains(p) && !control::port_in_use(*p)).unwrap_or(profiles::FIRST_FREE_PORT)
 }
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub struct AddOptions {
     /// The command-line tool of a custom app (or of a catalog app installed somewhere unusual).
     pub cli: Option<String>,

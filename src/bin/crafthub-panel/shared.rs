@@ -1,6 +1,8 @@
 //! What the worker and the window share: the apps and the assistants as the worker last found them,
 //! what it is doing, and what the last action came to.
 
+use crate::jobs::{Doing, Job};
+use crafthub::config::LIVE_SUFFIX;
 use crafthub::doctor::{Check, Topic};
 use crafthub::hub::{App, AppState};
 use crafthub::uninstall;
@@ -147,8 +149,10 @@ pub struct Shared {
     pub clients: Vec<ClientRow>,
     /// What the last action did.
     pub note: Option<Note>,
-    /// What the worker is doing right now. The row it works on waits, and so do the buttons that
-    /// act on every app.
+    /// The jobs asked for and not over, the one under way first: the same one isn't asked for
+    /// twice meanwhile.
+    pub asked: Vec<Job>,
+    /// What the worker is doing, or is about to: what starts a job waits meanwhile.
     pub busy: Option<Busy>,
     pub checks: HashMap<String, CheckResult>,
     pub diagnosis: Option<DiagnosisView>,
@@ -161,4 +165,49 @@ pub struct Shared {
     pub newer: Option<Newer>,
     /// The folders the hub also looks in for apps, as the settings have them.
     pub app_folders: Vec<String>,
+}
+
+impl Shared {
+    /// A job was asked for: what starts one waits from now on, before the worker gets to it. One
+    /// that is over at once is waited for by nothing: each choice is kept, and the last one stays.
+    pub fn ask(&mut self, job: Job) {
+        if job.doing("").is_some() {
+            self.asked.push(job);
+            if self.busy.is_none() {
+                self.busy = self.next();
+            }
+        }
+    }
+
+    /// A job is over: the next one asked for has its turn.
+    pub fn over(&mut self, job: &Job) {
+        self.asked.retain(|asked| asked != job);
+        self.busy = self.next();
+    }
+
+    /// What the first job asked for is about to do.
+    fn next(&self) -> Option<Busy> {
+        let job = self.asked.first()?;
+        let apps: Vec<&Row> = self.rows.iter().filter(|row| job.takes(row)).collect();
+        let app = job.about().map(str::to_string).or_else(|| apps.first().map(|row| row.app.id.clone()));
+        let name = app.as_ref().map_or_else(|| self.subject(job), |app| self.name(app));
+        let Doing { status, row } = job.doing(&name)?;
+        Some(Busy { text: status, doing: row, app, step: (apps.len() > 1).then_some((1, apps.len())) })
+    }
+
+    /// The name of what a job is about, its app or its assistant; empty for the others.
+    pub fn subject(&self, job: &Job) -> String {
+        match job {
+            Job::SetClient(id, _) => self.clients.iter().find(|client| client.id == *id).map_or(*id, |client| client.name).to_string(),
+            job => job.about().map(|id| self.name(id)).unwrap_or_default(),
+        }
+    }
+
+    /// An app's name. A live server that isn't set up yet has no row: it is called after its app,
+    /// as the hub will.
+    pub fn name(&self, id: &str) -> String {
+        let shown = |id: &str| self.rows.iter().find(|row| row.app.id == id).map(|row| row.app.name.clone());
+        let live = || Some(format!("{} Live", shown(id.strip_suffix(LIVE_SUFFIX)?)?));
+        shown(id).or_else(live).unwrap_or_else(|| id.to_string())
+    }
 }

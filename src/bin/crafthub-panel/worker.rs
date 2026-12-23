@@ -1,7 +1,7 @@
 //! The worker thread: it refreshes what the apps are doing every couple of seconds and runs the
 //! actions the buttons ask for, one at a time, so the window never waits on anything.
 
-use crate::jobs::{client_name, Doing, Job};
+use crate::jobs::{Doing, Job};
 use crate::shared::{Busy, CheckResult, ClientRow, Failure, Link, Note, Row, Shared};
 use crate::text::{and_list, apps, home_as_tilde};
 use crate::{lang, model};
@@ -111,8 +111,11 @@ type Outcome = Result<Option<Note>, String>;
 /// it couldn't be done, with the fix when it is a port something else has.
 fn run(job: &Job, shared: &Mutex<Shared>, ctx: &egui::Context) {
     let work = Work { shared, ctx };
-    let name = job.about().map(|id| work.name(id)).unwrap_or_default();
-    let Some(outcome) = work.carry_out(job, &name) else { return };
+    let name = lock(shared).subject(job);
+    let Some(outcome) = work.carry_out(job, &name) else {
+        lock(shared).over(job);
+        return;
+    };
     refresh(shared);
     let failure = outcome.as_ref().err().map(|why| {
         let said = job.failed(&name).unwrap_or_else(|| why.clone());
@@ -123,7 +126,7 @@ fn run(job: &Job, shared: &Mutex<Shared>, ctx: &egui::Context) {
         (said, failure)
     });
     let mut state = lock(shared);
-    state.busy = None;
+    state.over(job);
     if let Some((said, failure)) = failure {
         state.note = Some(Note::problem(said, &tr!("See why"), Link::Error));
         state.last_failure = Some(failure.clone());
@@ -159,7 +162,8 @@ struct Work<'a> {
 }
 
 impl Work<'_> {
-    /// Does the job; `name` is its app's. None when there is nothing more to say about it.
+    /// Does the job; `name` is its app's or its assistant's. None when there is nothing more to say
+    /// about it.
     fn carry_out(&self, job: &Job, name: &str) -> Option<Outcome> {
         Some(match job {
             Job::Add(id) | Job::TurnOn(id) => self.on_app(job, name, || hub::turn_on(id), || Note::done(tr!("{name} is on.", name = name), start_a_chat(1))),
@@ -186,32 +190,18 @@ impl Work<'_> {
                 self.on_app(job, name, || hub::set_roots(id, folders, save.as_deref()), || files_note(name, folders, save.as_deref()))
             }
             Job::AddCustom { id, options } => self.add_custom(job, id, options),
-            Job::SetUpNew => self.on_each(
-                job,
-                |row| row.state.kind == StateKind::New,
-                hub::turn_on,
-                |n| Note::done(if n == 1 { tr!("1 new app is on.") } else { tr!("{n} new apps are on.", n = n) }, start_a_chat(n)),
-            ),
-            Job::AllOn => self.on_each(
-                job,
-                |row| row.app.configured && row.app.installed(),
-                hub::turn_on,
-                |n| match n {
-                    0 => Note::plain(tr!("There is no app to turn on yet."), tr!("Add one first.")),
-                    1 => Note::done(tr!("1 app is on."), start_a_chat(1)),
-                    n => Note::done(tr!("{n} apps are on.", n = n), start_a_chat(n)),
-                },
-            ),
-            Job::AllOff => self.on_each(
-                job,
-                |row| row.state.is_on(),
-                hub::turn_off,
-                |n| match n {
-                    0 => Note::plain(tr!("No app was on."), ""),
-                    1 => Note::done(tr!("1 app is off."), ""),
-                    n => Note::done(tr!("{n} apps are off.", n = n), ""),
-                },
-            ),
+            Job::SetUpNew => self
+                .on_each(job, hub::turn_on, |n| Note::done(if n == 1 { tr!("1 new app is on.") } else { tr!("{n} new apps are on.", n = n) }, start_a_chat(n))),
+            Job::AllOn => self.on_each(job, hub::turn_on, |n| match n {
+                0 => Note::plain(tr!("There is no app to turn on yet."), tr!("Add one first.")),
+                1 => Note::done(tr!("1 app is on."), start_a_chat(1)),
+                n => Note::done(tr!("{n} apps are on.", n = n), start_a_chat(n)),
+            }),
+            Job::AllOff => self.on_each(job, hub::turn_off, |n| match n {
+                0 => Note::plain(tr!("No app was on."), ""),
+                1 => Note::done(tr!("1 app is off."), ""),
+                n => Note::done(tr!("{n} apps are off.", n = n), ""),
+            }),
             Job::CheckAll => Ok(Some(self.check_all(job))),
             Job::UpdateCatalog => {
                 self.says(job, None, name, None);
@@ -219,10 +209,10 @@ impl Work<'_> {
             }
             Job::LookAgain => Ok(Some(self.look_again(job))),
             Job::SetAppFolders(folders) => self.look_in(job, folders),
-            Job::SetClient(id, true) => self.fill_client(job, id),
+            Job::SetClient(id, true) => self.fill_client(job, id, name),
             Job::SetClient(id, false) => {
                 self.says(job, None, name, None);
-                hub::disable_client(id).map(|()| Some(Note::done(tr!("{client} no longer has your apps.", client = client_name(id)), "")))
+                hub::disable_client(id).map(|()| Some(Note::done(tr!("{client} no longer has your apps.", client = name), "")))
             }
             Job::SetLanguage(code) => keep(|config| config.language = Some(code.clone())),
             Job::SetTheme(theme) => keep(|config| config.theme = theme.clone()),
@@ -242,9 +232,7 @@ impl Work<'_> {
 
     /// An app's name, as the panel shows it.
     fn name(&self, id: &str) -> String {
-        let shown = lock(self.shared).rows.iter().find(|row| row.app.id == id).map(|row| row.app.name.clone());
-        // A live server that isn't set up yet has no row.
-        shown.unwrap_or_else(|| Hub::load().app(id).map_or_else(|| id.to_string(), |app| app.name))
+        lock(self.shared).name(id)
     }
 
     /// Says what is going on: in the status line, and next to a turning mark in the row of the app
@@ -263,8 +251,8 @@ impl Work<'_> {
 
     /// A job on several apps, one after the other, saying what it does with each; fails with what
     /// went wrong, app by app.
-    fn on_each(&self, job: &Job, which: impl Fn(&Row) -> bool, act: impl Fn(&str) -> Result<(), String>, done: impl FnOnce(usize) -> Note) -> Outcome {
-        let ids = self.ids(which);
+    fn on_each(&self, job: &Job, act: impl Fn(&str) -> Result<(), String>, done: impl FnOnce(usize) -> Note) -> Outcome {
+        let ids = self.ids(job);
         let mut errors = Vec::new();
         for (index, id) in ids.iter().enumerate() {
             let name = self.name(id);
@@ -280,8 +268,9 @@ impl Work<'_> {
         }
     }
 
-    fn ids(&self, which: impl Fn(&Row) -> bool) -> Vec<String> {
-        lock(self.shared).rows.iter().filter(|row| which(row)).map(|row| row.app.id.clone()).collect()
+    /// The apps a job on every app acts on.
+    fn ids(&self, job: &Job) -> Vec<String> {
+        lock(self.shared).rows.iter().filter(|row| job.takes(row)).map(|row| row.app.id.clone()).collect()
     }
 
     fn add_custom(&self, job: &Job, id: &str, options: &AddOptions) -> Outcome {
@@ -293,7 +282,7 @@ impl Work<'_> {
 
     /// A round trip through every app that is on, each answer kept for its card.
     fn check_all(&self, job: &Job) -> Note {
-        let ids = self.ids(|row| row.state.is_on());
+        let ids = self.ids(job);
         let mut failing = Vec::new();
         for (index, id) in ids.iter().enumerate() {
             self.says(job, Some(id), &self.name(id), step(index, ids.len()));
@@ -347,9 +336,8 @@ impl Work<'_> {
     }
 
     /// Adds the apps that are on to an assistant.
-    fn fill_client(&self, job: &Job, id: &'static str) -> Outcome {
-        self.says(job, None, "", None);
-        let client = client_name(id);
+    fn fill_client(&self, job: &Job, id: &'static str, client: &str) -> Outcome {
+        self.says(job, None, client, None);
         let apps = hub::enable_client(id)?.len();
         let restart = clients::get(id).is_some_and(|client| client.needs_restart);
         Ok(Some(match (apps, restart) {
@@ -398,7 +386,6 @@ impl Work<'_> {
         });
         let left_over = uninstall::left_over();
         let mut state = lock(self.shared);
-        state.busy = None;
         if let Some(uninstalling) = state.uninstalling.as_mut() {
             (uninstalling.done, uninstalling.left_over, uninstalling.stage, uninstalling.finished) = (done, left_over, None, true);
         }

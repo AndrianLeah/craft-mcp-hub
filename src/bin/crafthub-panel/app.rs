@@ -1,7 +1,7 @@
 //! The panel itself: what it keeps from one frame to the next, and how a frame is put together.
 
 use crate::jobs::Job;
-use crate::model::{self, Overview};
+use crate::model::{self, Card, Overview};
 use crate::shared::{Busy, CheckResult, ClientRow, Note, Row, Shared};
 use crate::theme::{self, th};
 use crate::widgets::style_panel;
@@ -9,7 +9,7 @@ use crate::windows::Window;
 use crate::worker::worker;
 use crate::{demo, lang};
 use crafthub::config::Config;
-use crafthub::hub::StateKind;
+use crafthub::hub::{self, StateKind};
 use crafthub::sync::lock;
 use crafthub::update_check::{self, Newer};
 use eframe::egui::{self, Margin};
@@ -71,14 +71,20 @@ impl Now {
         }
     }
 
-    /// A job is under way: what starts another waits.
+    /// A job is under way, or asked for: whatever starts another waits, in the panel and in its
+    /// windows. What only opens a window, or asks for something that is over at once, doesn't.
     pub fn working(&self) -> bool {
         self.busy.is_some()
     }
 
-    /// The job under way, when it is on this app.
+    /// The job under way, when it is on this app's server.
     pub fn busy_with(&self, app: &str) -> Option<&Busy> {
         self.busy.as_ref().filter(|busy| busy.app.as_deref() == Some(app))
+    }
+
+    /// The job under way, when it is on this card's app: on its server or its window's.
+    pub fn busy_on(&self, card: &Card) -> Option<&Busy> {
+        self.busy_with(&card.id).or_else(|| self.busy_with(&hub::live_id(&card.id)))
     }
 }
 
@@ -203,8 +209,13 @@ impl Panel {
         (panel, queue)
     }
 
+    /// Asks the worker for a job, unless the same one is already asked for and not over: a second
+    /// click on its button isn't a second job. A demo has no worker, and nothing is waited for.
     pub fn send(&self, job: Job) {
-        let _ = self.jobs.send(job);
+        let mut shared = lock(&self.shared);
+        if !shared.asked.contains(&job) && self.jobs.send(job.clone()).is_ok() {
+            shared.ask(job);
+        }
     }
 
     /// Saves a picture of the window once it has something to show, then closes it.

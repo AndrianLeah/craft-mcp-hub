@@ -12,7 +12,7 @@ use eframe::egui::{self, RichText};
 
 impl Panel {
     /// What went wrong, with the fix as the main button when there is one.
-    pub fn failure_window(&mut self, ctx: &egui::Context, failure: &Failure) {
+    pub fn failure_window(&mut self, ctx: &egui::Context, failure: &Failure, busy: bool) {
         let (mut close, mut fix, mut diagnose) = (false, false, false);
         let shown = modal(ctx, "failure", FAILURE_WIDTH, |ui| {
             close |= modal_head(ui, Some(Badge::Problem), &failure.title, "", true);
@@ -22,7 +22,7 @@ impl Panel {
             let link = failure.app.as_ref().map(|_| FootNote::Link { text: &label, enabled: true, clicked: &mut diagnose });
             let close = FootButton::new(tr!("Close"), Look::Raised, &mut close);
             match &failure.fix {
-                Some((label, _)) => window_foot(ui, link, [FootButton::new(label, Look::Primary, &mut fix), close]),
+                Some((label, _)) => window_foot(ui, link, [FootButton::new(label, Look::Primary, &mut fix).enabled(!busy), close]),
                 None => window_foot(ui, link, [close]),
             }
         });

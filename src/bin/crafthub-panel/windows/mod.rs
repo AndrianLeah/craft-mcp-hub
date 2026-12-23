@@ -53,7 +53,7 @@ impl Panel {
         }
         let failure = lock(&self.shared).failure.clone();
         if let Some(failure) = failure {
-            self.failure_window(ctx, &failure);
+            self.failure_window(ctx, &failure, busy);
         }
     }
 }

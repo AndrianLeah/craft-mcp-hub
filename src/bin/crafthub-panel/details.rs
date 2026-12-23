@@ -391,7 +391,7 @@ impl Panel {
     /// An app's name, its state and its ···, and its settings, in the width of a wide window.
     fn detail_header(&mut self, ui: &mut Ui, row: &Row, now: &Now) {
         let (app, state) = (&row.app, &row.state);
-        let (title, wait) = (AppTitle::of(row), now.busy_with(&app.id).is_some());
+        let (title, wait) = (AppTitle::of(row), now.working());
         ui.horizontal(|ui| {
             let (bar, _) = ui.allocate_exact_size(vec2(4.0, 30.0), Sense::hover());
             ui.painter().rect_filled(bar, CornerRadius::same(2), theme::rgb(app.color));
@@ -434,7 +434,7 @@ impl Panel {
     /// app is, then its files, its port and its server, each on a line of its own.
     fn detail_header_narrow(&mut self, ui: &mut Ui, row: &Row, now: &Now) {
         let (app, state) = (&row.app, &row.state);
-        let (title, wait) = (AppTitle::of(row), now.busy_with(&app.id).is_some());
+        let (title, wait) = (AppTitle::of(row), now.working());
         ui.horizontal_top(|ui| {
             let (bar, _) = ui.allocate_exact_size(vec2(4.0, 1.0), Sense::hover());
             ui.add_space(6.0);
@@ -443,7 +443,8 @@ impl Panel {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     let (word, _) = state_in_details(row);
-                    let state_width = if wait { 14.0 } else { galley(ui, &word, 13.0, th().text).size().x } + 10.0 + 34.0;
+                    let turning = now.busy_with(&app.id).is_some();
+                    let state_width = if turning { 14.0 } else { galley(ui, &word, 13.0, th().text).size().x } + 10.0 + 34.0;
                     label_up_to(ui, ui.available_width() - state_width - 8.0, words(title.name, 15.5, th().strong));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.state_and_menu(ui, row, now));
                 });

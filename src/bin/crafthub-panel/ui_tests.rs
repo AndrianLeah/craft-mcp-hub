@@ -115,11 +115,16 @@ impl Driver {
     }
 
     fn click_at(&mut self, at: Pos2) {
-        let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
         self.frame(vec![egui::Event::PointerMoved(at)]);
+        self.press(at);
+        self.settle();
+    }
+
+    /// The mouse button down and up at this point.
+    fn press(&mut self, at: Pos2) {
+        let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
         self.frame(vec![button(true)]);
         self.frame(vec![button(false)]);
-        self.settle();
     }
 
     /// Clicks the top-most widget of this role named `name`, scrolled into view first.
@@ -234,9 +239,15 @@ impl Driver {
         self.nodes.iter().filter_map(|(_, node)| Driver::name(node).map(str::to_string)).collect()
     }
 
-    /// What the panel asked for since the last call, as the jobs read.
+    /// What the panel asked for since the last call, as the jobs read. They are over then, as if
+    /// the worker had done them: what waited for them is free again.
     fn jobs(&mut self) -> Vec<String> {
-        self.jobs.try_iter().map(|job| format!("{job:?}")).collect()
+        let asked: Vec<Job> = self.jobs.try_iter().collect();
+        for job in &asked {
+            lock(&self.panel.shared).over(job);
+        }
+        self.settle();
+        asked.iter().map(|job| format!("{job:?}")).collect()
     }
 
     /// The apps the Details list, by the names on their rows, from the top.
@@ -523,9 +534,10 @@ fn a_card_opens_its_app_in_the_details_even_when_the_filters_hid_it() {
 fn a_problem_card_s_button_fixes_its_problem_and_nothing_else() {
     for width in [480.0, 1000.0] {
         let mut panel = Driver::new("main", width, 1200.0);
-        panel.click(Role::Button, "Add to Codex");
-        panel.click(Role::Button, "Restart");
-        assert_eq!(panel.jobs(), [r#"TurnOn("wordcraft")"#, r#"Restart("pdfcraft")"#], "at {width}");
+        for (button, job) in [("Add to Codex", r#"TurnOn("wordcraft")"#), ("Restart", r#"Restart("pdfcraft")"#)] {
+            panel.click(Role::Button, button);
+            assert_eq!(panel.jobs(), [job], "at {width}");
+        }
         // The click was the button's, not the card's.
         assert!(panel.panel.tab == Tab::Overview, "at {width}");
     }
@@ -560,10 +572,10 @@ fn an_uninstalled_app_waits_with_the_apps_not_installed_unless_a_client_still_ha
 fn the_waiting_apps_buttons_do_what_they_say() {
     for width in [480.0, 1000.0] {
         let mut panel = Driver::new("main", width, 1400.0);
-        panel.click(Role::Button, "Turn off");
-        panel.click(Role::Button, "Turn on");
-        panel.click(Role::Button, "Add");
-        assert_eq!(panel.jobs(), [r#"TurnOff("vectorcraft")"#, r#"TurnOn("lightcraft")"#, r#"Add("gridcraft")"#], "at {width}");
+        for (button, job) in [("Turn off", r#"TurnOff("vectorcraft")"#), ("Turn on", r#"TurnOn("lightcraft")"#), ("Add", r#"Add("gridcraft")"#)] {
+            panel.click(Role::Button, button);
+            assert_eq!(panel.jobs(), [job], "at {width}");
+        }
         assert!(panel.panel.tab == Tab::Overview);
     }
 }
@@ -730,13 +742,13 @@ fn the_band_leaves_room_in_a_small_window_in_italian() {
 #[test]
 fn the_hub_menu_acts_on_every_app() {
     let mut panel = Driver::new("main", 1000.0, 900.0);
-    for item in ["Set up new apps (1)", "Turn all on", "Turn all off", "Check all"] {
+    for (item, job) in [("Set up new apps (1)", "SetUpNew"), ("Turn all on", "AllOn"), ("Turn all off", "AllOff"), ("Check all", "CheckAll")] {
         panel.click(Role::Button, "More");
         assert!(panel.menu_open());
         panel.click(Role::Button, item);
         assert!(!panel.menu_open(), "{item} closed the menu");
+        assert_eq!(panel.jobs(), [job]);
     }
-    assert_eq!(panel.jobs(), ["SetUpNew", "AllOn", "AllOff", "CheckAll"]);
     // The theme: kept, and the panel changes at once.
     panel.click(Role::Button, "More");
     panel.click(Role::Button, "Dark");
@@ -787,6 +799,74 @@ fn while_the_hub_works_its_buttons_wait() {
     assert!(!panel.enabled(Role::Button, "Turn all on"));
     panel.click(Role::Button, "Turn all on");
     assert!(panel.jobs().is_empty(), "nothing was asked while it works");
+
+    // On the cards with a problem or a library, in the Details, and in the window that says what
+    // went wrong: what starts a job waits for the one under way, whatever app that is on.
+    let busy = |panel: &mut Panel| lock(&panel.shared).ask(Job::LookAgain);
+    let waits = |scene: &str, buttons: &[&str]| {
+        for width in [480.0, 1000.0] {
+            let panel = Driver::with(scene, width, 1400.0, busy);
+            for button in buttons {
+                let every = panel.nodes.iter().map(|(_, node)| node).filter(|node| node.role() == Role::Button && Driver::name(node) == Some(button));
+                let free = every.clone().filter(|node| !node.is_disabled()).count();
+                assert!(every.count() > 0 && free == 0, "{button} in {scene} at {width}: {free} don't wait");
+            }
+        }
+    };
+    waits("main", &["Restart", "Add to Codex", "Turn on", "Turn off", "Add"]);
+    waits("many", &["Release"]);
+    waits("details", &["Change…", "More: PhotoCraft", "More: FigCraft Live"]);
+    waits("error", &["Use port 7811 and turn on"]);
+    for field in ["7801", "7802"] {
+        assert!(!Driver::with("details", 1000.0, 1400.0, busy).enabled(Role::TextInput, field), "the port {field} waits");
+    }
+}
+
+/// The worker gets to a job once it has seen how the apps are, which can take seconds: what was
+/// clicked says so at once, and a second click on it isn't a second job.
+#[test]
+fn a_button_clicked_twice_asks_for_one_job() {
+    let mut panel = Driver::new("main", 1000.0, 1200.0);
+    let restart = panel.find(Role::Button, "Restart").expect("PdfCraft's fix");
+    panel.frame(vec![egui::Event::PointerMoved(restart)]);
+    panel.press(restart);
+    panel.press(restart);
+    panel.settle();
+    assert!(panel.has(Role::Label, "Restarting PdfCraft…"), "{:?}", panel.names());
+    assert!(!panel.has(Role::Button, "Restart"), "its card shows what is being done instead");
+    assert_eq!(panel.jobs(), [r#"Restart("pdfcraft")"#]);
+    assert!(panel.has(Role::Button, "Restart"), "over, it is there again");
+
+    // The same job from two places: once. Another one: after it.
+    for job in [Job::Restart("pdfcraft".into()), Job::Diagnose("pdfcraft".into()), Job::Restart("pdfcraft".into())] {
+        panel.panel.send(job);
+    }
+    assert_eq!(panel.jobs(), [r#"Restart("pdfcraft")"#, r#"Diagnose("pdfcraft")"#]);
+    // What is over at once is always kept, so the last choice stays.
+    for theme in [Some("dark"), None, Some("dark")] {
+        panel.panel.send(Job::SetTheme(theme.map(str::to_string)));
+    }
+    assert!(!panel.names().iter().any(|name| name.ends_with('…') && name.starts_with("Restarting")));
+    assert_eq!(panel.jobs().len(), 3);
+}
+
+/// A job on an app's window is seen on the app's card, and one on every app says from the start
+/// whose turn it is.
+#[test]
+fn a_card_shows_the_job_on_its_window() {
+    let mut panel = Driver::new("many", 1000.0, 1200.0);
+    panel.click(Role::Button, "Restart");
+    assert!(panel.has(Role::Label, "Restarting FigCraft Live…"), "{:?}", panel.names());
+    assert!(!panel.has(Role::Button, "Restart"), "FigCraft's card shows what is being done instead");
+    assert_eq!(panel.jobs(), [r#"Restart("figcraft-live")"#]);
+
+    let mut panel = Driver::new("main", 1000.0, 1200.0);
+    panel.panel.send(Job::CheckAll);
+    panel.settle();
+    let busy = lock(&panel.panel.shared).busy.clone().expect("asked for");
+    let on = lock(&panel.panel.shared).rows.iter().filter(|row| row.state.is_on()).count();
+    assert_eq!(busy.step, Some((1, on)));
+    assert!(panel.has(Role::Label, &format!("1 of {on}")), "{:?}", panel.names());
 }
 
 #[test]
@@ -947,11 +1027,11 @@ fn an_app_s_menu_offers_every_action_for_it() {
         panel.click(Role::Button, "Remove from the hub");
         assert_eq!(panel.jobs(), [r#"Remove("figcraft-live")"#], "at {width}");
         // An app that is off turns on; one not added is added.
-        panel.click(Role::Button, "More: LightCraft");
-        panel.click(Role::Button, "Turn on");
-        panel.click(Role::Button, "More: GridCraft");
-        panel.click(Role::Button, "Add");
-        assert_eq!(panel.jobs(), [r#"TurnOn("lightcraft")"#, r#"Add("gridcraft")"#], "at {width}");
+        for (app, item, job) in [("LightCraft", "Turn on", r#"TurnOn("lightcraft")"#), ("GridCraft", "Add", r#"Add("gridcraft")"#)] {
+            panel.click(Role::Button, &format!("More: {app}"));
+            panel.click(Role::Button, item);
+            assert_eq!(panel.jobs(), [job], "at {width}");
+        }
         // Diagnose opens its window, and starts the checks.
         panel.click(Role::Button, "More: PhotoCraft");
         panel.click(Role::Button, "Diagnose");

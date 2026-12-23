@@ -384,7 +384,7 @@ impl Panel {
         let bar = Rect::from_center_size(pos2(rect.left() + 16.0, rect.center().y), vec2(4.0, 30.0));
         ui.painter().rect_filled(bar, CornerRadius::same(2), theme::rgb(card.color));
         let text_x = rect.left() + 30.0;
-        let working_on = now.busy_with(&card.id);
+        let working_on = now.busy_on(card);
         // Its fix, or the library's Release, or the activity graph, at the right.
         let mut right = rect.right() - 14.0;
         if working_on.is_none() {
@@ -393,7 +393,7 @@ impl Panel {
                 None => card.library.as_ref().map(|_| (tr!("Release"), Look::Plain)),
             };
             if let Some((label, look)) = fix {
-                let button = put_button(ui, pos2(right, rect.center().y), Flat::new(label, look), true);
+                let button = put_button(ui, pos2(right, rect.center().y), Flat::new(label, look), !now.working());
                 if button.clicked() {
                     self.fix(card);
                 }
@@ -462,7 +462,7 @@ impl Panel {
         ui.painter().rect_filled(rect, CornerRadius::same(12), if response.hovered() { th().popup } else { th().surface });
         let bar = Rect::from_center_size(pos2(rect.left() + 16.0, rect.center().y), vec2(4.0, 26.0));
         ui.painter().rect_filled(bar, CornerRadius::same(2), theme::rgb(card.color).gamma_multiply(0.8));
-        let working_on = now.busy_with(&card.id);
+        let working_on = now.busy_on(card);
         let action = match card.state {
             CardState::New => Some((tr!("Add"), if now.first_run { Look::Outline } else { Look::Primary }, Job::Add(card.id.clone()))),
             CardState::Off | CardState::Elsewhere => Some((tr!("Turn on"), Look::Outline, Job::TurnOn(card.id.clone()))),
