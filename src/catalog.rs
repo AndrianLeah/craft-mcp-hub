@@ -260,32 +260,31 @@ pub fn load() -> Catalog {
 /// The newest copy of the launcher's catalog whose signature checks out against `key`, else the
 /// built-in snapshot; with the copies that failed and why. Copies that aren't there aren't mentioned.
 fn load_signed(launcher_copies: &[PathBuf], downloaded: &Path, key: &VerifyingKey) -> Catalog {
-    let launchers = launcher_copies.iter().map(|file| ("The ArtCraft launcher's copy", file.as_path(), None));
-    let copies = launchers.chain([("The copy downloaded from getartcraft.com", downloaded, Some(signature_file(downloaded)))]);
+    // Each with what it is called when it is used, and when it isn't.
+    let launchers = launcher_copies.iter().map(|file| ("the ArtCraft launcher's copy", "The ArtCraft launcher's copy", file.as_path(), None));
+    let copies = launchers.chain([("the copy downloaded from getartcraft.com", "The downloaded copy", downloaded, Some(signature_file(downloaded)))]);
     let mut skipped = Vec::new();
     let mut newest: Option<(SystemTime, String, Listed)> = None;
-    for (what, file, signature) in copies {
+    for (used, unused, file, signature) in copies {
         let outcome = checked(file, signature.as_deref(), key, || match &signature {
             Some(_) => from_download(file, key),
             None => from_launcher_copy(file, key),
         });
-        let copy = format!("{what} ({})", file.display());
         match outcome {
             Some(Ok(listed)) => {
                 let written = paths::file_stamp(file).map_or(SystemTime::UNIX_EPOCH, |(written, _)| written);
                 if newest.as_ref().is_none_or(|(at, ..)| written > *at) {
-                    newest = Some((written, copy, listed));
+                    newest = Some((written, format!("{used} ({}), signature verified", file.display()), listed));
                 }
             }
-            Some(Err(why)) => skipped.push(format!("{copy} was not used: {why}.")),
+            Some(Err(why)) => skipped.push(format!("{unused} ({}) was not used: {why}.", file.display())),
             None => {}
         }
     }
-    let Some((_, copy, listed)) = newest else {
+    let Some((_, source, listed)) = newest else {
         return Catalog { apps: built_in().to_vec(), source: "the snapshot built into the hub".to_string(), signed: false, skipped };
     };
     skipped.extend(listed.left_out.iter().map(|id| format!("An app in it is left out: this version of the hub can't use its id ({id}).")));
-    let source = format!("{}{}, signature verified", copy[..1].to_lowercase(), &copy[1..]);
     Catalog { apps: listed.apps, source, signed: true, skipped }
 }
 
@@ -511,7 +510,7 @@ former_names = ["D:Sneaky", "Fine"]
         assert_eq!(catalog.source, "the snapshot built into the hub");
         assert!(!catalog.signed);
         assert_eq!(catalog.skipped.len(), 2);
-        assert!(catalog.skipped[1].contains("unsigned.toml") && catalog.skipped[1].contains(NO_SIGNATURE), "{:?}", catalog.skipped);
+        assert_eq!(catalog.skipped[1], format!("The downloaded copy ({}) was not used: {NO_SIGNATURE}.", downloaded.display()));
         assert_eq!(catalog.apps.len(), built_in().len());
 
         // A signature added later is noticed.
