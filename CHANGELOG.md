@@ -14,6 +14,8 @@
 - **An update that fails halfway leaves the previous version in place.** With the disk full, or a program that couldn't be replaced, the install script could leave no `crafthub` at all, and every AI client without its servers. On a Mac with Apple silicon it also takes the right build from a terminal opened with Rosetta.
 - **A download you stop can be started again at once (macOS).** Stopping `crafthub on photocraft` with Ctrl-C while it fetched PhotoCraft's tool left the hub saying that it was already being downloaded, for 20 minutes. The system lets go of the hub's locks when a program ends now.
 - **No program waits for good on a token that can't be kept.** With the hub's folder missing or not writable, a chat or a command could hang using a whole processor core. It says why now.
+- **The list of apps you update is the one used.** With the ArtCraft launcher installed, *Update the list of apps*, *Look again* and `crafthub catalog --update` fetched the current list and then went on using the launcher's older copy, so a new app didn't appear. The newer of the two is used.
+- **An app ArtCraft renames stays the app you set up.** It would have become an uninstalled app beside a new one, with another port and without its folders, and your chats couldn't have started it. And one value the hub can't read in ArtCraft's list no longer makes it fall back to an older list.
 
 ## 1.2.2
 

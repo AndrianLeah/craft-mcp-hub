@@ -376,16 +376,32 @@ impl Hub {
         })
     }
 
+    /// The ids the settings have this app of the catalog under: its own, or the one it had when it
+    /// was added, if ArtCraft has renamed it since. That one stays its id here: the AI clients and
+    /// the chats under way start it by it.
+    fn saved_ids<'a>(&'a self, listed: &'a CatalogApp) -> impl Iterator<Item = &'a str> {
+        let its_own = |id: &&str| self.catalog.get(id).is_some_and(|app| app.id == listed.id);
+        std::iter::once(&listed.id).chain(&listed.former_ids).map(String::as_str).filter(its_own).filter(|id| self.config.apps.contains_key(*id))
+    }
+
     fn resolve_app(&self, id: &str) -> Option<App> {
         let listed = self.catalog.get(id);
+        let id = match listed {
+            Some(app) if app.id == id => self.saved_ids(app).next().unwrap_or(id),
+            _ => id,
+        };
         let saved = self.config.apps.get(id);
+        // Under a former id there is only an app that was added under it.
+        let listed = listed.filter(|app| app.id == id || saved.is_some());
         if listed.is_none() && saved.is_none() {
             return None;
         }
-        let mut profile = profiles::builtin(id).cloned().unwrap_or_default();
+        let renamed = listed.into_iter().flat_map(|app| std::iter::once(&app.id).chain(&app.former_ids));
+        let builtin = profiles::builtin(id).or_else(|| renamed.into_iter().find_map(|id| profiles::builtin(id)));
+        let mut profile = builtin.cloned().unwrap_or_default();
         if let Some(saved) = saved {
             profile.settings = saved.settings.clone().unwrap_or(profile.settings);
-            if started_as_saved(id, saved) {
+            if started_as_saved(builtin, saved) {
                 saved.start.clone().apply(&mut profile);
             }
         }
@@ -430,7 +446,14 @@ impl Hub {
     /// Every app: the catalog's in its order, then the custom ones. An app's live server follows
     /// it once it has been set up.
     pub fn apps(&self) -> Vec<App> {
-        let listed = self.catalog.apps.iter().map(|a| a.id.as_str());
+        let listed = self.catalog.apps.iter().flat_map(|app| {
+            let saved: Vec<&str> = self.saved_ids(app).collect();
+            if saved.is_empty() {
+                vec![app.id.as_str()]
+            } else {
+                saved
+            }
+        });
         let custom = self.config.apps.keys().map(String::as_str).filter(|id| self.catalog.get(id).is_none());
         listed
             .chain(custom)
@@ -447,8 +470,8 @@ impl Hub {
 /// Whether the app is started as its settings say, rather than by the hub's own profile. How to
 /// start it was saved when it was worked out from its tool's help: once the hub has a verified
 /// profile for the app, that one knows it better.
-fn started_as_saved(id: &str, saved: &AppConfig) -> bool {
-    saved.custom || profiles::builtin(id).is_none_or(|builtin| builtin.probe)
+fn started_as_saved(builtin: Option<&Profile>, saved: &AppConfig) -> bool {
+    saved.custom || builtin.is_none_or(|builtin| builtin.probe)
 }
 
 /// Asks these apps' tools for the agent link, side by side: the ones whose help hasn't been read
@@ -622,6 +645,36 @@ mod tests {
         assert_eq!(wordcraft.files().unwrap().describe(), format!("any file on {home}"));
         assert_eq!(wordcraft.engine_command().unwrap()[2..], ["--automation-read-root", &home, "--automation-write-root", &home]);
         assert_eq!(wordcraft.given_roots(), [home]);
+    }
+
+    /// ArtCraft renames an app that was added under its old name: it keeps its port, its folders and
+    /// its live server, and there is one of it, under the id the AI clients have.
+    #[test]
+    fn an_app_renamed_since_it_was_added_is_the_same_app() {
+        let settings = "[apps.photocraft]\nport = 7123\nroots = [\"D:/Art\"]\n[apps.photocraft.live]\nport = 7223\ncontrol = 7023\n";
+        let imagecraft = CatalogApp { id: "imagecraft".into(), name: "ImageCraft".into(), former_ids: vec!["photocraft".into()], ..Default::default() };
+        let other = CatalogApp { id: "wordcraft".into(), name: "WordCraft".into(), former_ids: vec!["penncraft".into()], ..Default::default() };
+        let catalog = || Catalog { apps: vec![imagecraft.clone(), other.clone()], source: String::new(), signed: false, skipped: Vec::new() };
+        let hub = Hub::made_up(toml::from_str(settings).unwrap(), catalog());
+        let ids: Vec<String> = hub.apps().into_iter().map(|app| app.id).collect();
+        assert_eq!(ids, ["photocraft", "photocraft-live", "wordcraft"]);
+        for id in ["photocraft", "imagecraft"] {
+            let app = hub.app(id).unwrap();
+            assert_eq!((app.id.as_str(), app.name.as_str(), app.port, app.configured), ("photocraft", "ImageCraft", 7123, true), "{id}");
+            assert_eq!((app.origin, app.roots.as_deref()), (Origin::Official, Some(&["D:/Art".to_string()][..])));
+            assert_eq!(&app.profile, profiles::builtin("photocraft").unwrap());
+        }
+        assert!(hub.app("penncraft").is_none(), "nothing was added under it");
+
+        // Added anew under the new name too, both are there to be used or taken out.
+        let both = Hub::made_up(toml::from_str(&format!("{settings}[apps.imagecraft]\nport = 7124\n")).unwrap(), catalog());
+        assert_eq!((both.app("photocraft").unwrap().port, both.app("imagecraft").unwrap().port), (7123, 7124));
+        assert_eq!(both.apps().iter().filter(|app| app.name == "ImageCraft").count(), 2);
+        // Never added: it is started as it was under its old name.
+        let fresh = Hub::made_up(Config::default(), catalog());
+        let app = fresh.app("imagecraft").unwrap();
+        assert_eq!((app.id.as_str(), app.configured), ("imagecraft", false));
+        assert_eq!(&app.profile, profiles::builtin("photocraft").unwrap());
     }
 
     #[test]

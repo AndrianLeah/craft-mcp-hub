@@ -338,7 +338,7 @@ Settings, the access token and logs are in `~/.crafthub` (`%USERPROFILE%\.crafth
   gh attestation verify crafthub-windows-x86_64.zip --repo AndrianLeah/craft-mcp-hub
   ```
 
-- **The app catalog is signed.** It says what each app's program is called and where its releases are. The hub uses a copy (the launcher's own, or one `crafthub catalog --update` fetched) only when its Ed25519 signature matches the key the launcher pins, [`assets/launcher-catalog-public-key.pem`](assets/launcher-catalog-public-key.pem). Otherwise it falls back to the next copy, down to the snapshot built into the hub, and `crafthub catalog` says which copy is used and why. Nothing the catalog names runs until you turn that app on.
+- **The app catalog is signed.** It says what each app's program is called and where its releases are. The hub uses a copy (the launcher's own, or the one it fetched itself, whichever is newer) only when its Ed25519 signature matches the key the launcher pins, [`assets/launcher-catalog-public-key.pem`](assets/launcher-catalog-public-key.pem). Otherwise it falls back to the other copy, then to the snapshot built into the hub, and `crafthub catalog` says which copy is used and why. Nothing the catalog names runs until you turn that app on.
 
 Known limits:
 

@@ -127,7 +127,7 @@ pub fn add(id: &str, options: AddOptions) -> Result<App, String> {
 
     // A custom app, or one whose profile isn't verified, is started the way a known app is
     // (--like) or the way its own help suggests.
-    if started_as_saved(id, &saved) {
+    if started_as_saved(profiles::builtin(id), &saved) {
         let default_port = profile.port;
         profile = match &options.like {
             Some(like) => profiles::builtin(like).filter(|p| !p.probe).ok_or_else(|| format!("`{like}` has no verified profile to copy."))?.clone(),
