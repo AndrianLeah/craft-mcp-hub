@@ -58,19 +58,19 @@ impl Actions for ThisHub {
     }
 
     fn turn_on(&self, id: &str) -> Result<(), String> {
-        hub::turn_on(id)
+        hub::turn_on(id).map_err(String::from)
     }
 
     fn turn_off(&self, id: &str) -> Result<(), String> {
-        hub::turn_off(id)
+        hub::turn_off(id).map_err(String::from)
     }
 
     fn restart(&self, id: &str) -> Result<(), String> {
-        hub::restart(id)
+        hub::restart(id).map_err(String::from)
     }
 
     fn remove(&self, id: &str) -> Result<(), String> {
-        hub::remove(id)
+        hub::remove(id).map_err(String::from)
     }
 
     fn close_library(&self, id: &str) -> Result<(), String> {
@@ -78,15 +78,15 @@ impl Actions for ThisHub {
     }
 
     fn set_port(&self, id: &str, port: u16) -> Result<(), String> {
-        hub::set_port(id, port)
+        hub::set_port(id, port).map_err(String::from)
     }
 
     fn set_roots(&self, id: &str, folders: &[String], save: Option<&str>) -> Result<(), String> {
-        hub::set_roots(id, folders, save)
+        hub::set_roots(id, folders, save).map_err(String::from)
     }
 
     fn add(&self, id: &str, options: AddOptions) -> Result<App, String> {
-        hub::add(id, options)
+        hub::add(id, options).map_err(String::from)
     }
 
     fn check(&self, id: &str) -> Result<CheckOk, CheckError> {

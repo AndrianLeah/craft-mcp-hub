@@ -26,12 +26,6 @@ impl fmt::Display for PortConflict {
     }
 }
 
-impl From<PortConflict> for String {
-    fn from(conflict: PortConflict) -> String {
-        conflict.to_string()
-    }
-}
-
 /// Why this port can't be given to `owner`, from the ports the hub has already given out; `None`
 /// when it can.
 pub(super) fn port_taken(config: &Config, owner: &PortOwner, port: u16) -> Option<PortConflict> {

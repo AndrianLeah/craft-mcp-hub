@@ -208,7 +208,7 @@ impl Step {
         match self {
             Step::TurnOff { id, name, set_up } => {
                 let what = if *set_up { format!("{name} turned off") } else { format!("{name} taken out of the AI clients") };
-                vec![(what, hub::turn_off(id))]
+                vec![(what, hub::turn_off(id).map_err(String::from))]
             }
             Step::DeleteApp(path) | Step::DeleteProgram(path) => vec![(format!("{} deleted", path.display()), remove(path))],
             Step::DeleteMenuEntry => vec![("App menu entry and its icons deleted".to_string(), linuxapp::uninstall())],

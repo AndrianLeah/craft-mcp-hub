@@ -7,6 +7,7 @@ use crafthub::control::{self, Occupant};
 use crafthub::hub::{self, AddOptions, App, Hub, Origin, StateKind};
 use crafthub::{catalog, clients, doctor, guide, linuxapp, macapp, paths, shim, token, uninstall, update_check};
 use serde_json::json;
+use std::fmt::Display;
 use std::process::ExitCode;
 
 #[derive(Parser)]
@@ -254,12 +255,12 @@ fn main() -> ExitCode {
     }
 }
 
-fn done(outcome: Result<(), String>, message: &str) -> bool {
+fn done(outcome: Result<(), impl Display>, message: &str) -> bool {
     report(outcome.map(|()| message.to_string()))
 }
 
 /// Says how it went: what was done on stdout, or why not on stderr. Returns whether it worked.
-fn report(outcome: Result<String, String>) -> bool {
+fn report(outcome: Result<String, impl Display>) -> bool {
     match outcome {
         Ok(said) => {
             println!("{said}");
@@ -282,7 +283,7 @@ fn targets(which: &str, even_gone: bool) -> Vec<String> {
     }
 }
 
-fn each(which: &str, word: &str, action: fn(&str) -> Result<(), String>) -> bool {
+fn each(which: &str, word: &str, action: fn(&str) -> Result<(), hub::ActionError>) -> bool {
     let ids = targets(which, word == "off");
     if ids.is_empty() {
         println!("No apps have been added yet: `crafthub setup` adds every installed one.");
@@ -301,7 +302,7 @@ fn restart_running() -> bool {
     each_of(ids, "restarted", hub::restart)
 }
 
-fn each_of(ids: Vec<String>, word: &str, action: fn(&str) -> Result<(), String>) -> bool {
+fn each_of(ids: Vec<String>, word: &str, action: fn(&str) -> Result<(), hub::ActionError>) -> bool {
     let mut ok = true;
     for id in ids {
         match action(&id) {

@@ -5,8 +5,8 @@ use super::*;
 
 /// The app that a command or the panel names. ArtCraft may have renamed it since it was added, and
 /// then it has two names: what is done to it goes by the one it has here, `app.id`.
-pub(super) fn known(id: &str) -> Result<App, String> {
-    Hub::load().app(id).ok_or_else(|| unknown(id))
+pub(super) fn known(id: &str) -> Result<App, ActionError> {
+    Hub::load().app(id).ok_or_else(|| Problem::Unknown(id.to_string()).into())
 }
 
 pub(super) fn unknown(id: &str) -> String {
@@ -34,13 +34,13 @@ pub fn valid_id(id: &str) -> bool {
 
 /// Adds an app to the hub: gives it a port and works out how to start it. It is not turned on; one
 /// that was added already and is running goes on, on the port asked for.
-pub fn add(id: &str, options: AddOptions) -> Result<App, String> {
+pub fn add(id: &str, options: AddOptions) -> Result<App, ActionError> {
     config::ensure_writable()?;
     if !valid_id(id) {
-        return Err(format!("`{id}` can't be an app id: use lowercase letters, digits and dashes."));
+        return Err(Problem::BadId(id.to_string()).into());
     }
     if ServerId::parse(id).live {
-        return Err(format!("`{id}` can't be an app id: names ending in {LIVE_SUFFIX} are for the apps' live servers (`crafthub on <app>{LIVE_SUFFIX}`)."));
+        return Err(Problem::LiveId(id.to_string()).into());
     }
     let hub = Hub::load();
     let id = hub.own_id(id);
@@ -53,7 +53,7 @@ pub fn add(id: &str, options: AddOptions) -> Result<App, String> {
         return Err(conflict.into());
     }
 
-    config::update(|config| {
+    config::update_or::<_, ActionError>(|config| {
         // The app's settings as they are now, with only what was worked out here changed: a
         // download or a slow tool above may have taken minutes, and the panel or another command
         // may have changed its folders meanwhile.
@@ -99,17 +99,17 @@ pub(super) struct Prepared {
 }
 
 /// The program at this path, which is kept in full: it is started from another folder.
-fn program_at(typed: &str) -> Result<String, String> {
+fn program_at(typed: &str) -> Result<String, Problem> {
     let path = paths::full(typed);
     if Path::new(&path).is_file() {
         Ok(path)
     } else {
-        Err(format!("There is no file at {path}."))
+        Err(Problem::NoFile(path))
     }
 }
 
 /// Finds the app's tool, fetching it where the hub does, and works out how to start it.
-pub(super) fn prepare(hub: &Hub, id: &str, options: &AddOptions) -> Result<Prepared, String> {
+pub(super) fn prepare(hub: &Hub, id: &str, options: &AddOptions) -> Result<Prepared, ActionError> {
     let listed = hub.listed(id);
     let read = hub.config.apps.get(id).cloned().unwrap_or_default();
     let builtin = hub.builtin(id);
@@ -120,7 +120,7 @@ pub(super) fn prepare(hub: &Hub, id: &str, options: &AddOptions) -> Result<Prepa
         (Some(cli), _) => cli.clone(),
         (None, _) if !read.cli.is_empty() => read.cli.clone(),
         (None, Some(listed)) => ensure_cli(listed)?,
-        (None, None) => return Err(unknown(id)),
+        (None, None) => return Err(Problem::Unknown(id.to_string()).into()),
     };
     // A catalog app installed somewhere unusual keeps its own profile.
     let custom = if given.is_some() { listed.is_none() } else { read.custom };
@@ -141,16 +141,14 @@ pub(super) fn prepare(hub: &Hub, id: &str, options: &AddOptions) -> Result<Prepa
             settings = Some(vec![name.unwrap_or_else(|| id.to_string())]);
         }
     } else if options.like.is_some() {
-        return Err(format!(
-            "The hub knows how to start {id}, so it can't be started like another app. A build of your own is added under an id of its own: `crafthub add my-{id} --cli <path> --like {id}`."
-        ));
+        return Err(Problem::OwnProfile { id: id.to_string() }.into());
     }
     Ok(Prepared { cli: given, custom, desktop, start, settings, usual_port: usual_port.filter(|_| !custom) })
 }
 
 /// Turns an app on: adds it if needed, registers it with the client, starts its server. For an
 /// app's live server the app is added too (not turned on), and the live server given its ports.
-pub fn turn_on(id: &str) -> Result<(), String> {
+pub fn turn_on(id: &str) -> Result<(), ActionError> {
     config::ensure_writable()?;
     let app = known(id)?;
     let app = match &app.live {
@@ -166,36 +164,33 @@ pub fn turn_on(id: &str) -> Result<(), String> {
     }
     let enabled = clients::enabled(&config);
     if enabled.is_empty() {
-        return Err(no_client_hint());
+        return Err(Problem::NoClient.into());
     }
-    let failures: Vec<String> = enabled.iter().filter_map(|client| client.register(&[&app.id]).err().map(|why| format!("{}: {why}", client.name))).collect();
-    if failures.len() == enabled.len() {
-        return Err(failures.join("\n"));
+    let left_out: Vec<_> = enabled.iter().filter_map(|client| Some((client.name, client.register(&[&app.id]).err()?))).collect();
+    if left_out.len() == enabled.len() {
+        return Err(Problem::Clients(left_out).into());
     }
-    let started = start_server(&app);
-    if failures.is_empty() {
-        return started;
+    let mut problems = start_server(&app).err().map_or_else(Vec::new, |error| error.problems);
+    let done = problems.is_empty().then(|| Done::TurnedOn { app: app.name.clone() });
+    if !left_out.is_empty() {
+        problems.push(Problem::Clients(left_out));
     }
-    let failures = failures.join("\n");
-    Err(match started {
-        Ok(()) => format!("{} is on, but could not be registered everywhere.\n{failures}", app.name),
-        Err(why) => format!("{why}\nIt could not be registered everywhere either.\n{failures}"),
-    })
+    outcome(done, problems)
 }
 
 /// Makes sure an app can be started: its tool is there (fetched first, where the hub fetches it)
 /// and it has been added. Returns it.
-pub(super) fn set_up(id: &str) -> Result<App, String> {
+pub(super) fn set_up(id: &str) -> Result<App, ActionError> {
     let mut app = known(id)?;
     if !app.installed() && app.fetchable {
         let hub = Hub::load();
-        ensure_cli(hub.listed(id).ok_or_else(|| unknown(id))?)?;
+        ensure_cli(hub.listed(id).ok_or_else(|| Problem::Unknown(id.to_string()))?)?;
         app = known(id)?;
     } else if app.installed() {
         refresh_fetched(&app);
     }
     if !app.installed() {
-        return Err(format!("{} is not installed.", app.name));
+        return Err(Problem::NotInstalled { app: app.name }.into());
     }
     if !app.configured {
         app = add(id, AddOptions::default())?;
@@ -204,30 +199,25 @@ pub(super) fn set_up(id: &str) -> Result<App, String> {
 }
 
 /// Turns an app off: removes it from every client and stops its server.
-pub fn turn_off(id: &str) -> Result<(), String> {
+pub fn turn_off(id: &str) -> Result<(), ActionError> {
     let app = known(id)?;
     // Every client the hub knows, not only the enabled ones: nothing of ours is left behind.
-    let failures: Vec<String> =
-        clients::all().iter().filter_map(|client| client.unregister(&[&app.id]).err().map(|why| format!("{}: {why}", client.name))).collect();
+    let left_in: Vec<_> = clients::all().iter().filter_map(|client| Some((client.name, client.unregister(&[&app.id]).err()?))).collect();
     if app.port != 0 {
         control::shutdown(&app.id, app.port);
     }
-    if failures.is_empty() {
-        Ok(())
-    } else {
-        Err(failures.join("\n"))
-    }
+    outcome(Some(Done::TurnedOff), if left_in.is_empty() { Vec::new() } else { vec![Problem::Clients(left_in)] })
 }
 
-pub(super) fn edit(id: &str, change: impl FnOnce(&mut AppConfig)) -> Result<(), String> {
-    config::update(|config| {
-        change(config.apps.get_mut(id).ok_or_else(|| format!("{id} has not been added yet: `crafthub add {id}`."))?);
+pub(super) fn edit(id: &str, change: impl FnOnce(&mut AppConfig)) -> Result<(), ActionError> {
+    config::update_or(|config| {
+        change(config.apps.get_mut(id).ok_or_else(|| Problem::NotAdded { id: id.to_string(), live: false })?);
         Ok(())
     })
 }
 
 /// Moves an app's server to another port. Client sessions follow: they look the port up each time.
-pub fn set_port(id: &str, port: u16) -> Result<(), String> {
+pub fn set_port(id: &str, port: u16) -> Result<(), ActionError> {
     config::ensure_writable()?;
     let app = known(id)?;
     let id = app.id.as_str();
@@ -238,13 +228,14 @@ pub fn set_port(id: &str, port: u16) -> Result<(), String> {
         return Err(conflict.into());
     }
     let running = was_running(&app);
+    let start = |moved: &App| start_server(moved).map_err(|error| error.after(Done::Changed));
     if let Some(live) = &app.live {
         if running {
             control::shutdown(id, app.port);
         }
         set_up(&live.base)?;
         let moved = set_up_live(&live.base, Some(port), None)?;
-        return if running { start_server(&moved) } else { Ok(()) };
+        return if running { start(&moved) } else { Ok(()) };
     }
     if !app.configured {
         add(id, AddOptions { port: Some(port), ..Default::default() })?;
@@ -255,7 +246,7 @@ pub fn set_port(id: &str, port: u16) -> Result<(), String> {
         edit(id, |saved| saved.port = port)?;
     }
     match Hub::load().app(id) {
-        Some(moved) if running => start_server(&moved),
+        Some(moved) if running => start(&moved),
         _ => Ok(()),
     }
 }
@@ -263,7 +254,7 @@ pub fn set_port(id: &str, port: u16) -> Result<(), String> {
 /// Sets the folders an app's engine may read and write; an empty list lets it use any file. For
 /// an engine that saves into one folder only, `save` is that folder (`None` keeps the one chosen
 /// before): one of the folders, or with any file, any folder.
-pub fn set_roots(id: &str, dirs: &[String], save: Option<&str>) -> Result<(), String> {
+pub fn set_roots(id: &str, dirs: &[String], save: Option<&str>) -> Result<(), ActionError> {
     config::ensure_writable()?;
     // A live server opens the desktop app with its app's folders.
     if let Some(base) = live_base(id) {
@@ -277,20 +268,20 @@ pub fn set_roots(id: &str, dirs: &[String], save: Option<&str>) -> Result<(), St
     let app = known(id)?;
     let id = app.id.as_str();
     if !app.confinable() {
-        return Err(format!("The {} engine can't be restricted to a folder: its command-line tool has no option for it.", app.name));
+        return Err(Problem::AnyFile { app: app.name.clone() }.into());
     }
     if dirs.len() > 1 && !app.profile.multi_root {
-        return Err(format!("The {} engine takes one folder only. Give it a folder that holds everything it should reach.", app.name));
+        return Err(Problem::OneFolder { app: app.name.clone() }.into());
     }
     if let Some(missing) = dirs.iter().map(String::as_str).chain(save).find(|dir| !Path::new(dir).is_dir()) {
-        return Err(format!("There is no folder at {missing}."));
+        return Err(Problem::NoFolder(missing.to_string()).into());
     }
     if let Some(save) = save {
         if !app.profile.single_write_root {
-            return Err(format!("The {} engine saves wherever it may use files: it has no folder of its own to save into.", app.name));
+            return Err(Problem::SavesAnywhere { app: app.name.clone() }.into());
         }
         if !dirs.is_empty() && !dirs.iter().any(|dir| dir == save) {
-            return Err(format!("The {} engine saves into one of the folders it may use: give one of {}.", app.name, dirs.join(", ")));
+            return Err(Problem::SavesElsewhere { app: app.name.clone(), folders: dirs.to_vec() }.into());
         }
     }
     if !app.configured {
@@ -309,25 +300,21 @@ pub fn set_roots(id: &str, dirs: &[String], save: Option<&str>) -> Result<(), St
     // already open keeps the ones it was opened with. Each is restarted, whatever happens to the
     // other: neither may go on with the folders of before.
     let hub = Hub::load();
-    let mut failures = Vec::new();
+    let mut problems = Vec::new();
     for before in servers.iter().filter(|app| was_running(app)) {
         let Some(now) = hub.app(&before.id) else { continue };
         // Said here: from outside, a drive chosen for it looks like one of every drive (see `stale`).
         if now.files() != before.files() {
             control::shutdown(&now.id, now.port);
         }
-        failures.extend(start_server(&now).err());
+        problems.extend(start_server(&now).err().into_iter().flat_map(|error| error.problems));
     }
-    if failures.is_empty() {
-        Ok(())
-    } else {
-        Err(failures.join("\n"))
-    }
+    outcome(Some(Done::Changed), problems)
 }
 
 /// Forgets an app: turns it and its live server off and drops its settings. For a live server,
 /// only the live server is turned off and forgotten.
-pub fn remove(id: &str) -> Result<(), String> {
+pub fn remove(id: &str) -> Result<(), ActionError> {
     config::ensure_writable()?;
     // A client whose file can't be read doesn't keep the app in the hub: it is said afterwards.
     let mut left = Vec::new();
@@ -336,7 +323,7 @@ pub fn remove(id: &str) -> Result<(), String> {
     if let Some(live) = &app.live {
         left.extend(turn_off(id).err());
         edit(&live.base, |saved| saved.live = None)?;
-        return removed_but(id, &left);
+        return removed_but(id, left);
     }
     if Hub::load().app(&live_id(id)).is_some_and(|live| live.configured) {
         left.extend(turn_off(&live_id(id)).err());
@@ -349,16 +336,12 @@ pub fn remove(id: &str) -> Result<(), String> {
         config.apps.remove(id);
         Ok(())
     })?;
-    removed_but(id, &left)
+    removed_but(id, left)
 }
 
 /// Removed, but some clients' files couldn't be read, so they may still have it.
-pub(super) fn removed_but(id: &str, left: &[String]) -> Result<(), String> {
-    if left.is_empty() {
-        Ok(())
-    } else {
-        Err(format!("{id} is removed from the hub, but it may still be in these clients:\n{}", left.join("\n")))
-    }
+fn removed_but(id: &str, left: Vec<ActionError>) -> Result<(), ActionError> {
+    outcome(Some(Done::Removed { id: id.to_string() }), left.into_iter().flat_map(|error| error.problems).collect())
 }
 
 /// Keeps the control panel's language, by its code.
@@ -378,7 +361,7 @@ pub fn set_theme(theme: Option<&str>) -> Result<(), String> {
 }
 
 /// Adds and turns on every installed app that isn't in the hub yet.
-pub fn setup() -> Vec<(App, Result<(), String>)> {
+pub fn setup() -> Vec<(App, Result<(), ActionError>)> {
     let new: Vec<App> = Hub::load().apps().into_iter().filter(|app| app.available() && !app.configured).collect();
     new.into_iter()
         .map(|app| {

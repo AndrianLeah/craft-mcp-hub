@@ -3,20 +3,20 @@
 use super::*;
 
 /// Starts the app's server (restarting one that runs with other settings) and waits for its engine.
-pub(super) fn start_server(app: &App) -> Result<(), String> {
+pub(super) fn start_server(app: &App) -> Result<(), ActionError> {
     if !app.installed() {
-        return Err(format!("{} is not installed.", app.name));
+        return Err(Problem::NotInstalled { app: app.name.clone() }.into());
     }
     // Its server would take any port, where nobody finds it.
     if app.port == 0 {
-        return Err(format!("{0} has no port: `crafthub port {0} <port>` gives it one.", app.id));
+        return Err(Problem::NoPort { id: app.id.clone() }.into());
     }
     if let Occupant::Ours(running) = control::occupant(&app.id, app.port) {
         if stale(app, &running) {
             control::shutdown(&app.id, app.port);
         }
     }
-    let mut status = control::ensure_server(&app.id, app.port, Duration::from_secs(25))?;
+    let mut status = control::ensure_server(&app.id, app.port, Duration::from_secs(25)).map_err(Problem::NoServer)?;
     let deadline = Instant::now() + Duration::from_secs(30);
     while status.engine.state == EngineState::Starting && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(250));
@@ -26,27 +26,20 @@ pub(super) fn start_server(app: &App) -> Result<(), String> {
         }
     }
     if status.engine.state == EngineState::Failed {
-        return Err(format!("The server is up, but the {} engine does not start: {}", app.name, status.last_error));
+        return Err(Problem::EngineFailed { app: app.name.clone(), why: status.last_error }.into());
     }
     Ok(())
 }
 
 /// Restarts the app's server, which also closes any library it has open.
-pub fn restart(id: &str) -> Result<(), String> {
+pub fn restart(id: &str) -> Result<(), ActionError> {
     let app = known(id)?;
     if !app.configured {
-        return Err(not_added(&app));
+        // Nothing is done to an app, or a live server, that the hub has no settings of.
+        return Err(Problem::NotAdded { live: app.live.is_some(), id: app.id }.into());
     }
     control::shutdown(&app.id, app.port);
     start_server(&app)
-}
-
-/// Why nothing is done to an app, or a live server, that the hub has no settings of.
-fn not_added(app: &App) -> String {
-    match app.live {
-        Some(_) => format!("{0} has not been set up yet: `crafthub on {0}`.", app.id),
-        None => format!("{0} has not been added yet: `crafthub add {0}`.", app.id),
-    }
 }
 
 pub(super) fn was_running(app: &App) -> bool {

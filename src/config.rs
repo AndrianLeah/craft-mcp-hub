@@ -348,10 +348,15 @@ fn placed(item: &Item) -> Item {
 /// panel and a command changing them at the same moment don't undo each other's change: what takes
 /// long (a download, a tool's help) is done before, and `change` doesn't call this again.
 pub fn update<T>(change: impl FnOnce(&mut Config) -> Result<T, String>) -> Result<T, String> {
+    update_or(change)
+}
+
+/// [`update`], for a change that is refused with an error of its own.
+pub fn update_or<T, E: From<String>>(change: impl FnOnce(&mut Config) -> Result<T, E>) -> Result<T, E> {
     update_in(&paths::config_file(), &paths::config_lock(), change)
 }
 
-fn update_in<T>(file: &Path, lock: &Path, change: impl FnOnce(&mut Config) -> Result<T, String>) -> Result<T, String> {
+fn update_in<T, E: From<String>>(file: &Path, lock: &Path, change: impl FnOnce(&mut Config) -> Result<T, E>) -> Result<T, E> {
     let _lock = lock::take(lock, Duration::from_secs(10))
         .map_err(|e| format!("cannot take the settings' lock {}: {e}", lock.display()))?
         .ok_or_else(|| format!("the hub's settings are being changed by another program (lock {}): try again", lock.display()))?;
@@ -480,7 +485,7 @@ control = 7730
     #[test]
     fn a_change_that_fails_or_changes_nothing_writes_nothing() {
         in_a_folder("update", |file, lock| {
-            assert_eq!(update_in(file, lock, |config| Ok(config.apps.len())), Ok(0));
+            assert_eq!(update_in(file, lock, |config| Ok::<_, String>(config.apps.len())), Ok(0));
             assert!(!file.exists(), "nothing to keep: no file");
             // Written by hand, with a comment.
             let text = "# mine\ntheme = \"dark\"\n";
@@ -492,7 +497,7 @@ control = 7730
             assert_eq!(failed, Err("no".to_string()));
             update_in(file, lock, |config| {
                 config.theme = Some("dark".into());
-                Ok(())
+                Ok::<_, String>(())
             })
             .unwrap();
             assert_eq!(fs::read_to_string(file).unwrap(), text);
@@ -500,7 +505,7 @@ control = 7730
 
             update_in(file, lock, |config| {
                 config.theme = Some("light".into());
-                Ok(())
+                Ok::<_, String>(())
             })
             .unwrap();
             assert_eq!(fs::read_to_string(file).unwrap(), "# mine\ntheme = \"light\"\n");
@@ -535,7 +540,7 @@ kept = 2026-11-16
             let change = |change: &dyn Fn(&mut Config)| {
                 update_in(file, lock, |config| {
                     change(config);
-                    Ok(())
+                    Ok::<_, String>(())
                 })
                 .unwrap();
                 fs::read_to_string(file).unwrap()
@@ -582,7 +587,7 @@ kept = 2026-11-16
     /// those that were saved.
     #[test]
     fn a_first_app_is_written_as_ever() {
-        let photocraft = |config: &mut Config| {
+        let photocraft = |config: &mut Config| -> Result<(), String> {
             config.apps.insert("photocraft".into(), AppConfig { port: 7801, roots: Some(vec!["/a".into(), "/b".into()]), ..AppConfig::default() });
             Ok(())
         };

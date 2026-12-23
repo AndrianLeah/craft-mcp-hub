@@ -17,6 +17,7 @@ mod app;
 mod assistants;
 mod folders;
 mod live;
+mod outcome;
 mod ports;
 mod serve;
 mod servers;
@@ -27,6 +28,7 @@ pub use app::*;
 pub use assistants::*;
 pub use folders::*;
 pub use live::*;
+pub use outcome::*;
 pub use ports::*;
 pub use serve::serve;
 pub use servers::*;
@@ -283,7 +285,7 @@ mod tests {
         let added = prepare(&fresh, "imagecraft", &given).unwrap();
         assert_eq!((added.usual_port, added.custom, added.start), (Some(app.port), false, None));
         let refused = prepare(&fresh, "imagecraft", &AddOptions { like: Some("vectorcraft".into()), ..given.clone() }).err().unwrap();
-        assert!(refused.contains("The hub knows how to start imagecraft"), "{refused}");
+        assert_eq!(refused, Problem::OwnProfile { id: "imagecraft".to_string() }.into());
         // And another is started like it, by either name.
         for like in ["imagecraft", "photocraft"] {
             let added = prepare(&fresh, "my-imagecraft", &AddOptions { like: Some(like.into()), ..given.clone() }).unwrap();

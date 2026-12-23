@@ -1,0 +1,233 @@
+//! How an action went when it wasn't done in full: what was done all the same, and what didn't work.
+
+use super::*;
+use std::fmt;
+
+/// Why an action wasn't done, or not all of it: it tries every step it can, and says which didn't
+/// work. As text it is what the command line prints; the panel says it in its own words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActionError {
+    /// What was done all the same. `None`: the action failed.
+    pub done: Option<Done>,
+    /// What didn't work, in the order it was tried.
+    pub problems: Vec<Problem>,
+}
+
+/// What an action did, though not all of it worked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Done {
+    /// The app is on and its server runs, but some clients couldn't be given it.
+    TurnedOn { app: String },
+    /// Its server is stopped, but some clients may still have it.
+    TurnedOff,
+    /// The hub has forgotten it, but some clients may still have it.
+    Removed { id: String },
+    /// The setting is changed, but a server didn't start again with it.
+    Changed,
+}
+
+/// One thing that didn't work.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Problem {
+    /// The hub knows no app by this id.
+    Unknown(String),
+    /// Something else is meant to have been added first: the app, or the live server, of this id.
+    NotAdded {
+        id: String,
+        live: bool,
+    },
+    NotInstalled {
+        app: String,
+    },
+    BadId(String),
+    /// An app can't have an id that a live server would have.
+    LiveId(String),
+    /// The hub knows how to start this app, so it isn't started like another.
+    OwnProfile {
+        id: String,
+    },
+    NoPort {
+        id: String,
+    },
+    Port(PortConflict),
+    /// No AI client is on.
+    NoClient,
+    /// These clients couldn't be given the app, or have it taken out, each with why.
+    Clients(Vec<(&'static str, String)>),
+    /// The server is up, and its engine doesn't start: why, in its own words.
+    EngineFailed {
+        app: String,
+        why: String,
+    },
+    /// The server didn't start, or isn't the one that answers.
+    NoServer(String),
+    NoFile(String),
+    NoFolder(String),
+    /// The engine can't be kept to folders.
+    AnyFile {
+        app: String,
+    },
+    /// The engine takes one folder only.
+    OneFolder {
+        app: String,
+    },
+    /// The engine has no folder of its own to save into.
+    SavesAnywhere {
+        app: String,
+    },
+    /// The engine saves into one of these folders, and it was given another.
+    SavesElsewhere {
+        app: String,
+        folders: Vec<String>,
+    },
+    /// The app's tool can't drive its window.
+    NoLive {
+        app: String,
+        id: String,
+    },
+    /// The app's tool finds its window by itself, without a control port.
+    NoControl {
+        app: String,
+        id: String,
+    },
+    /// In the words of what failed: the settings' file, a download, the app's tool.
+    Other(String),
+}
+
+impl fmt::Display for Problem {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Problem::Unknown(id) => f.write_str(&unknown(id)),
+            Problem::NotAdded { id, live: true } => write!(f, "{id} has not been set up yet: `crafthub on {id}`."),
+            Problem::NotAdded { id, live: false } => write!(f, "{id} has not been added yet: `crafthub add {id}`."),
+            Problem::NotInstalled { app } => write!(f, "{app} is not installed."),
+            Problem::BadId(id) => write!(f, "`{id}` can't be an app id: use lowercase letters, digits and dashes."),
+            Problem::LiveId(id) => write!(
+                f,
+                "`{id}` can't be an app id: names ending in {LIVE_SUFFIX} are for the apps' live servers (`crafthub on <app>{LIVE_SUFFIX}`)."
+            ),
+            Problem::OwnProfile { id } => write!(
+                f,
+                "The hub knows how to start {id}, so it can't be started like another app. A build of your own is added under an id of its own: `crafthub add my-{id} --cli <path> --like {id}`."
+            ),
+            Problem::NoPort { id } => write!(f, "{id} has no port: `crafthub port {id} <port>` gives it one."),
+            Problem::Port(conflict) => conflict.fmt(f),
+            Problem::NoClient => f.write_str(&no_client_hint()),
+            Problem::Clients(clients) => f.write_str(&clients.iter().map(|(client, why)| format!("{client}: {why}")).collect::<Vec<_>>().join("\n")),
+            Problem::EngineFailed { app, why } => write!(f, "The server is up, but the {app} engine does not start: {why}"),
+            Problem::NoServer(why) | Problem::Other(why) => f.write_str(why),
+            Problem::NoFile(path) => write!(f, "There is no file at {path}."),
+            Problem::NoFolder(path) => write!(f, "There is no folder at {path}."),
+            Problem::AnyFile { app } => write!(f, "The {app} engine can't be restricted to a folder: its command-line tool has no option for it."),
+            Problem::OneFolder { app } => write!(f, "The {app} engine takes one folder only. Give it a folder that holds everything it should reach."),
+            Problem::SavesAnywhere { app } => write!(f, "The {app} engine saves wherever it may use files: it has no folder of its own to save into."),
+            Problem::SavesElsewhere { app, folders } => {
+                write!(f, "The {app} engine saves into one of the folders it may use: give one of {}.", folders.join(", "))
+            }
+            Problem::NoLive { app, id } => write!(
+                f,
+                "{app}'s command-line tool can't drive the open app: its `mcp` command has no option to attach to it. Its windowless engine (`{id}`) is all there is."
+            ),
+            Problem::NoControl { app, id } => write!(
+                f,
+                "{app} has no control port: its tool finds the app's open window by itself, while the window lets AI agents use it. `crafthub on {}` is all it needs.",
+                live_id(id)
+            ),
+        }
+    }
+}
+
+impl fmt::Display for ActionError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match &self.done {
+            Some(Done::TurnedOn { app }) => writeln!(f, "{app} is on, but could not be registered everywhere.")?,
+            Some(Done::Removed { id }) => writeln!(f, "{id} is removed from the hub, but it may still be in these clients:")?,
+            Some(Done::TurnedOff | Done::Changed) | None => {}
+        }
+        for (index, problem) in self.problems.iter().enumerate() {
+            if index > 0 {
+                f.write_str("\n")?;
+                if self.done.is_none() && matches!(problem, Problem::Clients(_)) {
+                    f.write_str("It could not be registered everywhere either.\n")?;
+                }
+            }
+            problem.fmt(f)?;
+        }
+        Ok(())
+    }
+}
+
+impl ActionError {
+    /// The same problems, of an action that did this all the same.
+    pub(super) fn after(self, done: Done) -> ActionError {
+        ActionError { done: Some(done), ..self }
+    }
+}
+
+/// How the steps of an action went, all tried: `done` when some of them worked.
+pub(super) fn outcome(done: Option<Done>, problems: Vec<Problem>) -> Result<(), ActionError> {
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(ActionError { done, problems })
+    }
+}
+
+impl From<Problem> for ActionError {
+    fn from(problem: Problem) -> ActionError {
+        ActionError { done: None, problems: vec![problem] }
+    }
+}
+
+impl From<PortConflict> for ActionError {
+    fn from(conflict: PortConflict) -> ActionError {
+        Problem::Port(conflict).into()
+    }
+}
+
+impl From<String> for ActionError {
+    fn from(why: String) -> ActionError {
+        Problem::Other(why).into()
+    }
+}
+
+impl From<ActionError> for String {
+    fn from(error: ActionError) -> String {
+        error.to_string()
+    }
+}
+
+/// The server didn't start, so there was nothing to check.
+impl From<ActionError> for CheckError {
+    fn from(error: ActionError) -> CheckError {
+        CheckError::Failed(error.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_action_says_what_it_did_and_what_didnt_work() {
+        let clients = || Problem::Clients(vec![("Codex", "read-only".to_string()), ("Cursor", "gone".to_string())]);
+        let engine = || Problem::EngineFailed { app: "FigCraft".to_string(), why: "no licence".to_string() };
+        let said = |done, problems| outcome(done, problems).unwrap_err().to_string();
+        assert!(outcome(None, Vec::new()).is_ok());
+        assert_eq!(said(None, vec![clients()]), "Codex: read-only\nCursor: gone");
+        assert_eq!(
+            said(Some(Done::TurnedOn { app: "FigCraft".to_string() }), vec![clients()]),
+            "FigCraft is on, but could not be registered everywhere.\nCodex: read-only\nCursor: gone"
+        );
+        assert_eq!(
+            said(None, vec![engine(), clients()]),
+            "The server is up, but the FigCraft engine does not start: no licence\nIt could not be registered everywhere either.\nCodex: read-only\nCursor: gone"
+        );
+        assert_eq!(
+            said(Some(Done::Removed { id: "figcraft".to_string() }), vec![clients()]),
+            "figcraft is removed from the hub, but it may still be in these clients:\nCodex: read-only\nCursor: gone"
+        );
+        let two = said(Some(Done::Changed), vec![engine(), Problem::NoServer("no answer".to_string())]);
+        assert_eq!(two, "The server is up, but the FigCraft engine does not start: no licence\nno answer");
+    }
+}
