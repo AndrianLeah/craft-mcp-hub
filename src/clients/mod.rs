@@ -292,6 +292,9 @@ impl Client {
     /// settings. Someone else's server under the same name is left alone.
     pub fn unregister(&self, apps: &[&str]) -> Result<(), String> {
         let Some(servers) = self.registered() else {
+            if self.cannot_have(apps) {
+                return Ok(());
+            }
             let entries = if let [app] = apps { format!("the {app} entry") } else { "the hub's entries".to_string() };
             return Err(format!("could not read {}: {entries} may still be in it", self.settings_file().display()));
         };
@@ -304,6 +307,15 @@ impl Client {
             Kind::File { format, key, .. } => self.edit(&ours, |text, app| format.remove(text, key, app)),
             Kind::Unknown(_) => Ok(()),
         }
+    }
+
+    /// Whether its settings file, which can't be read as what it should be, names neither the hub nor any
+    /// of these apps: none of the hub's entries is in it then.
+    fn cannot_have(&self, apps: &[&str]) -> bool {
+        fs::read(self.settings_file()).is_ok_and(|bytes| {
+            let text = String::from_utf8_lossy(&bytes).to_lowercase();
+            !text.contains("crafthub") && !apps.iter().any(|app| text.contains(app))
+        })
     }
 
     /// Changes the client's settings file, once for all the apps: makes `change` to its text for each

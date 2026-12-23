@@ -137,11 +137,13 @@ pub fn remove_client(id: &str) -> Result<(), String> {
     if !Config::load().custom_clients.contains_key(id) {
         return Err(unknown_client(id));
     }
-    disable_client(id)?;
+    // A client whose file can't be read is forgotten all the same: it is said afterwards.
+    let left = disable_client(id);
     config::update(|config| {
         config.custom_clients.remove(id);
         Ok(())
-    })
+    })?;
+    left.map_err(|why| format!("{id} is forgotten, but the hub's servers could not be taken out of it:\n{why}"))
 }
 
 pub(super) fn unknown_client(id: &str) -> String {

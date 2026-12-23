@@ -36,6 +36,8 @@ pub const ALL: &[Test] = &[
     ("a_described_client_keeps_its_comments_and_an_unknown_format_is_said", a_described_client_keeps_its_comments_and_an_unknown_format_is_said),
     ("an_app_started_like_another_is_given_its_folders_the_same_way", an_app_started_like_another_is_given_its_folders_the_same_way),
     ("removing_an_app_finishes_when_a_clients_file_cant_be_read", removing_an_app_finishes_when_a_clients_file_cant_be_read),
+    ("a_broken_file_that_cant_have_the_app_fails_nothing", a_broken_file_that_cant_have_the_app_fails_nothing),
+    ("a_described_client_with_a_broken_file_can_be_forgotten", a_described_client_with_a_broken_file_can_be_forgotten),
     ("the_live_server_of_an_app_uninstalled_since_can_still_be_taken_out", the_live_server_of_an_app_uninstalled_since_can_still_be_taken_out),
     ("ports_already_given_or_taken_are_refused", ports_already_given_or_taken_are_refused),
     ("a_server_on_an_apps_port_is_asked_only_if_it_is_the_apps", a_server_on_an_apps_port_is_asked_only_if_it_is_the_apps),
@@ -774,10 +776,11 @@ fn removing_an_app_finishes_when_a_clients_file_cant_be_read() {
     for name in ["fake.token", "fake.json"] {
         fs::write(live.join(name), "kept").unwrap();
     }
-    // Cursor, never enabled, with a settings file that isn't JSON.
+    // Cursor, never enabled, with a settings file that isn't JSON and has the hub's program in it.
     let cursor = hub.user.join(".cursor").join("mcp.json");
     fs::create_dir_all(cursor.parent().unwrap()).unwrap();
-    fs::write(&cursor, "{ not json").unwrap();
+    let broken = r#"{ "mcpServers": { "fake": { "command": "/opt/crafthub", "args": ["connect", "fake"] }, } }"#;
+    fs::write(&cursor, broken).unwrap();
 
     let said = hub.run_failing(&["remove", "fake"]);
     assert_eq!(
@@ -794,9 +797,49 @@ fn removing_an_app_finishes_when_a_clients_file_cant_be_read() {
     for name in ["fake.token", "fake.json"] {
         assert!(!live.join(name).exists(), "{name} is still there");
     }
-    assert_eq!(fs::read_to_string(&cursor).unwrap(), "{ not json");
+    assert_eq!(fs::read_to_string(&cursor).unwrap(), broken);
     let said = hub.run_failing(&["list", "fake"]);
     assert!(said.contains("No such app"), "{said}");
+}
+
+/// Someone else's file that can't be read and says nothing of the hub or of the app, as Cursor's with
+/// a comment in it, is no reason for `off` to fail.
+fn a_broken_file_that_cant_have_the_app_fails_nothing() {
+    let hub = TestHub::new("a_broken_file_that_cant_have_the_app_fails_nothing");
+    let client = use_test_client(&hub);
+    hub.add_app("fake");
+    hub.run(&["on", "fake"]);
+    let cursor = hub.user.join(".cursor").join("mcp.json");
+    fs::create_dir_all(cursor.parent().unwrap()).unwrap();
+    let broken = "{\n  // mine\n  \"mcpServers\": { \"other\": { \"command\": \"npx\" } }\n}\n";
+    fs::write(&cursor, broken).unwrap();
+    assert_eq!(hub.run(&["off", "fake"]).split_whitespace().collect::<Vec<_>>(), ["fake", "off"]);
+    assert_eq!(servers_in(&client), json!({}));
+    // The app's name alone may be the hub's entry.
+    fs::write(&cursor, broken.replace("other", "fake")).unwrap();
+    let said = hub.run_failing(&["off", "fake"]);
+    assert!(said.contains("the fake entry may still be in it"), "{said}");
+}
+
+/// A client described to the hub is forgotten also when its file can't be read any more: that is said
+/// once, whatever the number of apps.
+fn a_described_client_with_a_broken_file_can_be_forgotten() {
+    let hub = TestHub::new("a_described_client_with_a_broken_file_can_be_forgotten");
+    let client = use_test_client(&hub);
+    hub.add_app("one");
+    hub.add_app("two");
+    fs::write(&client, "{ crafthub").unwrap();
+    let said = hub.run_failing(&["clients", "remove", "e2e"]);
+    assert_eq!(
+        said.trim(),
+        format!(
+            "e2e is forgotten, but the hub's servers could not be taken out of it:\ncould not read {}: the hub's entries may still be in it",
+            client.display()
+        )
+    );
+    assert!(settings(&hub).get("custom_clients").is_none(), "{:?}", settings(&hub));
+    let left: Vec<Value> = serde_json::from_str(&hub.run(&["clients", "--json"])).unwrap();
+    assert!(left.iter().all(|client| client["id"] != "e2e"), "{left:?}");
 }
 
 // ---------------------------------------------------------------- ports
