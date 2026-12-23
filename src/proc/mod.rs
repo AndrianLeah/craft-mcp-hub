@@ -267,8 +267,22 @@ pub fn start_mark(pid: u32) -> Option<u64> {
 
 /// The processes in a process group (the leader's id), the leader too.
 #[cfg(unix)]
-fn group_members(group: u32) -> Vec<u32> {
+pub(crate) fn group_members(group: u32) -> Vec<u32> {
     os::group_members(group)
+}
+
+/// The session a process is in (`setsid`), if it is there.
+#[cfg(unix)]
+pub(crate) fn session_of(pid: u32) -> Option<u32> {
+    // SAFETY: a plain value; it fails for a process that isn't there.
+    let session = unsafe { libc::getsid(pid as libc::pid_t) };
+    u32::try_from(session).ok().filter(|session| *session > 0)
+}
+
+/// What tells this run of the system from the others: another one each time it starts.
+#[cfg(unix)]
+pub(crate) fn boot_id() -> Option<String> {
+    os::boot_id()
 }
 
 #[cfg(windows)]
@@ -297,17 +311,17 @@ pub fn display_command(args: &[String]) -> String {
 
 /// Starts a program that outlives us and shares nothing with us: no console, no stdio, its own
 /// process group.
-pub fn spawn_detached(program: &Path, args: &[String]) -> io::Result<()> {
+pub fn spawn_detached(program: &Path, args: &[String]) -> io::Result<Detached> {
     spawn_detached_in(program, args, &[], &crate::paths::hub_home())
 }
 
 /// Opens a desktop app the way [`spawn_detached`] starts a program, in the app's own folder.
 pub fn open_app(program: &Path, args: &[String], env: &[(String, String)]) -> io::Result<()> {
     let folder = program.parent().filter(|dir| dir.is_dir()).map_or_else(crate::paths::hub_home, Path::to_path_buf);
-    spawn_detached_in(program, args, env, &folder)
+    spawn_detached_in(program, args, env, &folder).map(|_| ())
 }
 
-fn spawn_detached_in(program: &Path, args: &[String], env: &[(String, String)], dir: &Path) -> io::Result<()> {
+fn spawn_detached_in(program: &Path, args: &[String], env: &[(String, String)], dir: &Path) -> io::Result<Detached> {
     let mut command = Command::new(program);
     command.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     command.envs(env.iter().map(|(name, value)| (name, value)));
@@ -318,7 +332,34 @@ fn spawn_detached_in(program: &Path, args: &[String], env: &[(String, String)], 
     if dir.is_dir() {
         command.current_dir(dir);
     }
-    detach(command)
+    Ok(Detached(Some(detach(command)?)))
+}
+
+/// A program started on its own, which goes on after whoever started it.
+pub struct Detached(Option<Child>);
+
+impl Detached {
+    /// Whether it has ended.
+    pub fn ended(&mut self) -> bool {
+        self.0.as_mut().is_some_and(|child| matches!(child.try_wait(), Ok(Some(_))))
+    }
+
+    #[cfg(test)]
+    fn id(&self) -> u32 {
+        self.0.as_ref().map_or(0, Child::id)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Detached {
+    /// If it ends while we are still running, someone has to take note of it.
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+    }
 }
 
 /// Whether a program by this file name is running. On Windows the system is asked directly:
@@ -335,7 +376,7 @@ pub fn is_running(file_name: &str) -> bool {
 }
 
 #[cfg(windows)]
-fn detach(mut command: Command) -> io::Result<()> {
+fn detach(mut command: Command) -> io::Result<Child> {
     use std::os::windows::process::CommandExt;
     const DETACHED_PROCESS: u32 = 0x0000_0008;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
@@ -344,8 +385,8 @@ fn detach(mut command: Command) -> io::Result<()> {
     // Out of the client's job object when it allows that, so closing the client doesn't take the server along.
     let base = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
     match command.creation_flags(base | CREATE_BREAKAWAY_FROM_JOB).spawn() {
-        Ok(_) => Ok(()),
-        Err(_) => command.creation_flags(base).spawn().map(|_| ()),
+        Ok(child) => Ok(child),
+        Err(_) => command.creation_flags(base).spawn(),
     }
 }
 
@@ -372,7 +413,7 @@ fn keep_std_handles_private() {
 }
 
 #[cfg(unix)]
-fn detach(mut command: Command) -> io::Result<()> {
+fn detach(mut command: Command) -> io::Result<Child> {
     use std::os::unix::process::CommandExt;
     // SAFETY: setsid is async-signal-safe and touches nothing of ours.
     unsafe {
@@ -381,35 +422,52 @@ fn detach(mut command: Command) -> io::Result<()> {
             Ok(())
         });
     }
-    let mut child = command.spawn()?;
-    // Reap it if it ends while we are still running.
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
-    Ok(())
+    command.spawn()
 }
 
-/// Ends a process by id, for a server that doesn't answer a shutdown request. On Unix it is asked
-/// first (SIGTERM), so a server stops its engines, and ended after 3 seconds if it is still there;
-/// on Windows it is ended at once, and its engines with it (they run in jobs it holds).
-pub fn kill(pid: u32) {
-    #[cfg(unix)]
-    {
-        let pid = pid as libc::pid_t;
-        // SAFETY: plain values; signal 0 only asks whether the process is there.
-        unsafe {
-            libc::kill(pid, libc::SIGTERM);
+/// A running program as it was seen, told apart from another that is given its number once it has
+/// ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Seen {
+    pub pid: u32,
+    /// Its [`start_mark`].
+    started: u64,
+}
+
+impl Seen {
+    /// The program with this number, if it runs.
+    pub fn now(pid: u32) -> Option<Seen> {
+        start_mark(pid).map(|started| Seen { pid, started })
+    }
+
+    pub fn runs(&self) -> bool {
+        Seen::now(self.pid) == Some(*self)
+    }
+
+    /// Ends it, if it still runs, for a server that doesn't answer a shutdown request. On Unix it
+    /// is asked first (SIGTERM), so a server stops its engines, and ended after 3 seconds if it is
+    /// still there; on Windows it is ended at once, and its engines with it (they run in jobs it
+    /// holds).
+    pub fn end(&self) {
+        #[cfg(windows)]
+        os::end(self.pid, self.started);
+        #[cfg(unix)]
+        {
+            let tell = |signal| {
+                if self.runs() {
+                    // SAFETY: plain values.
+                    unsafe {
+                        libc::kill(self.pid as libc::pid_t, signal);
+                    }
+                }
+            };
+            tell(libc::SIGTERM);
             let deadline = Instant::now() + Duration::from_secs(3);
-            while libc::kill(pid, 0) == 0 && Instant::now() < deadline {
+            while self.runs() && Instant::now() < deadline {
                 thread::sleep(Duration::from_millis(50));
             }
-            libc::kill(pid, libc::SIGKILL);
+            tell(libc::SIGKILL);
         }
-    }
-    #[cfg(windows)]
-    {
-        let pid = pid.to_string();
-        let _ = quiet(Command::new("taskkill").args(["/F", "/PID", &pid]).stdout(Stdio::null()).stderr(Stdio::null())).status();
     }
 }
 
@@ -430,6 +488,40 @@ mod tests {
             ("cmd".into(), vec!["/C".into(), format!("ping -n {} 127.0.0.1 > nul", secs + 1)])
         } else {
             ("sh".into(), vec!["-c".into(), format!("sleep {secs} & wait")])
+        }
+    }
+
+    #[test]
+    fn a_program_is_ended_only_as_the_one_that_was_seen() {
+        let (program, args) = hanging(60);
+        // (The one the shell started goes on for its minute: with an output of its own, nobody waits for it.)
+        let mut child = quiet(Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())).spawn().unwrap();
+        let seen = Seen::now(child.id()).unwrap();
+        // Another one had its number before.
+        let before = Seen { started: seen.started - 1, ..seen };
+        before.end();
+        assert!(seen.runs() && !before.runs(), "it isn't the one that was seen");
+        assert!(child.try_wait().unwrap().is_none());
+        seen.end();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while child.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < deadline, "it still runs");
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!seen.runs());
+        assert_eq!(Seen::now(seen.pid).filter(|now| *now == seen), None);
+    }
+
+    #[test]
+    fn a_program_started_on_its_own_is_known_to_have_ended() {
+        let (program, args) = hanging(60);
+        let mut long = spawn_detached(&program, &args).unwrap();
+        assert!(!long.ended());
+        Seen::now(long.id()).unwrap().end();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !long.ended() {
+            assert!(Instant::now() < deadline, "it isn't known to have ended");
+            thread::sleep(Duration::from_millis(20));
         }
     }
 

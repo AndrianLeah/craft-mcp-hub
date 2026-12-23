@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use std::collections::{HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -308,6 +308,11 @@ impl TestHub {
     /// Has the engines started from now on never answer `initialize`.
     pub fn engines_never_get_ready(&self) {
         fs::write(self.record.with_extension("mute"), "").expect("the stand-in engine can be told to hang");
+    }
+
+    /// Has the engines started from now on take this long to answer `initialize`.
+    pub fn engines_take_to_start(&self, time: Duration) {
+        fs::write(self.record.with_extension("slow"), time.as_millis().to_string()).expect("the stand-in engine can be told to be slow");
     }
 
     /// Has the servers started from now on give an engine this long to get ready.
@@ -804,6 +809,14 @@ impl Raw {
                 return Some(message);
             }
         }
+    }
+}
+
+impl Drop for Raw {
+    /// As the hub ends its own (`Conn`): a program another test starts as this one is made may have
+    /// inherited a copy, and would keep the connection open.
+    fn drop(&mut self) {
+        let _ = self.stream.shutdown(Shutdown::Both);
     }
 }
 

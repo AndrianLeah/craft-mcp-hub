@@ -1,0 +1,232 @@
+//! The bridge when its server goes away, or can't be there at all: what its client is told, and how
+//! its session goes on.
+
+use crate::scenarios::Test;
+use crate::support::{kill_hard, use_test_client, wait_for, Program, Session, TestHub};
+use serde_json::{json, Value};
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::net::Shutdown;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+pub const ALL: &[Test] = &[
+    ("every_request_of_a_batch_is_answered_also_when_the_server_goes", every_request_of_a_batch_is_answered_also_when_the_server_goes),
+    ("a_question_left_open_when_the_server_goes_is_withdrawn", a_question_left_open_when_the_server_goes_is_withdrawn),
+    ("a_chat_with_an_app_that_was_uninstalled_is_told_so_at_once", a_chat_with_an_app_that_was_uninstalled_is_told_so_at_once),
+    ("an_engine_slow_to_start_ends_no_open_session", an_engine_slow_to_start_ends_no_open_session),
+    ("a_server_too_busy_to_say_who_it_is_gets_its_sessions_back", a_server_too_busy_to_say_who_it_is_gets_its_sessions_back),
+    ("a_session_ends_a_connection_that_its_server_has_ended", a_session_ends_a_connection_that_its_server_has_ended),
+    ("a_server_that_dies_is_started_again_for_a_client_set_up_by_hand", a_server_that_dies_is_started_again_for_a_client_set_up_by_hand),
+    ("a_chat_hears_that_its_tools_may_have_changed_with_a_new_server", a_chat_hears_that_its_tools_may_have_changed_with_a_new_server),
+];
+
+/// What the app's bridges wrote in their log.
+fn bridge_log(hub: &TestHub) -> String {
+    fs::read_to_string(hub.home.join("logs").join("fake-client.log")).unwrap_or_default()
+}
+
+fn call(id: &str, tool: &str, text: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": tool, "arguments": { "text": text } } })
+}
+
+fn error_of(answer: &Value) -> &str {
+    answer["error"]["message"].as_str().unwrap_or_default()
+}
+
+/// Calls echo until the session works again, as while its bridge reconnects it is told to try again.
+fn echo_once_back(session: &mut Session) -> Value {
+    wait_for("the session to work again", || session.call("tools/call", json!({ "name": "echo", "arguments": { "text": "back" } })).get("result").cloned())
+}
+
+/// Only MCP 2025-03-26 has batches: each of its requests is one that must be answered, by the engine
+/// or, when the server goes, by the bridge.
+fn every_request_of_a_batch_is_answered_also_when_the_server_goes() {
+    let hub = TestHub::new("every_request_of_a_batch_is_answered_also_when_the_server_goes");
+    use_test_client(&hub);
+    let port = hub.add_app("fake");
+    hub.run(&["on", "fake"]);
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    a.send(&json!([call("first", "echo", "one"), { "jsonrpc": "2.0", "method": "notifications/progress" }, call("held", "rendezvous", "nobody comes")]));
+    assert_eq!(a.answer(&json!("first"))["result"]["structuredContent"]["text"], "one");
+    let status = hub.wait_for_server(port, "the other request to reach the engine", |status| status["pending"] == 1);
+
+    kill_hard(status["pid"].as_u64().unwrap());
+    let lost = a.answer(&json!("held"));
+    assert!(error_of(&lost).contains("lost during"), "{lost}");
+    // The bridge has no server now: it starts one only after 2 seconds. (If this computer takes
+    // longer to send them, there is one to answer them.)
+    a.send(&json!([call("early-1", "echo", "x"), call("early-2", "echo", "y")]));
+    for id in ["early-1", "early-2"] {
+        let answer = a.answer(&json!(id));
+        assert!(error_of(&answer).contains("try again") || answer["result"].is_object(), "{answer}");
+    }
+    echo_once_back(&mut a);
+}
+
+/// A question an engine put to the person stays on their screen until it is withdrawn, and the new
+/// server would take no notice of their answer.
+fn a_question_left_open_when_the_server_goes_is_withdrawn() {
+    let hub = TestHub::new("a_question_left_open_when_the_server_goes_is_withdrawn");
+    hub.add_app("fake");
+    let mut a = hub.connect("fake");
+    a.initialize_with("client-a", json!({ "sampling": {} }));
+    let ask = |a: &mut Session| {
+        a.request("tools/call", json!({ "name": "ask", "arguments": { "method": "sampling/createMessage", "params": { "messages": [], "maxTokens": 10 } } }));
+        a.expect("the engine's question", |message| message["method"] == "sampling/createMessage")["id"].clone()
+    };
+    // One that is answered is nobody's to withdraw.
+    let answered = ask(&mut a);
+    a.send(&json!({ "jsonrpc": "2.0", "id": answered, "result": { "role": "assistant", "content": { "type": "text", "text": "hi" }, "model": "test" } }));
+    let open = ask(&mut a);
+
+    hub.run(&["restart", "fake"]);
+    let withdrawn = a.expect("the question to be withdrawn", |message| message["method"] == "notifications/cancelled");
+    assert_eq!(withdrawn["params"]["requestId"], open, "{withdrawn}");
+    echo_once_back(&mut a);
+    assert_eq!(a.notifications("notifications/cancelled"), Vec::<Value>::new());
+}
+
+/// Still registered in the clients, as nothing told the hub that the app was uninstalled: each new
+/// chat used to wait 20 seconds for a server that had ended at once, and wasn't told why.
+fn a_chat_with_an_app_that_was_uninstalled_is_told_so_at_once() {
+    let hub = TestHub::new("a_chat_with_an_app_that_was_uninstalled_is_told_so_at_once");
+    let tool = hub.user.join(format!("own-tool{}", std::env::consts::EXE_SUFFIX));
+    fs::copy(hub.engine(), &tool).unwrap();
+    hub.add_app_with_tool("fake", &tool, "figcraft");
+    fs::remove_file(&tool).unwrap();
+    for id in ["fake", "fake-live"] {
+        let began = Instant::now();
+        let said = hub.run_failing(&["connect", id]);
+        assert!(said.contains("is not installed"), "{said}");
+        assert!(began.elapsed() < Duration::from_secs(10), "{id} waited {:?}", began.elapsed());
+    }
+}
+
+/// `crafthub restart all` after an update, with chats open: an app that takes longer to start than
+/// a server lets a request wait used to be lost to all of them, as each bridge gave up.
+fn an_engine_slow_to_start_ends_no_open_session() {
+    let hub = TestHub::new("an_engine_slow_to_start_ends_no_open_session");
+    let port = hub.add_app("fake");
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    let before = hub.status(port).expect("the server answers");
+
+    hub.engines_take_to_start(Duration::from_secs(28));
+    kill_hard(before["pid"].as_u64().unwrap());
+    // Another chat starts the server: the first one's bridge finds it there, with its engine starting.
+    let _b = hub.connect("fake");
+    let began = Instant::now();
+    hub.wait_for_server(port, "the new server", |status| status["pid"] != before["pid"]);
+    // As long as the test may wait, twice: longer than the engine takes.
+    wait_for("the engine to take longer than the bridge used to wait", || (began.elapsed() > Duration::from_secs(24)).then_some(()));
+    let after = hub.wait_for_server(port, "the session to be back", |status| status["sessionNames"] == json!(["client-a 1.0"]));
+    assert_eq!(after["engine"]["state"], "ready", "{after}");
+    echo_once_back(&mut a);
+}
+
+/// A server of the test's own in place of the app's. It does `before` each time it is asked who it
+/// is, and a call of `crash` ends the connection on its side; then it does `ended`, once the
+/// bridge has ended it on its own.
+fn server_on(port: u16, before: impl Fn() + Send + Sync + 'static, ended: impl Fn() + Send + Sync + 'static) -> Program {
+    Program::on(port, move |connection| {
+        // The token, then what is asked.
+        for line in BufReader::new(&connection).lines().map_while(Result::ok).skip(1) {
+            let asked: Value = serde_json::from_str(&line).expect("the hub speaks JSON");
+            let result = match asked["method"].as_str().unwrap_or_default() {
+                "hub/status" => {
+                    before();
+                    json!({ "app": "fake", "engine": { "state": "ready" } })
+                }
+                "initialize" => json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": { "name": "a-server", "version": "1.0" } }),
+                "hub/workspace" => json!({ "workspace": "shared" }),
+                "tools/call" if asked["params"]["name"] == "crash" => {
+                    let _ = connection.shutdown(Shutdown::Write);
+                    let _ = std::io::copy(&mut &connection, &mut std::io::sink());
+                    return ended();
+                }
+                "tools/call" => json!({ "content": [] }),
+                _ => continue,
+            };
+            let _ = writeln!(&connection, "{}", json!({ "jsonrpc": "2.0", "id": asked["id"], "result": result }));
+        }
+    })
+}
+
+/// `crafthub restart all` starts every engine at once: on a busy computer a server takes seconds to
+/// say even who it is, and its sessions must not give up on it as if it were gone.
+fn a_server_too_busy_to_say_who_it_is_gets_its_sessions_back() {
+    let hub = TestHub::new("a_server_too_busy_to_say_who_it_is_gets_its_sessions_back");
+    let busy = Arc::new(AtomicBool::new(false));
+    let now = busy.clone();
+    let before = move || {
+        if now.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(4500));
+        }
+    };
+    let _server = server_on(hub.add_app("fake"), before, || {});
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    busy.store(true, Ordering::SeqCst);
+    let lost = a.call("tools/call", json!({ "name": "crash" }));
+    assert!(error_of(&lost).contains("lost during"), "{lost}");
+    echo_once_back(&mut a);
+}
+
+/// A server that is stopping waits for its sessions to have read all it sent them, which it knows
+/// by their ending the connection too. This one says who it is only then.
+fn a_session_ends_a_connection_that_its_server_has_ended() {
+    let hub = TestHub::new("a_session_ends_a_connection_that_its_server_has_ended");
+    let waits = Arc::new(AtomicBool::new(false));
+    let (asked, ended) = (waits.clone(), waits.clone());
+    let before = move || {
+        while asked.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let _server = server_on(hub.add_app("fake"), before, move || ended.store(false, Ordering::SeqCst));
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    waits.store(true, Ordering::SeqCst);
+    a.call("tools/call", json!({ "name": "crash" }));
+    echo_once_back(&mut a);
+}
+
+/// A client the hub can't edit is given the app from `crafthub snippet`: no settings file the hub
+/// knows says that the app is on, and that doesn't mean that it was turned off.
+fn a_server_that_dies_is_started_again_for_a_client_set_up_by_hand() {
+    let hub = TestHub::new("a_server_that_dies_is_started_again_for_a_client_set_up_by_hand");
+    let port = hub.add_app("fake");
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    let before = hub.status(port).expect("the server answers");
+    kill_hard(before["pid"].as_u64().unwrap());
+    hub.wait_for_server(port, "the bridge to start the server again", |status| {
+        status["sessions"] == 1 && status["startedAt"].as_u64() > before["startedAt"].as_u64()
+    });
+    echo_once_back(&mut a);
+
+    // One that has been taken out of the hub meanwhile has nothing to be started from.
+    hub.run(&["remove", "fake"]);
+    wait_for("the bridge to give up", || bridge_log(&hub).contains("The server is gone: closing").then_some(()));
+    assert_eq!(hub.engine_starts().len(), 2);
+}
+
+/// After an update and `crafthub restart all`, an open chat went on with the tools of before.
+fn a_chat_hears_that_its_tools_may_have_changed_with_a_new_server() {
+    let hub = TestHub::new("a_chat_hears_that_its_tools_may_have_changed_with_a_new_server");
+    hub.add_app("fake");
+    let mut a = hub.connect("fake");
+    let init = a.initialize("client-a");
+    // The stand-in has tools and nothing else that is listed.
+    assert_eq!(init["capabilities"]["tools"]["listChanged"], true, "{init}");
+    assert!(a.notifications("notifications/tools/list_changed").is_empty());
+    hub.run(&["restart", "fake"]);
+    a.expect("the word that the tools may have changed", |message| message["method"] == "notifications/tools/list_changed");
+    echo_once_back(&mut a);
+    let others = a.unclaimed().into_iter().filter(|message| message["method"].as_str().is_some_and(|method| method.ends_with("/list_changed"))).count();
+    assert_eq!(others, 0, "it was told once, and of nothing else");
+}

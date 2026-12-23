@@ -133,7 +133,7 @@ impl Workspace {
         self.save_cache();
         let Some((_, capability, _)) = LISTS.iter().find(|(list, _, _)| *list == method) else { return };
         // resources/list and resources/templates/list are both announced as the resources changing.
-        let notification = json!({ "jsonrpc": "2.0", "method": format!("notifications/{capability}/list_changed") }).to_string();
+        let notification = protocol::list_changed(capability).to_string();
         for session in self.members() {
             session.send(&notification);
         }
@@ -232,7 +232,7 @@ impl Server {
         let deadline = Instant::now() + live.open_timeout;
         while Instant::now() < deadline {
             thread::sleep(Duration::from_millis(250));
-            if control::port_in_use(live.control) {
+            if control::listens(live.control) {
                 self.common.log.write(&format!("{} is open, with its control server on port {}", live.name, live.control));
                 return Ok(true);
             }

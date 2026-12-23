@@ -28,6 +28,7 @@ use crate::control::{self, Occupant};
 use crate::logger::Logger;
 use crate::paths::{inside, same_path, same_place, trim_path};
 use crate::protocol::{self, ask_id, initialized, list_id, listed, HubMethod, ENGINE_INIT_ID, INITIALIZED, MCP_VERSION, MCP_VERSIONS, ONCE, SHARED};
+use crate::protocol::{ENGINE_START_DEADLINE, START_TIMEOUT};
 use crate::route;
 use crate::rpc::{self, clip, read_line};
 use crate::status::{ChatStatus, EngineState, EngineStatus, LiveStatus, ProgramStatus, Status, WorkspaceStatus, NO_PROGRAM};
@@ -153,9 +154,6 @@ impl Default for UpdateTiming {
 /// The most a connection may send before it has presented the token.
 const HELLO_LIMIT: u64 = 4096;
 
-/// How long a session's `initialize` or request waits for an engine that is starting.
-const START_TIMEOUT: Duration = Duration::from_secs(25);
-
 /// How recently another session must have worked in a shared engine for a session starting to
 /// use it to be told (see `busy_notice`), and to be shown as working in the panel.
 pub const BUSY_WINDOW: Duration = Duration::from_secs(2 * 60);
@@ -171,9 +169,6 @@ fn workspace_counter(app: &str) -> PathBuf {
 fn last_workspace(app: &str) -> u64 {
     std::fs::read_to_string(workspace_counter(app)).ok().and_then(|text| text.trim().parse().ok()).unwrap_or(0)
 }
-
-/// How long an engine has to answer the hub's `initialize` before it is ended as a failed start.
-const ENGINE_START_DEADLINE: Duration = Duration::from_secs(60);
 
 /// [`ENGINE_START_DEADLINE`], or the milliseconds in `CRAFTHUB_START_DEADLINE_MS` (for the tests).
 fn start_deadline() -> Duration {

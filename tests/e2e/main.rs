@@ -10,6 +10,7 @@
 //!
 //! `cargo test --test e2e` runs them; a name, or part of one, runs only those tests.
 
+mod bridge_cases;
 #[path = "../common/mod.rs"]
 mod common;
 mod doctor_cases;
@@ -32,7 +33,7 @@ fn main() -> ExitCode {
     if let Some(record) = std::env::var_os(engine::RECORD_VAR) {
         return engine::run(record.into());
     }
-    let all: Vec<scenarios::Test> = [scenarios::ALL, settings_cases::ALL, session_cases::ALL, doctor_cases::ALL].concat();
+    let all: Vec<scenarios::Test> = [scenarios::ALL, settings_cases::ALL, session_cases::ALL, bridge_cases::ALL, doctor_cases::ALL].concat();
     let outcome = run_tests(&all);
     support::clean_up();
     outcome
