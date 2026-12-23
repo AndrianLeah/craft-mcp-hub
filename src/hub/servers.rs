@@ -50,18 +50,19 @@ pub(super) fn was_running(app: &App) -> bool {
 
 /// A full MCP round trip through the app's server. A registered app whose server is waiting for
 /// a session is started first, so the check says whether it really comes up.
-pub fn check(id: &str) -> Result<CheckOk, CheckError> {
+pub fn check(id: &str) -> Result<CheckOk, ActionError> {
     let app = known(id)?;
-    match control::check(&app.id, app.port) {
+    let checked = match control::check(&app.id, app.port) {
         Err(CheckError::NotRunning { .. }) if app.installed() && app.configured => {
             start_server(&app)?;
             control::check(&app.id, app.port)
         }
         checked => checked,
-    }
+    };
+    Ok(checked?)
 }
 
-pub fn close_library(id: &str) -> Result<(), String> {
+pub fn close_library(id: &str) -> Result<(), ActionError> {
     let app = known(id)?;
-    control::close_library(&app.id, app.port)
+    Ok(control::close_library(&app.id, app.port)?)
 }

@@ -9,7 +9,7 @@ use crate::shared::{ClientRow, Note};
 use crate::theme::{self, th};
 use crate::widgets::{
     caption, describe, dot, fold, galley, in_the_middle, link, menu_heading, menu_item, paint_caption, paint_text, paint_turning, place_of, put_button, words,
-    Flat, Look, Popup, SMALL_SIZE,
+    Flat, Look, Menu, Popup, SMALL_SIZE,
 };
 use crafthub::sync::lock;
 use crafthub::update_check::{self, Newer};
@@ -238,12 +238,12 @@ impl Panel {
         let (mut hovered, mut opened) = (None, None);
         for (i, assistant) in shown.iter().enumerate() {
             let rect = assistant_rect(i);
-            let id = egui::Id::new(("assistant", assistant.key()));
-            let response = ui.interact(rect, id, Sense::click());
+            let key = assistant.key();
+            let response = ui.interact(rect, egui::Id::new(("assistant", &key)), Sense::click());
             response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &assistant.name));
             describe(&response, &model::assistant_words(assistant));
-            let dim = focus.as_ref().is_some_and(|focus| *focus != assistant.key());
-            let menu = ui.memory(|memory| memory.is_popup_open(id.with("menu")));
+            let dim = focus.as_ref().is_some_and(|focus| *focus != key);
+            let menu = Menu::Assistant(&key).is_open(ui.ctx());
             let fill = if response.hovered() || menu { th().popup } else { th().surface };
             ui.painter().rect_filled(rect, CornerRadius::same(12), fill);
             let alpha = if dim { 0.45 } else { 1.0 };
@@ -261,10 +261,10 @@ impl Panel {
             let color = if assistant.unread { th().amber_text } else { th().muted };
             paint_text(ui, pos2(text_x, rect.center().y + 10.0), &model::assistant_words(assistant), 12.0, color.gamma_multiply(alpha), room_for_text);
             if response.hovered() {
-                hovered = Some(assistant.key());
+                hovered = Some(key.clone());
             }
             if menu {
-                opened = Some(assistant.key());
+                opened = Some(key);
             }
             let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
             self.assistant_menu(ui, assistant, &response, response.rect.right_top() + vec2(8.0, 0.0), now);
@@ -299,13 +299,14 @@ impl Panel {
     /// An assistant's menu, opened from it on the map or in the list: the apps it works in, and
     /// taking the apps out of it.
     fn assistant_menu(&mut self, ui: &mut Ui, assistant: &model::Assistant, button: &egui::Response, at: Pos2, now: &Now) {
-        let id = egui::Id::new(("assistant", assistant.key())).with("menu");
+        let key = assistant.key();
+        let menu = Menu::Assistant(&key);
         if button.clicked() {
-            ui.memory_mut(|memory| memory.toggle_popup(id));
+            menu.toggle(ui.ctx());
         }
         let client = assistant.client;
         let name = assistant.name.clone();
-        Popup { id, name: &assistant.name, button, at, pivot: egui::Align2::LEFT_TOP, width: 300.0, stays: false }.show(ui, |ui| {
+        Popup { menu, name: &assistant.name, button, at, pivot: egui::Align2::LEFT_TOP, width: 300.0, stays: false }.show(ui, |ui| {
             menu_heading(ui, &name.to_uppercase());
             ui.horizontal(|ui| {
                 ui.add_space(12.0);
@@ -349,12 +350,12 @@ impl Panel {
     /// The other AI clients the hub knows, those on this computer first, and the way to one it
     /// doesn't.
     fn add_assistant_menu(&mut self, ui: &mut Ui, button: &egui::Response, now: &Now) {
-        let id = egui::Id::new("add an assistant");
+        let menu = Menu::AddAssistant;
         if button.clicked() {
-            ui.memory_mut(|memory| memory.toggle_popup(id));
+            menu.toggle(ui.ctx());
         }
         let at = button.rect.right_top() + vec2(10.0, -4.0);
-        Popup { id, name: &tr!("+ Add an assistant"), button, at, pivot: egui::Align2::LEFT_BOTTOM, width: 320.0, stays: false }.show(ui, |ui| {
+        Popup { menu, name: &tr!("+ Add an assistant"), button, at, pivot: egui::Align2::LEFT_BOTTOM, width: 320.0, stays: false }.show(ui, |ui| {
             let (found, missing): (Vec<&ClientRow>, Vec<&ClientRow>) = now.clients.iter().filter(|c| !c.enabled).partition(|c| c.found);
             for (heading, list) in [(tr!("ON THIS COMPUTER"), &found), (tr!("NOT FOUND ON THIS COMPUTER"), &missing)] {
                 if list.is_empty() {
@@ -542,7 +543,7 @@ impl Panel {
             let shown = if self.absent_all { overview.not_installed.len() } else { overview.not_installed.len().min(3) };
             for (name, tagline) in &overview.not_installed[..shown] {
                 // A custom app has no tagline.
-                let line = if tagline.is_empty() { name.clone() } else { format!("{name} · {}", lang::any(tagline)) };
+                let line = if tagline.is_empty() { name.clone() } else { format!("{name} · {}", lang::text(tagline)) };
                 ui.label(words(line, 12.5, th().text));
             }
             if shown < overview.not_installed.len() {

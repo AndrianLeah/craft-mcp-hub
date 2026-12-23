@@ -11,7 +11,7 @@
 //! own, so neither has a signature.
 
 use crate::config::LIVE_SUFFIX;
-use crate::hub::valid_id;
+use crate::hub::{valid_id, ActionError};
 use crate::{download, files, paths, sync};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -322,7 +322,7 @@ fn with_extra_apps(mut catalog: Catalog) -> Catalog {
 
 /// Downloads the current catalog and its signature, and keeps them once the signature checks out.
 /// It is the newest copy then, so the one in use. Returns how many apps it lists.
-pub fn update() -> Result<usize, String> {
+pub fn update() -> Result<usize, ActionError> {
     let catalog = download::text(CATALOG_URL, MAX_CATALOG_BYTES)?;
     let signature = download::text(SIGNATURE_URL, MAX_SIGNATURE_BYTES)?;
     let listed = verified(&catalog, &signature, pinned_key()).map_err(|why| format!("The catalog from {CATALOG_URL} was not kept: {why}."))?;

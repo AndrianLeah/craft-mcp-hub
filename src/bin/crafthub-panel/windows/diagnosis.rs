@@ -5,7 +5,7 @@ use crate::jobs::Job;
 use crate::shared::{DiagnosisView, Note};
 use crate::theme::th;
 use crate::widgets::{check_line, list_box, modal, window_foot, FootButton, FootNote, Head, LineMark, Look, DIAGNOSE_WIDTH};
-use crate::{lang, model};
+use crate::{model, words};
 use crafthub::doctor::{self, Fix, Mark};
 use crafthub::sync::lock;
 use eframe::egui::{self, Margin, RichText};
@@ -46,18 +46,17 @@ impl Panel {
                         Mark::Warn | Mark::Unknown => LineMark::Warned,
                         Mark::Off => LineMark::Skipped,
                     };
-                    // What the doctor found comes from the hub, in English: translated as shown.
-                    let (name, found) = (lang::any(&check.name), lang::any(&check.found.to_string()));
+                    let (name, found) = (words::topic(check.topic), words::found(&check.found));
                     if check_line(ui, mark, &name, &found, fix.as_ref().map(|(label, _)| label.as_str()), busy) {
                         fix_clicked = fix.map(|(_, job)| job);
                     }
                 }
                 // While the checks run, the ones still to come: the next is being checked.
                 if running {
-                    let pending = view.planned.iter().filter(|(topic, name)| !view.checks.iter().any(|check| check.topic == *topic && &check.name == name));
-                    for (index, (_, name)) in pending.enumerate() {
+                    let pending = view.planned.iter().filter(|topic| !view.checks.iter().any(|check| check.topic == **topic));
+                    for (index, topic) in pending.enumerate() {
                         let (mark, found) = if index == 0 { (LineMark::Current, tr!("checking…")) } else { (LineMark::Waiting, tr!("waiting")) };
-                        check_line(ui, mark, &lang::any(name), &found, None, true);
+                        check_line(ui, mark, &words::topic(*topic), &found, None, true);
                     }
                 }
             });

@@ -7,6 +7,7 @@
 //! something failed. The AI clients each have a colour of their own, kept away from those three.
 
 use crafthub::clients;
+use crafthub::config::Theme;
 use eframe::egui::{self, Color32, CornerRadius, Stroke};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -153,13 +154,12 @@ pub fn follow(ctx: &egui::Context) {
     DARK_NOW.store(ctx.theme() == egui::Theme::Dark, Ordering::Relaxed);
 }
 
-/// The theme chosen in the panel, as kept in the hub's settings: `light`, `dark`, or none for the
-/// system's.
-pub fn preference(chosen: Option<&str>) -> egui::ThemePreference {
+/// The theme chosen in the panel, for egui; none is the system's.
+pub fn preference(chosen: Option<Theme>) -> egui::ThemePreference {
     match chosen {
-        Some("light") => egui::ThemePreference::Light,
-        Some("dark") => egui::ThemePreference::Dark,
-        _ => egui::ThemePreference::System,
+        Some(Theme::Light) => egui::ThemePreference::Light,
+        Some(Theme::Dark) => egui::ThemePreference::Dark,
+        None => egui::ThemePreference::System,
     }
 }
 

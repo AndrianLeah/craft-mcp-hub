@@ -5,27 +5,81 @@ use crate::actions::Actions;
 use crate::jobs::{Doing, Job};
 use crate::shared::{Busy, CheckResult, ClientRow, Failure, Link, Note, Row, Shared, PATIENCE};
 use crate::text::{and_list, apps, from_home, home_as_tilde};
-use crate::{lang, model};
+use crate::{model, words};
 use crafthub::clients::{self, Snapshot};
-use crafthub::config::Config;
-use crafthub::control::CheckError;
-use crafthub::hub::{self, AddOptions, App, Hub, PortConflict, StateKind};
+use crafthub::control::StartError;
+use crafthub::hub::{self, ActionError, AddOptions, App, Done, Hub, PortConflict, Problem, StateKind};
 use crafthub::sync::lock;
-use crafthub::uninstall::Stage;
+use crafthub::uninstall::{Stage, Undone};
 use eframe::egui;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// A failed check in a few words, for the row. The whole answer goes in its tooltip.
-pub fn short_failure(why: &CheckError, took: Duration) -> String {
-    match why {
-        CheckError::NoAnswer { .. } | CheckError::Unreachable { .. } => tr!("no answer in {seconds} s", seconds = took.as_secs().max(1)),
-        CheckError::NotRunning { .. } => tr!("not running"),
-        CheckError::PortUsed { port, .. } => tr!("port {port} is taken", port = port),
-        CheckError::TokenRefused => tr!("refused the hub's token"),
-        CheckError::Failed(why) => why.clone(),
+/// Why a job wasn't done, or not all of it.
+pub enum Wrong {
+    /// What went wrong with the one thing it does.
+    One(ActionError),
+    /// What went wrong with each of several apps, by name.
+    Each(Vec<(String, ActionError)>),
+    /// The custom app is added, by this id, but it couldn't be turned on.
+    Added { id: String, error: ActionError },
+}
+
+impl From<ActionError> for Wrong {
+    fn from(error: ActionError) -> Wrong {
+        Wrong::One(error)
+    }
+}
+
+impl Wrong {
+    /// What to say of the job: a sentence for the note, and the window that says why. `name` is its
+    /// app's or its assistant's, and `free_port` finds a port to move an app to.
+    pub fn told(&self, job: &Job, name: &str, free_port: impl FnOnce() -> u16) -> (String, Failure) {
+        let in_part = |error: &ActionError, name: &str| error.done.as_ref().map(|done| words::in_part(done, name));
+        // A job that did its work, and only part of it didn't, isn't said to have failed.
+        let done = match self {
+            Wrong::One(error) => in_part(error, name),
+            Wrong::Each(errors) if errors.iter().all(|(_, error)| error.done.is_some()) => job.done_in_part(),
+            Wrong::Each(_) => None,
+            Wrong::Added { error, .. } => in_part(error, name).or_else(|| Some(tr!("{name} is added, but couldn't turn on.", name = name))),
+        };
+        let why = match self {
+            Wrong::One(error) | Wrong::Added { error, .. } => words::problems(error),
+            Wrong::Each(errors) => {
+                let of_each = |(name, error): &(String, ActionError)| match in_part(error, name) {
+                    Some(done) => format!("{done}\n{}", words::problems(error)),
+                    None => format!("{name}: {}", words::problems(error)),
+                };
+                errors.iter().map(of_each).collect::<Vec<_>>().join("\n\n")
+            }
+        };
+        let in_part = done.is_some();
+        let said = done.or_else(|| job.failed(name)).unwrap_or_else(|| tr!("Something went wrong in the hub."));
+        let app = match self {
+            // What is out of the hub has no diagnosis.
+            Wrong::One(ActionError { done: Some(Done::Removed { .. }), .. }) | Wrong::Each(_) => None,
+            Wrong::One(_) => job.about().map(str::to_string),
+            Wrong::Added { id, .. } => Some(id.clone()),
+        };
+        let mut failure = Failure { in_part, app, ..Failure::of(job, &said, why) };
+        // A free port is offered to the app that was to be turned on.
+        let turning_on = match self {
+            Wrong::One(error) => job.turns_on().then_some(error),
+            Wrong::Each(_) => None,
+            Wrong::Added { error, .. } => Some(error),
+        };
+        let taken = |problem: &Problem| match problem {
+            Problem::Port(conflict) => Some(conflict.clone()),
+            // Taken after it was looked at: as its server started.
+            Problem::NoServer(StartError::PortUsed { port, by }) => Some(PortConflict::Used { port: *port, by: by.clone() }),
+            _ => None,
+        };
+        if let Some(conflict) = turning_on.and_then(|error| error.problems.iter().find_map(taken)) {
+            failure.offer_free_port(&conflict, free_port);
+        }
+        (said, failure)
     }
 }
 
@@ -33,20 +87,20 @@ impl Failure {
     /// What went wrong with a job: what is said of it, and why.
     fn of(job: &Job, said: &str, why: String) -> Failure {
         let title = said.trim_end_matches('.').to_string();
-        Failure { title, text: why, app: job.about().map(str::to_string), fix: None, job: Some(job.clone()) }
+        Failure { title, text: why, in_part: false, app: job.about().map(str::to_string), fix: None, job: Some(job.clone()) }
     }
 
-    /// For an app that couldn't turn on because something has its port: says so, and offers a
-    /// free one.
-    fn offer_free_port(&mut self, id: &str) {
-        let config = Config::load();
-        let Some(app) = Hub::load().app(id) else { return };
-        if let Some(conflict) = hub::port_conflict(&config, id, app.port).filter(|conflict| !matches!(conflict, PortConflict::Reserved(_))) {
-            let free = hub::free_port(&config, None);
-            let why = lang::any(conflict.to_string().trim_end_matches('.'));
-            self.text = tr!("{why}, so its server can't start there. Port {free} is free.", why = why, free = free);
-            self.fix = Some((tr!("Use port {port} and turn on", port = free), free));
+    /// For an app that couldn't turn on because of its port: offers a free one, when something else
+    /// has it.
+    fn offer_free_port(&mut self, conflict: &PortConflict, free_port: impl FnOnce() -> u16) {
+        match conflict {
+            PortConflict::Reserved(_) => return,
+            PortConflict::Given { .. } | PortConflict::Used { .. } => {}
         }
+        let free = free_port();
+        let why = words::port_conflict(conflict);
+        self.text = tr!("{why}, so its server can't start there. Port {free} is free.", why = why.trim_end_matches('.'), free = free);
+        self.fix = Some((tr!("Use port {port} and turn on", port = free), free));
     }
 }
 
@@ -142,7 +196,7 @@ fn broke(job: &Job, shared: &Mutex<Shared>, panic: &(dyn std::any::Any + Send)) 
     if let Some(uninstalling) = state.uninstalling.as_mut().filter(|_| *job == Job::Uninstall) {
         // Its window says it.
         let stage = uninstalling.stage.take().unwrap_or(Stage::Apps);
-        uninstalling.done.push((stage, String::new(), Err(why)));
+        uninstalling.done.push((stage, String::new(), Err(Undone::Other(why))));
         uninstalling.finished = true;
         return;
     }
@@ -154,10 +208,10 @@ fn broke(job: &Job, shared: &Mutex<Shared>, panic: &(dyn std::any::Any + Send)) 
 }
 
 /// What a job came to: the note that says so, if it has one, or why it couldn't be done.
-type Outcome = Result<Option<Note>, String>;
+type Outcome = Result<Option<Note>, Wrong>;
 
 /// Does a job, and leaves what it came to for the window: a note, and the window that says why when
-/// it couldn't be done, with the fix when it is a port something else has.
+/// it couldn't be done, or not all of it.
 fn run(job: &Job, shared: &Mutex<Shared>, ctx: &egui::Context, hub: &dyn Actions) {
     let work = Work { shared, ctx, hub };
     let name = lock(shared).subject(job);
@@ -167,14 +221,7 @@ fn run(job: &Job, shared: &Mutex<Shared>, ctx: &egui::Context, hub: &dyn Actions
         return;
     };
     hub.refresh(shared);
-    let failure = outcome.as_ref().err().map(|why| {
-        let said = job.failed(&name).unwrap_or_else(|| why.clone());
-        let mut failure = Failure::of(job, &said, why.clone());
-        if let (true, Some(id)) = (job.turns_on(), job.about()) {
-            failure.offer_free_port(id);
-        }
-        (said, failure)
-    });
+    let failure = outcome.as_ref().err().map(|wrong| wrong.told(job, &name, || hub.free_port()));
     let mut state = lock(shared);
     // A diagnosis closed and opened again meanwhile wasn't asked for anew, as this wasn't over: the
     // one open now still waits for its answer.
@@ -234,7 +281,7 @@ impl Work<'_> {
             Job::SetRoots(id, folders, save) => {
                 self.on_app(job, name, || self.hub.set_roots(id, folders, save.as_deref()), || files_note(name, folders, save.as_deref()))
             }
-            Job::AddCustom { id, options } => self.add_custom(job, id, options),
+            Job::AddCustom { id, options } => self.add_custom(job, id, options, name),
             Job::SetUpNew => self.on_each(job, |id| self.hub.turn_on(id), |n| Note::done(trn!("1 new app is on.", "{n} new apps are on.", n), start_a_chat(n))),
             Job::AllOn => self.on_each(
                 job,
@@ -255,18 +302,20 @@ impl Work<'_> {
             Job::CheckAll => Ok(Some(self.check_all(job))),
             Job::UpdateCatalog => {
                 self.says(job, None, name, None);
-                self.hub.update_catalog().map(|n| Some(Note::done(tr!("The list of apps is up to date."), trn!("It has 1 app.", "It has {n} apps.", n))))
+                let updated = self.hub.update_catalog();
+                updated.map(|n| Some(Note::done(tr!("The list of apps is up to date."), trn!("It has 1 app.", "It has {n} apps.", n)))).map_err(Wrong::One)
             }
             Job::LookAgain => Ok(Some(self.look_again(job))),
             Job::SetAppFolders(folders) => self.look_in(job, folders),
             Job::SetClient(id, true) => self.fill_client(job, id, name),
             Job::SetClient(id, false) => {
                 self.says(job, None, name, None);
-                self.hub.disable_client(id).map(|()| Some(Note::done(tr!("{client} no longer has your apps.", client = name), "")))
+                let off = self.hub.disable_client(id);
+                off.map(|()| Some(Note::done(tr!("{client} no longer has your apps.", client = name), ""))).map_err(Wrong::One)
             }
-            Job::SetLanguage(code) => self.hub.set_language(code).map(|()| None),
-            Job::OpenLanguageFolder => self.hub.open_language_folder().map(|()| None),
-            Job::SetTheme(theme) => self.hub.set_theme(theme.as_deref()).map(|()| None),
+            Job::SetLanguage(code) => self.hub.set_language(code).map(|()| None).map_err(Wrong::One),
+            Job::OpenLanguageFolder => self.hub.open_language_folder().map(|()| None).map_err(Wrong::One),
+            Job::SetTheme(theme) => self.hub.set_theme(*theme).map(|()| None).map_err(Wrong::One),
             // These have a window of their own, which says it all.
             Job::Diagnose(id) => {
                 self.diagnose(job, id, name);
@@ -304,27 +353,27 @@ impl Work<'_> {
     }
 
     /// A job on the one app it is about.
-    fn on_app(&self, job: &Job, name: &str, act: impl FnOnce() -> Result<(), String>, done: impl FnOnce() -> Note) -> Outcome {
+    fn on_app(&self, job: &Job, name: &str, act: impl FnOnce() -> Result<(), ActionError>, done: impl FnOnce() -> Note) -> Outcome {
         self.says(job, job.about(), name, None);
-        act().map(|()| Some(done()))
+        act().map(|()| Some(done())).map_err(Wrong::One)
     }
 
     /// A job on several apps, one after the other, saying what it does with each; fails with what
     /// went wrong, app by app.
-    fn on_each(&self, job: &Job, act: impl Fn(&str) -> Result<(), String>, done: impl FnOnce(usize) -> Note) -> Outcome {
+    fn on_each(&self, job: &Job, act: impl Fn(&str) -> Result<(), ActionError>, done: impl FnOnce(usize) -> Note) -> Outcome {
         let ids = self.ids(job);
         let mut errors = Vec::new();
         for (index, id) in ids.iter().enumerate() {
             let name = self.name(id);
             self.says(job, Some(id), &name, step(index, ids.len()));
-            if let Err(why) = act(id) {
-                errors.push(format!("{name}: {why}"));
+            if let Err(error) = act(id) {
+                errors.push((name, error));
             }
         }
         if errors.is_empty() {
             Ok(Some(done(ids.len())))
         } else {
-            Err(errors.join("\n\n"))
+            Err(Wrong::Each(errors))
         }
     }
 
@@ -333,10 +382,10 @@ impl Work<'_> {
         lock(self.shared).rows.iter().filter(|row| job.takes(row)).map(|row| row.app.id.clone()).collect()
     }
 
-    fn add_custom(&self, job: &Job, id: &str, options: &AddOptions) -> Outcome {
-        self.says(job, None, id, None);
+    fn add_custom(&self, job: &Job, id: &str, options: &AddOptions, name: &str) -> Outcome {
+        self.says(job, None, name, None);
         let app = self.hub.add(id, options.clone())?;
-        self.hub.turn_on(&app.id)?;
+        self.hub.turn_on(&app.id).map_err(|error| Wrong::Added { id: app.id.clone(), error })?;
         Ok(Some(Note::done(tr!("{name} is on, on port {port}.", name = app.name, port = app.port), start_a_chat(1))))
     }
 
@@ -353,9 +402,9 @@ impl Work<'_> {
                     let text = tr!("{tools} tools in {ms} ms", tools = ok.tools, ms = ok.millis);
                     CheckResult { ok: true, short, text, at: Instant::now() }
                 }
-                Err(why) => {
+                Err(error) => {
                     failing.push(id.clone());
-                    CheckResult { ok: false, short: short_failure(&why, started.elapsed()), text: why.to_string(), at: Instant::now() }
+                    CheckResult { ok: false, short: words::check_in_short(&error, started.elapsed()), text: words::problems(&error), at: Instant::now() }
                 }
             };
             lock(self.shared).checks.insert(id.clone(), result);
@@ -481,11 +530,14 @@ mod tests {
     use super::*;
     use crate::actions::{Removed, ThisHub};
     use crate::demo::{self, Scene};
+    use crate::model::Badge;
     use crate::shared::{DiagnosisView, Removal, Tone};
     use crate::testing::Folder;
-    use crafthub::control::CheckOk;
+    use crafthub::config::{Config, PortOwner, Theme};
+    use crafthub::control::{CheckOk, Stranger};
     use crafthub::doctor::{Check, Diagnosis};
     use crafthub::paths;
+    use crafthub::uninstall::LeftOver;
     use std::sync::mpsc;
 
     /// Runs `check` in a test program of its own on a hub of its own, where no AI client is enabled:
@@ -507,20 +559,28 @@ mod tests {
     #[derive(Default)]
     struct PretendHub {
         asked: Mutex<Vec<String>>,
-        fails: Vec<&'static str>,
+        /// What goes wrong with these.
+        fails: Vec<(String, ActionError)>,
         breaks: Vec<&'static str>,
         /// A diagnosis whose window opens again while the apps are looked at after it.
         reopened: Mutex<Option<DiagnosisView>>,
     }
 
     impl PretendHub {
-        fn does(&self, what: String) -> Result<(), String> {
+        /// One where this goes wrong so.
+        fn with(what: &str, error: impl Into<ActionError>) -> PretendHub {
+            PretendHub { fails: vec![(what.to_string(), error.into())], ..PretendHub::default() }
+        }
+
+        /// One that fails at this.
+        fn failing(what: &str) -> PretendHub {
+            PretendHub::with(what, format!("{what} failed"))
+        }
+
+        fn does(&self, what: String) -> Result<(), ActionError> {
             lock(&self.asked).push(what.clone());
             assert!(!self.breaks.contains(&what.as_str()), "a fault in {what}");
-            if self.fails.contains(&what.as_str()) {
-                return Err(format!("{what} failed"));
-            }
-            Ok(())
+            self.fails.iter().find(|(fails, _)| *fails == what).map_or(Ok(()), |(_, error)| Err(error.clone()))
         }
 
         /// What it was asked for so far.
@@ -538,70 +598,73 @@ mod tests {
                 }
             }
         }
-        fn turn_on(&self, id: &str) -> Result<(), String> {
+        fn turn_on(&self, id: &str) -> Result<(), ActionError> {
             self.does(format!("turn on {id}"))
         }
-        fn turn_off(&self, id: &str) -> Result<(), String> {
+        fn turn_off(&self, id: &str) -> Result<(), ActionError> {
             self.does(format!("turn off {id}"))
         }
-        fn restart(&self, id: &str) -> Result<(), String> {
+        fn restart(&self, id: &str) -> Result<(), ActionError> {
             self.does(format!("restart {id}"))
         }
-        fn remove(&self, id: &str) -> Result<(), String> {
+        fn remove(&self, id: &str) -> Result<(), ActionError> {
             self.does(format!("remove {id}"))
         }
-        fn close_library(&self, id: &str) -> Result<(), String> {
+        fn close_library(&self, id: &str) -> Result<(), ActionError> {
             self.does(format!("close library {id}"))
         }
-        fn set_port(&self, id: &str, port: u16) -> Result<(), String> {
+        fn set_port(&self, id: &str, port: u16) -> Result<(), ActionError> {
             self.does(format!("port {id} {port}"))
         }
-        fn set_roots(&self, id: &str, folders: &[String], save: Option<&str>) -> Result<(), String> {
+        fn free_port(&self) -> u16 {
+            7811
+        }
+        fn set_roots(&self, id: &str, folders: &[String], save: Option<&str>) -> Result<(), ActionError> {
             self.does(format!("roots {id} {folders:?} {save:?}"))
         }
-        fn add(&self, id: &str, options: AddOptions) -> Result<App, String> {
+        fn add(&self, id: &str, options: AddOptions) -> Result<App, ActionError> {
             self.does(format!("add {id}"))?;
             let mut app = demo::shared(Scene::Main).rows.remove(0).app;
             (app.id, app.name, app.port) = (id.to_string(), options.name.unwrap_or_default(), 7850);
             Ok(app)
         }
-        fn check(&self, id: &str) -> Result<CheckOk, CheckError> {
-            self.does(format!("check {id}")).map_err(CheckError::Failed)?;
+        fn check(&self, id: &str) -> Result<CheckOk, ActionError> {
+            self.does(format!("check {id}"))?;
             Ok(CheckOk { tools: 24, names: Vec::new(), millis: 180, server: String::new() })
         }
-        fn enable_client(&self, id: &str) -> Result<usize, String> {
+        fn enable_client(&self, id: &str) -> Result<usize, ActionError> {
             self.does(format!("enable {id}")).map(|()| 3)
         }
-        fn disable_client(&self, id: &str) -> Result<(), String> {
+        fn disable_client(&self, id: &str) -> Result<(), ActionError> {
             self.does(format!("disable {id}"))
         }
-        fn update_catalog(&self) -> Result<usize, String> {
+        fn update_catalog(&self) -> Result<usize, ActionError> {
             self.does("update catalog".into()).map(|()| 20)
         }
-        fn set_app_folders(&self, folders: &[String]) -> Result<Vec<String>, String> {
+        fn set_app_folders(&self, folders: &[String]) -> Result<Vec<String>, ActionError> {
             self.does(format!("folders {folders:?}")).map(|()| vec!["PhotoCraft".into(), "FigCraft".into()])
         }
-        fn set_language(&self, code: &str) -> Result<(), String> {
+        fn set_language(&self, code: &str) -> Result<(), ActionError> {
             self.does(format!("language {code}"))
         }
-        fn set_theme(&self, theme: Option<&str>) -> Result<(), String> {
+        fn set_theme(&self, theme: Option<Theme>) -> Result<(), ActionError> {
             self.does(format!("theme {theme:?}"))
         }
         fn diagnose(&self, id: &str, _: &mut dyn FnMut(&[Check])) -> Diagnosis {
             let _ = self.does(format!("diagnose {id}"));
             Diagnosis { checks: Vec::new(), report: format!("the report of {id}") }
         }
-        fn open_language_folder(&self) -> Result<(), String> {
+        fn open_language_folder(&self) -> Result<(), ActionError> {
             self.does("open languages".into())
         }
         fn removal(&self) -> Removal {
             let _ = self.does("removal".into());
             demo::shared(Scene::UninstallConfirm).removal.unwrap()
         }
-        fn uninstall(&self, progress: &mut dyn FnMut(Stage)) -> (Vec<Removed>, Option<String>) {
+        fn uninstall(&self, progress: &mut dyn FnMut(Stage)) -> (Vec<Removed>, Vec<LeftOver>) {
             progress(Stage::Programs);
             let _ = self.does("uninstall".into());
-            (Vec::new(), None)
+            (Vec::new(), Vec::new())
         }
     }
 
@@ -728,7 +791,7 @@ mod tests {
                 "add fork",
                 "My Fork is on, on port 7850.",
                 "Start a new chat to use it.",
-                "fork couldn't be added",
+                "My Fork couldn't be added",
             ),
             (
                 Job::SetClient("codex", true),
@@ -749,14 +812,11 @@ mod tests {
             assert_eq!((note.tone, note.text.as_str(), note.next.as_str()), (Tone::Done, text, next), "{job:?}");
             assert!(shared.failure.is_none() && shared.busy.is_none() && shared.asked.is_empty(), "{job:?}");
 
-            // A turn on that fails looks for the port's owner in the hub's settings: that is another test's.
-            if job.turns_on() {
-                continue;
-            }
-            let hub = PretendHub { fails: vec![asks], ..Default::default() };
+            let hub = PretendHub::failing(asks);
             let shared = worked(&hub, demo::shared(Scene::Main), std::slice::from_ref(&job));
             let failure = shared.failure.expect("the window");
-            assert_eq!((failure.title.as_str(), failure.text), (failed, format!("{asks} failed")), "{job:?}");
+            assert_eq!((failure.title.as_str(), failure.text.as_str()), (failed, format!("{asks} failed").as_str()), "{job:?}");
+            assert!(failure.badge() == Badge::Problem && failure.fix.is_none() && failure.app.as_deref() == job.about(), "{job:?}");
             assert!(shared.note.is_some_and(|note| note.tone == Tone::Problem) && shared.busy.is_none(), "{job:?}");
         }
     }
@@ -766,7 +826,7 @@ mod tests {
         let on = |shared: &Shared| -> Vec<String> { shared.rows.iter().filter(|row| row.state.is_on()).map(|row| row.app.id.clone()).collect() };
         let shared = demo::shared(Scene::Main);
         let ids = on(&shared);
-        let hub = PretendHub { fails: vec!["turn off figcraft"], ..Default::default() };
+        let hub = PretendHub::failing("turn off figcraft");
         let shared = worked(&hub, shared, &[Job::AllOff]);
         let asked: Vec<String> = hub.asked().into_iter().filter(|what| what != "refresh").collect();
         assert_eq!(asked, ids.iter().map(|id| format!("turn off {id}")).collect::<Vec<_>>());
@@ -778,6 +838,127 @@ mod tests {
         let shared = worked(&hub, demo::shared(Scene::Main), &[Job::MoveAndTurnOn("photocraft".into(), 7900)]);
         assert_eq!(hub.asked(), ["refresh", "port photocraft 7900", "turn on photocraft", "refresh"]);
         assert_eq!(shared.note.expect("a note").text, "PhotoCraft is on, on port 7900.");
+    }
+
+    /// A job that did its work but for one assistant isn't said to have failed: the app is on, and the
+    /// window says which assistant doesn't have it, and why.
+    #[test]
+    fn a_job_done_in_part_says_what_is_left() {
+        let app = || "photocraft".to_string();
+        let codex = || vec![Problem::Clients(vec![("Codex", "config.toml is read-only".to_string())])];
+        let not_ready = || vec![Problem::EngineFailed { app: "PhotoCraft".to_string(), why: "no licence".to_string() }];
+        let other = || vec![Problem::Other("config.toml is read-only".to_string())];
+        let on = || Done::TurnedOn { app: "PhotoCraft".to_string() };
+        let (codex_says, engine_says) = ("Codex: config.toml is read-only", "The server is up, but the PhotoCraft engine does not start: no licence");
+        let cases = [
+            (Job::TurnOn(app()), "turn on photocraft", on(), codex(), "PhotoCraft is on, but could not be registered everywhere", codex_says),
+            (Job::TurnOff(app()), "turn off photocraft", Done::TurnedOff, codex(), "PhotoCraft is off, but some assistants may still have it", codex_says),
+            (
+                Job::Remove(app()),
+                "remove photocraft",
+                Done::Removed { id: app() },
+                codex(),
+                "PhotoCraft is out of the hub, but some assistants may still have it",
+                codex_says,
+            ),
+            (Job::SetPort(app(), 7900), "port photocraft 7900", Done::Changed, not_ready(), "The change is kept, but PhotoCraft couldn't restart", engine_says),
+            (
+                Job::SetClient("codex", true),
+                "enable codex",
+                Done::ClientOn,
+                other(),
+                "Codex is on, but your apps couldn't be added to it",
+                "config.toml is read-only",
+            ),
+            (
+                Job::SetClient("codex", false),
+                "disable codex",
+                Done::ClientOff,
+                other(),
+                "Codex is off, but it may still have your apps",
+                "config.toml is read-only",
+            ),
+        ];
+        for (job, asks, done, problems, title, text) in cases {
+            let gone = matches!(done, Done::Removed { .. });
+            let hub = PretendHub::with(asks, ActionError { done: Some(done), problems });
+            let shared = worked(&hub, demo::shared(Scene::Main), std::slice::from_ref(&job));
+            let failure = shared.failure.expect("the window");
+            assert_eq!((failure.title.as_str(), failure.text.as_str(), failure.badge()), (title, text, Badge::Notice), "{job:?}");
+            assert_eq!(failure.app.as_deref(), job.about().filter(|_| !gone), "{job:?}: what is out of the hub has no diagnosis");
+            let note = shared.note.expect("a note");
+            assert_eq!(note.text, format!("{title}."), "{job:?}");
+            assert!(matches!(note.link, Some((_, Link::Error))), "{job:?}: it leads to the window");
+        }
+
+        // Every app is off, and the same assistant couldn't be changed for any of them.
+        let shared = demo::shared(Scene::Main);
+        let on: Vec<(String, String)> = shared.rows.iter().filter(|row| row.state.is_on()).map(|row| (row.app.id.clone(), row.app.name.clone())).collect();
+        let in_part = || ActionError { done: Some(Done::TurnedOff), problems: codex() };
+        let all: Vec<(String, ActionError)> = on.iter().map(|(id, _)| (format!("turn off {id}"), in_part())).collect();
+        let hub = PretendHub { fails: all.clone(), ..Default::default() };
+        let failure = worked(&hub, shared, &[Job::AllOff]).failure.expect("the window");
+        assert_eq!((failure.title.as_str(), failure.in_part), ("Your apps are off, but some assistants may still have them", true));
+        let each: Vec<String> = on.iter().map(|(_, name)| format!("{name} is off, but some assistants may still have it.\n{codex_says}")).collect();
+        assert_eq!(failure.text, each.join("\n\n"));
+        // One of them is still on: that is what the title says.
+        let mut one_on = all;
+        one_on[0].1 = Problem::Other("it broke".to_string()).into();
+        let failure = worked(&PretendHub { fails: one_on, ..Default::default() }, demo::shared(Scene::Main), &[Job::AllOff]).failure.expect("the window");
+        assert_eq!((failure.title.as_str(), failure.in_part), ("Not every app could turn off", false));
+        assert!(failure.text.starts_with(&format!("{}: it broke\n\n", on[0].1)), "{}", failure.text);
+    }
+
+    /// A custom app that was added and only couldn't start is in the hub: it is said so, by the name
+    /// typed for it, and what puts it right is a click away.
+    #[test]
+    fn a_custom_app_that_was_added_but_couldnt_start_says_so() {
+        let job = Job::AddCustom { id: "fork".into(), options: AddOptions { name: Some("My Fork".into()), ..Default::default() } };
+        let failure = |problem: Problem| {
+            let shared = worked(&PretendHub::with("turn on fork", problem), demo::shared(Scene::Main), std::slice::from_ref(&job));
+            assert_eq!(shared.note.expect("a note").text, "My Fork is added, but couldn't turn on.");
+            let failure = shared.failure.expect("the window");
+            assert_eq!((failure.title.as_str(), failure.in_part), ("My Fork is added, but couldn't turn on", true));
+            assert_eq!(failure.app.as_deref(), Some("fork"), "it has a diagnosis");
+            (failure.text, failure.fix)
+        };
+        let (text, fix) = failure(Problem::NoServer(StartError::Ended { why: Some("no tool".into()), log: "fork.log".into() }));
+        assert_eq!((text.as_str(), fix), ("the server ended as it started: no tool (log: fork.log)", None));
+        let (text, fix) = failure(Problem::Port(PortConflict::Used { port: 7850, by: Stranger::Program }));
+        assert_eq!(text, "Port 7850 is already used by another program, so its server can't start there. Port 7811 is free.");
+        assert_eq!(fix, Some(("Use port 7811 and turn on".to_string(), 7811)));
+    }
+
+    /// A free port is offered to an app whose own something else has, not to one the system keeps for
+    /// itself, and only when the app was to be turned on.
+    #[test]
+    fn a_free_port_is_offered_when_something_else_has_the_apps() {
+        let turned_on = |conflict: PortConflict, job: Job| {
+            let error = ActionError::from(conflict);
+            Wrong::One(error).told(&job, "PhotoCraft", || 7811).1
+        };
+        let turn_on = || Job::TurnOn("photocraft".into());
+        let taken = [
+            (
+                PortConflict::Given { port: 7801, to: PortOwner::Desktop("figcraft".into()) },
+                "Port 7801 is already given to the desktop app of figcraft-live (its control port)",
+            ),
+            (PortConflict::Used { port: 7801, by: Stranger::App("wordcraft".into()) }, "Port 7801 is already used by the hub server of wordcraft"),
+        ];
+        for (conflict, why) in taken {
+            let failure = turned_on(conflict.clone(), turn_on());
+            assert_eq!(failure.text, format!("{why}, so its server can't start there. Port 7811 is free."));
+            assert_eq!(failure.fix, Some(("Use port 7811 and turn on".to_string(), 7811)));
+            let moved = turned_on(conflict, Job::SetPort("photocraft".into(), 7801));
+            assert_eq!((moved.text, moved.fix), (format!("{why}."), None), "it was only to change its port");
+        }
+        // Also when it was free until the server started.
+        let late = StartError::PortUsed { port: 7801, by: Stranger::Program };
+        let late = Wrong::One(Problem::NoServer(late).into()).told(&turn_on(), "PhotoCraft", || 7811).1;
+        assert_eq!(late.text, "Port 7801 is already used by another program, so its server can't start there. Port 7811 is free.");
+        assert_eq!(late.fix, Some(("Use port 7811 and turn on".to_string(), 7811)));
+        let kept = turned_on(PortConflict::Reserved(80), turn_on());
+        assert_eq!((kept.text.as_str(), kept.fix), ("Port 80 is reserved by the system: use 1024 or higher.", None));
     }
 
     /// A refresh asks every app's server how it is, which a silent port makes slow: a job is
@@ -841,7 +1022,7 @@ mod tests {
         let hub = PretendHub { breaks: vec!["uninstall"], ..Default::default() };
         let left = worked(&hub, uninstalling(), &jobs).uninstalling.expect("its window");
         assert!(left.finished && left.stage.is_none());
-        assert_eq!(left.done, [(Stage::Programs, String::new(), Err("a fault in uninstall".to_string()))]);
+        assert_eq!(left.done, [(Stage::Programs, String::new(), Err(Undone::Other("a fault in uninstall".to_string())))]);
     }
 
     #[test]
@@ -865,6 +1046,114 @@ mod tests {
             done(Job::SetPort("testcraft".into(), 17999), &shared);
             let title = lock(&shared).failure.as_ref().map(|failure| failure.title.clone());
             assert_eq!(title.as_deref(), Some("testcraft couldn't move to port 17999"));
+        });
+    }
+
+    /// What the hub itself says it did when one assistant's settings can't be written: each of these
+    /// jobs was done.
+    #[test]
+    fn a_hub_that_cant_write_one_assistants_settings_says_what_it_did() {
+        in_a_scratch_hub("a_hub_that_cant_write_one_assistants_settings_says_what_it_did", || {
+            let file = |client: &str| {
+                let file = clients::get(client).expect("a client the hub knows").settings_file();
+                assert!(file.starts_with(paths::home_dir()), "{}", file.display());
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                file
+            };
+            let (cursor, codex) = (file("cursor"), file("codex"));
+            let program = paths::home_dir().join("fork-cli");
+            std::fs::write(&program, "").unwrap();
+            let settings = format!(
+                "clients = [\"cursor\"]\n[apps.fork]\nname = \"My Fork\"\nport = 17802\ncustom = true\ncli = ['{}']\nargs = [\"mcp\"]\n",
+                program.display()
+            );
+            std::fs::write(paths::config_file(), settings).unwrap();
+            std::fs::write(cursor, r#"{ "mcpServers": { "fork": { "command": "crafthub", "args": ["connect", "fork"] } } }"#).unwrap();
+            std::fs::write(codex, "fork = \n").unwrap();
+            for (job, title) in [
+                (Job::SetClient("codex", true), "Codex is on, but your apps couldn't be added to it"),
+                (Job::SetClient("codex", false), "Codex is off, but it may still have your apps"),
+                (Job::TurnOff("fork".into()), "My Fork is off, but some assistants may still have it"),
+                (Job::Remove("fork".into()), "My Fork is out of the hub, but some assistants may still have it"),
+            ] {
+                let shared = Mutex::new(Shared::default());
+                refresh(&shared);
+                done(job.clone(), &shared);
+                let failure = lock(&shared).failure.clone().expect("the window");
+                assert_eq!((failure.title.as_str(), failure.badge()), (title, Badge::Notice), "{job:?}: {}", failure.text);
+                assert!(failure.text.contains("config.toml"), "{job:?}: {}", failure.text);
+            }
+        });
+    }
+
+    /// A program that isn't an app's tool: this test's, whose help has no `mcp` command.
+    #[test]
+    fn a_file_that_isnt_an_apps_tool_is_refused_by_its_name() {
+        in_a_scratch_hub("a_file_that_isnt_an_apps_tool_is_refused_by_its_name", || {
+            let program = std::env::current_exe().unwrap();
+            let cli = Some(program.display().to_string());
+            let shared = Mutex::new(Shared::default());
+            done(Job::AddCustom { id: "fork".into(), options: AddOptions { cli, name: Some("My Fork".into()), ..Default::default() } }, &shared);
+            let failure = lock(&shared).failure.clone().expect("the window");
+            assert_eq!((failure.title.as_str(), failure.badge()), ("My Fork couldn't be added", Badge::Problem));
+            let name = paths::file_name(&program);
+            assert!(failure.text.starts_with(&format!("{name}'s help lists no `mcp` command")), "{}", failure.text);
+        });
+    }
+
+    /// Whatever is asked of a hub whose settings can't be read, the reason is in the panel's language,
+    /// and only what the file's reader says of the mistake isn't.
+    #[test]
+    fn settings_that_cant_be_read_are_said_in_italian_whatever_was_asked() {
+        in_a_scratch_hub("settings_that_cant_be_read_are_said_in_italian_whatever_was_asked", || {
+            crate::lang::choose("it");
+            let file = paths::config_file();
+            let then = ". Correggilo, o spostalo altrove per ripartire da zero: non è stato salvato niente, così quello che contiene non va perso.";
+            std::fs::write(&file, "theme = \n").unwrap();
+            let photocraft = || "photocraft".to_string();
+            let jobs = [
+                Job::TurnOn(photocraft()),
+                Job::Remove(photocraft()),
+                Job::SetPort(photocraft(), 17999),
+                Job::SetRoots(photocraft(), Vec::new(), None),
+                Job::AddCustom { id: "fork".into(), options: AddOptions::default() },
+                Job::SetClient("codex", true),
+                Job::SetAppFolders(Vec::new()),
+                Job::SetTheme(Some(Theme::Dark)),
+                Job::SetLanguage("it".into()),
+            ];
+            for job in jobs {
+                let shared = Mutex::new(Shared::default());
+                done(job.clone(), &shared);
+                let said = lock(&shared).failure.clone().expect("the window").text;
+                assert!(said.starts_with(&format!("{} non si può leggere: TOML parse error at line 1, ", file.display())), "{job:?}: {said}");
+                assert!(said.ends_with(then), "{job:?}: {said}");
+            }
+        });
+    }
+
+    /// A live server has two ports, and only its own is moved: another of these is no help when it is
+    /// the one its app's window listens on that something else has.
+    #[test]
+    fn no_free_port_is_offered_for_the_one_the_window_listens_on() {
+        in_a_scratch_hub("no_free_port_is_offered_for_the_one_the_window_listens_on", || {
+            let home = paths::hub_home();
+            std::fs::write(home.join("fork-cli"), "").unwrap();
+            let failure = |port: u16, control: u16| {
+                let settings = format!(
+                    "clients = []\n[apps.other]\nport = 17801\n[apps.fork]\nport = 17802\ncustom = true\ncli = ['{}']\nargs = [\"mcp\"]\n\
+                     [apps.fork.attach]\nargs = [\"mcp\", \"--attach\", \"{{port}}\"]\n[apps.fork.live]\nport = {port}\ncontrol = {control}\n",
+                    home.join("fork-cli").display()
+                );
+                std::fs::write(home.join("config.toml"), settings).unwrap();
+                let shared = Mutex::new(Shared::default());
+                done(Job::TurnOn("fork-live".into()), &shared);
+                let failure = lock(&shared).failure.clone().expect("the window");
+                (failure.text, failure.fix.is_some())
+            };
+            assert_eq!(failure(17902, 17801), ("Port 17801 is already given to other.".to_string(), false));
+            let (text, offered) = failure(17801, 17702);
+            assert!(text.starts_with("Port 17801 is already given to other, so its server can't start there. Port ") && offered, "{text}");
         });
     }
 
@@ -923,10 +1212,10 @@ mod tests {
     fn what_the_panel_keeps_for_next_time_is_saved_without_a_note() {
         in_a_scratch_hub("what_the_panel_keeps_for_next_time_is_saved_without_a_note", || {
             let shared = Mutex::new(Shared::default());
-            done(Job::SetTheme(Some("dark".into())), &shared);
+            done(Job::SetTheme(Some(Theme::Dark)), &shared);
             done(Job::SetLanguage("it".into()), &shared);
             let config = Config::load();
-            assert_eq!((config.theme.as_deref(), config.language.as_deref()), (Some("dark"), Some("it")));
+            assert_eq!((config.theme, config.language.as_deref()), (Some(Theme::Dark), Some("it")));
             let state = lock(&shared);
             assert!(state.note.is_none() && state.failure.is_none() && state.busy.is_none());
         });

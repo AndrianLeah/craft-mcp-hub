@@ -3,11 +3,11 @@
 use crate::lock;
 use crate::profiles::Start;
 use crate::{files, paths};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use toml_edit::{DocumentMut, Item, TableLike};
 
@@ -62,12 +62,83 @@ impl fmt::Display for PortOwner {
     }
 }
 
+/// The control panel's theme, when it isn't the system's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    Light,
+    Dark,
+}
+
+impl Theme {
+    /// The theme called this in the settings.
+    pub fn named(name: &str) -> Option<Theme> {
+        match name {
+            "light" => Some(Theme::Light),
+            "dark" => Some(Theme::Dark),
+            _ => None,
+        }
+    }
+}
+
+/// A theme this hub doesn't know spoils no other setting: the panel is as the system is, and the
+/// file keeps it.
+fn known_theme<'de, D: Deserializer<'de>>(value: D) -> Result<Option<Theme>, D::Error> {
+    String::deserialize(value).map(|name| Theme::named(&name))
+}
+
+/// Why the settings file, which is there, can't be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unreadable {
+    pub file: PathBuf,
+    /// In the words of the system, or of what reads TOML.
+    pub why: String,
+}
+
+impl fmt::Display for Unreadable {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "{} can't be read: {}", self.file.display(), self.why)
+    }
+}
+
+/// Why the settings couldn't be changed. As text it is what the command line prints.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SettingsError {
+    /// Saving over a file that can't be read would lose what it holds.
+    Unreadable(Unreadable),
+    /// Another program is at it: it holds this lock.
+    Busy { lock: PathBuf },
+    /// The lock couldn't be taken, for what the system says.
+    NoLock { lock: PathBuf, why: String },
+    /// The file couldn't be written, for what the system says.
+    NotWritten { file: PathBuf, why: String },
+}
+
+impl fmt::Display for SettingsError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            SettingsError::Unreadable(why) => {
+                write!(f, "{why}. Fix it, or move it away to start afresh: nothing was saved, so what it holds isn't lost.")
+            }
+            SettingsError::Busy { lock } => write!(f, "the hub's settings are being changed by another program (lock {}): try again", lock.display()),
+            SettingsError::NoLock { lock, why } => write!(f, "cannot take the settings' lock {}: {why}", lock.display()),
+            SettingsError::NotWritten { file, why } => write!(f, "cannot write {}: {why}", file.display()),
+        }
+    }
+}
+
+impl From<SettingsError> for String {
+    fn from(error: SettingsError) -> String {
+        error.to_string()
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Config {
     /// Why the settings file couldn't be read, when it is there but isn't valid: the settings are
     /// then empty, and nothing is saved over the file (see [`update`]).
     #[serde(skip)]
-    pub unreadable: Option<String>,
+    pub unreadable: Option<Unreadable>,
     /// The AI clients apps are registered with, by id. Not set: Claude Code, as before clients
     /// could be chosen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -97,8 +168,8 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
     /// The control panel's theme: `light` or `dark`. Not set: the system's.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub theme: Option<String>,
+    #[serde(default, deserialize_with = "known_theme", skip_serializing_if = "Option::is_none")]
+    pub theme: Option<Theme>,
     /// What this hub doesn't know: a mistyped name, or a setting of a newer hub. Kept, and named by
     /// [`Config::unknown`].
     #[serde(flatten)]
@@ -193,12 +264,11 @@ impl Config {
     }
 
     fn load_from(file: &Path) -> Config {
+        let unreadable = |why: String| Config { unreadable: Some(Unreadable { file: file.to_path_buf(), why }), ..Config::default() };
         match fs::read_to_string(file) {
-            Ok(text) => {
-                Config::parse(&text).unwrap_or_else(|why| Config { unreadable: Some(format!("{} can't be read: {why}", file.display())), ..Config::default() })
-            }
+            Ok(text) => Config::parse(&text).unwrap_or_else(unreadable),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Config::default(),
-            Err(e) => Config { unreadable: Some(format!("{} can't be read: {e}", file.display())), ..Config::default() },
+            Err(e) => unreadable(e.to_string()),
         }
     }
 
@@ -247,11 +317,8 @@ impl Config {
     /// Whether these settings may be written back: not when the file was there but couldn't be
     /// read, as writing these (empty) settings over it would lose every app, port, folder and
     /// client it holds.
-    pub fn writable(&self) -> Result<(), String> {
-        match &self.unreadable {
-            Some(why) => Err(format!("{why}. Fix it, or move it away to start afresh: nothing was saved, so what it holds isn't lost.")),
-            None => Ok(()),
-        }
+    pub fn writable(&self) -> Result<(), SettingsError> {
+        self.unreadable.clone().map_or(Ok(()), |why| Err(SettingsError::Unreadable(why)))
     }
 
     /// The settings in the file that this hub doesn't know, and so doesn't use, as people read them:
@@ -264,8 +331,9 @@ impl Config {
 
     /// Writes what has changed since `before` into the file, whose other lines stay as they are, with
     /// the comments. A file that isn't there yet is written whole.
-    fn save_to(&self, file: &Path, before: &Config) -> Result<(), String> {
-        let whole = toml::to_string_pretty(self).map_err(|e| e.to_string())?;
+    fn save_to(&self, file: &Path, before: &Config) -> Result<(), SettingsError> {
+        let not_written = |why: String| SettingsError::NotWritten { file: file.to_path_buf(), why };
+        let whole = toml::to_string_pretty(self).map_err(|e| not_written(e.to_string()))?;
         let text = match fs::read_to_string(file) {
             Ok(text) if !text.trim().is_empty() => {
                 let new = edited(files::without_bom(&text), before, self, &whole).unwrap_or(whole);
@@ -274,7 +342,7 @@ impl Config {
             }
             _ => whole,
         };
-        files::write_atomic(file, text.as_bytes()).map_err(|e| format!("cannot write {}: {e}", file.display()))
+        files::write_atomic(file, text.as_bytes()).map_err(|e| not_written(e.to_string()))
     }
 
     /// How long the app's engine may sit with no session before its server stops it: the app's own
@@ -351,19 +419,19 @@ fn placed(item: &Item) -> Item {
 /// written into the file; when it fails, or changes nothing, nothing is. The lock is held all along,
 /// so that the panel and a command changing them at the same moment don't undo each other's change:
 /// what takes long (a download, a tool's help) is done before, and `change` doesn't call this again.
-pub fn update<T>(change: impl FnOnce(&mut Config) -> Result<T, String>) -> Result<T, String> {
+pub fn update<T>(change: impl FnOnce(&mut Config) -> Result<T, SettingsError>) -> Result<T, SettingsError> {
     update_or(change)
 }
 
 /// [`update`], for a change that is refused with an error of its own.
-pub fn update_or<T, E: From<String>>(change: impl FnOnce(&mut Config) -> Result<T, E>) -> Result<T, E> {
+pub fn update_or<T, E: From<SettingsError>>(change: impl FnOnce(&mut Config) -> Result<T, E>) -> Result<T, E> {
     update_in(&paths::config_file(), &paths::config_lock(), change)
 }
 
-fn update_in<T, E: From<String>>(file: &Path, lock: &Path, change: impl FnOnce(&mut Config) -> Result<T, E>) -> Result<T, E> {
+fn update_in<T, E: From<SettingsError>>(file: &Path, lock: &Path, change: impl FnOnce(&mut Config) -> Result<T, E>) -> Result<T, E> {
     let _lock = lock::take(lock, Duration::from_secs(10))
-        .map_err(|e| format!("cannot take the settings' lock {}: {e}", lock.display()))?
-        .ok_or_else(|| format!("the hub's settings are being changed by another program (lock {}): try again", lock.display()))?;
+        .map_err(|e| SettingsError::NoLock { lock: lock.to_path_buf(), why: e.to_string() })?
+        .ok_or_else(|| SettingsError::Busy { lock: lock.to_path_buf() })?;
     let mut config = Config::load_from(file);
     config.writable()?;
     let before = config.clone();
@@ -376,7 +444,7 @@ fn update_in<T, E: From<String>>(file: &Path, lock: &Path, change: impl FnOnce(&
 
 /// Whether [`update`] would be refused because the settings can't be read. What changes something
 /// else too (a client's file, a running server) asks before it does.
-pub fn ensure_writable() -> Result<(), String> {
+pub fn ensure_writable() -> Result<(), SettingsError> {
     Config::load().writable()
 }
 
@@ -452,8 +520,11 @@ control = 7730
         in_a_folder("unreadable", |file, lock| {
             let text = "[apps.photocraft]\nport = 70000\n";
             fs::write(file, text).unwrap();
-            let refused = update_in(file, lock, |_| -> Result<(), String> { panic!("there is nothing to change") }).unwrap_err();
-            assert!(refused.contains("nothing was saved"), "{refused}");
+            let refused = update_in(file, lock, |_| -> Result<(), SettingsError> { panic!("there is nothing to change") }).unwrap_err();
+            let why = "TOML parse error at line 2, column 8: invalid value: integer `70000`, expected u16";
+            let said =
+                format!("{} can't be read: {why}. Fix it, or move it away to start afresh: nothing was saved, so what it holds isn't lost.", file.display());
+            assert_eq!(refused.to_string(), said);
             assert_eq!(fs::read_to_string(file).unwrap(), text);
             // What changes something else too asks first, and hears the same.
             assert_eq!(Config::load_from(file).writable().unwrap_err(), refused);
@@ -495,12 +566,12 @@ control = 7730
             let text = "# mine\ntheme = \"dark\"\n";
             fs::write(file, text).unwrap();
             let failed = update_in(file, lock, |config| {
-                config.theme = Some("light".into());
+                config.theme = Some(Theme::Light);
                 Err::<(), _>("no".to_string())
             });
             assert_eq!(failed, Err("no".to_string()));
             update_in(file, lock, |config| {
-                config.theme = Some("dark".into());
+                config.theme = Some(Theme::Dark);
                 Ok::<_, String>(())
             })
             .unwrap();
@@ -508,7 +579,7 @@ control = 7730
             assert!(lock::take(lock, Duration::ZERO).unwrap().is_some(), "let go of when done");
 
             update_in(file, lock, |config| {
-                config.theme = Some("light".into());
+                config.theme = Some(Theme::Light);
                 Ok::<_, String>(())
             })
             .unwrap();
@@ -555,7 +626,7 @@ kept = 2026-11-16
 
             // A value of the hub's, one of an app's and one in an inline table: each in its place.
             let now = change(&|config| {
-                config.theme = Some("light".into());
+                config.theme = Some(Theme::Light);
                 config.apps.get_mut("photocraft").unwrap().port = 7811;
                 config.apps.get_mut("figcraft").unwrap().live = Some(LiveConfig { port: 7915, control: 7705 });
             });
@@ -601,6 +672,28 @@ kept = 2026-11-16
                 assert_eq!(fs::read_to_string(file).unwrap(), format!("{text}\r\n[apps.wordcraft]\r\nport = 7806\r\n"));
             });
         }
+    }
+
+    /// A theme of a newer hub, or a mistyped one, is the system's here: everything else is read, and
+    /// it stays in the file until another is chosen.
+    #[test]
+    fn a_theme_the_hub_doesnt_know_spoils_nothing() {
+        in_a_folder("theme", |file, lock| {
+            fs::write(file, "theme = \"sepia\"\nlanguage = \"it\"\n").unwrap();
+            let config = Config::load_from(file);
+            assert_eq!((config.theme, config.language.as_deref(), config.unreadable), (None, Some("it"), None));
+            let set = |change: fn(&mut Config)| {
+                update_in(file, lock, |config| {
+                    change(config);
+                    Ok::<_, String>(())
+                })
+                .unwrap();
+                fs::read_to_string(file).unwrap()
+            };
+            assert_eq!(set(|config| config.language = Some("en".into())), "theme = \"sepia\"\nlanguage = \"en\"\n");
+            assert_eq!(set(|config| config.theme = Some(Theme::Dark)), "theme = \"dark\"\nlanguage = \"en\"\n");
+            assert_eq!(set(|config| config.theme = None), "language = \"en\"\n");
+        });
     }
 
     /// The first time, and whatever was in the file before, the settings that are read back are

@@ -13,6 +13,7 @@ use crate::testing::{isolate, Folder};
 use crate::widgets::style_panel;
 use crate::windows::Window;
 use crate::{lang, model};
+use crafthub::config::Theme;
 use crafthub::hub::Origin;
 use crafthub::sync::lock;
 use crafthub::update_check;
@@ -49,7 +50,7 @@ impl Driver {
     fn with(scene: Scene, width: f32, height: f32, change: impl FnOnce(&mut Panel)) -> Driver {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
-        style_panel(&ctx, Some("light"));
+        style_panel(&ctx, Some(Theme::Light));
         let (mut panel, jobs) = Panel::with(&ctx, Some(scene));
         change(&mut panel);
         let mut driver = Driver {
@@ -778,7 +779,7 @@ fn the_hub_menu_acts_on_every_app() {
     // The theme: kept, and the panel changes at once.
     panel.click(Role::Button, "More");
     panel.click(Role::Button, "Dark");
-    assert_eq!(panel.jobs(), [r#"SetTheme(Some("dark"))"#]);
+    assert_eq!(panel.jobs(), ["SetTheme(Some(Dark))"]);
     assert_eq!(panel.ctx.theme(), egui::Theme::Dark);
     panel.click(Role::Button, "More");
     panel.click(Role::Button, "As the system");
@@ -869,8 +870,8 @@ fn a_button_clicked_twice_asks_for_one_job() {
     }
     assert_eq!(panel.jobs(), [r#"Restart("pdfcraft")"#, r#"Diagnose("pdfcraft")"#]);
     // What is over at once is always kept, so the last choice stays.
-    for theme in [Some("dark"), None, Some("dark")] {
-        panel.panel.send(Job::SetTheme(theme.map(str::to_string)));
+    for theme in [Some(Theme::Dark), None, Some(Theme::Dark)] {
+        panel.panel.send(Job::SetTheme(theme));
     }
     assert!(!panel.names().iter().any(|name| name.ends_with('…') && name.starts_with("Restarting")));
     assert_eq!(panel.jobs().len(), 3);
@@ -1154,8 +1155,14 @@ fn a_form_that_is_refused_comes_back_as_it_was_filled_in() {
             let fails = |panel: &mut Driver, job: &Job| {
                 let mut shared = lock(&panel.panel.shared);
                 shared.over(job);
-                let failure =
-                    Failure { title: "It couldn't be done".into(), text: "There is no such folder.".into(), app: None, fix: None, job: Some(job.clone()) };
+                let failure = Failure {
+                    title: "It couldn't be done".into(),
+                    text: "There is no such folder.".into(),
+                    in_part: false,
+                    app: None,
+                    fix: None,
+                    job: Some(job.clone()),
+                };
                 shared.failed("It couldn't be done.".into(), failure);
                 drop(shared);
                 panel.settle();
@@ -1178,12 +1185,15 @@ fn a_form_that_is_refused_comes_back_as_it_was_filled_in() {
     let job = panel.jobs.try_recv().expect("the job");
     {
         let mut shared = lock(&panel.panel.shared);
-        let mut row = shared.rows[0].clone();
-        (row.app.id, row.app.name) = ("chromaforge".into(), "Chromaforge".into());
-        shared.rows.push(row);
         shared.over(&job);
-        let failure =
-            Failure { title: "Its port is taken".into(), text: "Another program has it.".into(), app: Some("chromaforge".into()), fix: None, job: Some(job) };
+        let failure = Failure {
+            title: "Its port is taken".into(),
+            text: "Another program has it.".into(),
+            in_part: true,
+            app: Some("chromaforge".into()),
+            fix: None,
+            job: Some(job),
+        };
         shared.failed("Its port is taken.".into(), failure);
     }
     panel.settle();

@@ -4,6 +4,7 @@
 use crate::actions::Removed;
 use crate::jobs::{Doing, Job};
 use crate::lang::Language;
+use crate::model::Badge;
 use crafthub::config::LIVE_SUFFIX;
 use crafthub::doctor::{Check, Topic};
 use crafthub::hub::{App, AppState};
@@ -41,8 +42,8 @@ pub struct DiagnosisView {
     pub name: String,
     /// Whether the app is on: one that is off is expected to be in no client.
     pub on: bool,
-    /// The checks to come, by topic and name, shown as waiting.
-    pub planned: Vec<(Topic, String)>,
+    /// What the checks to come are about, shown as waiting.
+    pub planned: Vec<Topic>,
     pub checks: Vec<Check>,
     /// `None` while the checks run.
     pub report: Option<String>,
@@ -55,19 +56,32 @@ pub struct Failure {
     pub title: String,
     /// Why, and what is free when the fix is another port.
     pub text: String,
+    /// The job was done all the same, and only part of it didn't work: what is left needs the person.
+    pub in_part: bool,
     /// The app it is about, for Diagnose.
     pub app: Option<String>,
     /// The fix, as the window's main button: its words, and the port it moves the app to.
     pub fix: Option<(String, u16)>,
-    /// The job that couldn't be done.
+    /// The job that couldn't be done, or not all of it.
     pub job: Option<Job>,
+}
+
+impl Failure {
+    /// The mark over it: red, or amber when the job was done and what is left needs the person.
+    pub fn badge(&self) -> Badge {
+        if self.in_part {
+            Badge::Notice
+        } else {
+            Badge::Problem
+        }
+    }
 }
 
 /// What uninstalling would do: in short, and step by step.
 #[derive(Clone)]
 pub struct Removal {
     pub summary: uninstall::Summary,
-    pub steps: Vec<String>,
+    pub steps: Vec<uninstall::Step>,
 }
 
 /// Uninstalling, as its window shows it.
@@ -81,7 +95,7 @@ pub struct Uninstalling {
     /// What was done, step by step, once it is over.
     pub done: Vec<Removed>,
     /// What is left to do by hand.
-    pub left_over: Option<String>,
+    pub left_over: Vec<uninstall::LeftOver>,
     pub finished: bool,
 }
 
@@ -216,7 +230,7 @@ impl Shared {
         self.note = Some(Note { at: Instant::now(), ..note });
     }
 
-    /// A job couldn't be done: a note says so, and the window that says why opens.
+    /// A job couldn't be done, or not all of it: a note says so, and the window that says why opens.
     pub fn failed(&mut self, said: String, failure: Failure) {
         self.say(Note::problem(said, &tr!("See why"), Link::Error));
         self.last_failure = Some(failure.clone());
@@ -233,9 +247,11 @@ impl Shared {
         Some(Busy { text: status, doing: row, app, step: (apps.len() > 1).then_some((1, apps.len())) })
     }
 
-    /// The name of what a job is about, its app or its assistant; empty for the others.
+    /// The name of what a job is about, its app or its assistant; empty for the others. An app to
+    /// add goes by the name typed for it.
     pub fn subject(&self, job: &Job) -> String {
         match job {
+            Job::AddCustom { id, options } => options.name.as_ref().unwrap_or(id).clone(),
             Job::SetClient(id, _) => self.clients.iter().find(|client| client.id == *id).map_or(*id, |client| client.name).to_string(),
             job => job.about().map(|id| self.name(id)).unwrap_or_default(),
         }

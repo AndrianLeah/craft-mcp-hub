@@ -139,7 +139,10 @@ pub(super) fn prepare(hub: &Hub, id: &str, options: &AddOptions) -> Result<Prepa
     if started_as_saved(builtin, custom) {
         let profile = match &options.like {
             Some(like) => hub.builtin(like).filter(|p| !p.probe).ok_or_else(|| format!("`{like}` has no verified profile to copy."))?.clone(),
-            None => profiles::probe(&cli)?,
+            None => profiles::probe(&cli).ok_or_else(|| {
+                let program = cli.first().map(Path::new);
+                Problem::NoEngine { tool: program.map(paths::file_name).unwrap_or_default() }
+            })?,
         };
         start = Some(Start::of(&profile));
         if profile.library {
@@ -351,17 +354,17 @@ fn removed_but(id: &str, left: Vec<ActionError>) -> Result<(), ActionError> {
 }
 
 /// Keeps the control panel's language, by its code.
-pub fn set_language(code: &str) -> Result<(), String> {
+pub fn set_language(code: &str) -> Result<(), SettingsError> {
     config::update(|config| {
         config.language = Some(code.to_string());
         Ok(())
     })
 }
 
-/// Keeps the control panel's theme: `light`, `dark` or, for `None`, the system's.
-pub fn set_theme(theme: Option<&str>) -> Result<(), String> {
+/// Keeps the control panel's theme; `None` is the system's.
+pub fn set_theme(theme: Option<Theme>) -> Result<(), SettingsError> {
     config::update(|config| {
-        config.theme = theme.map(str::to_string);
+        config.theme = theme;
         Ok(())
     })
 }

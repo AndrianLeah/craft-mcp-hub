@@ -1,13 +1,14 @@
 //! What the overview shows, worked out from the apps' states: who is using what, what is working,
 //! what needs the person. No drawing here, so it can be tested on its own.
 
-use crate::lang;
 use crate::shared::{Busy, CheckResult, ClientRow, DiagnosisView, Row};
-use crate::text::{and_list, apps, file_name, sentence};
+use crate::text::{and_list, apps, sentence};
+use crate::{lang, words};
 use crafthub::clients;
 use crafthub::control::Status;
 use crafthub::doctor::{Check, Fix, Mark, Topic};
 use crafthub::hub::{self, App, Origin, StateKind};
+use crafthub::paths;
 use crafthub::server::BUSY_WINDOW;
 use std::collections::HashMap;
 
@@ -200,7 +201,7 @@ pub fn problem(row: &Row) -> Option<Problem> {
     let state = &row.state;
     match state.kind {
         StateKind::NotInstalled => return (!state.left_in.is_empty()).then(|| Problem::Uninstalled(state.left_in.clone())),
-        StateKind::Error => return Some(Problem::Failed(lang::any(&state.tip()))),
+        StateKind::Error => return Some(Problem::Failed(words::tip(state))),
         StateKind::PortBusy => return Some(Problem::PortTaken { port: row.app.port, free: row.free_port }),
         _ => {}
     }
@@ -348,7 +349,7 @@ pub fn shows(row: &Row, overview: &Overview, states: &[Show], search: &str, used
     let base = row.app.base_id();
     let card = overview.in_use.iter().chain(&overview.not_in_use).find(|card| card.id == base);
     let words = search.trim().to_lowercase();
-    let tagline = lang::any(&row.app.tagline);
+    let tagline = lang::text(&row.app.tagline);
     let found =
         words.is_empty() || [row.app.name.as_str(), row.app.tagline.as_str(), tagline.as_str(), base].iter().any(|text| text.to_lowercase().contains(&words));
     let by = used_by.is_empty() || card.is_some_and(|card| card.chats.iter().any(|chat| used_by.contains(&chat.key())));
@@ -515,7 +516,7 @@ pub fn card_line(card: &Card, busy: Option<&Busy>, checks: &HashMap<String, Chec
     }
     let mut said = state_word(card.state);
     if let Some(library) = card.library.as_ref().filter(|_| !card.chats.is_empty()) {
-        said = tr!("Library: {name}", name = file_name(library)) + " · " + &said.to_lowercase();
+        said = tr!("Library: {name}", name = paths::file_name(library.as_ref())) + " · " + &said.to_lowercase();
     }
     line(
         said,
@@ -649,7 +650,7 @@ pub struct Verdict {
 /// Whether a check found something to put right: it failed, or there is a fix for it. Not being in
 /// an assistant is no problem for an app that is off.
 pub fn needs_fixing(view: &DiagnosisView, check: &Check) -> bool {
-    check.mark == Mark::Fail || (check.fix.is_some() && (view.on || check.topic != Topic::Client))
+    check.mark == Mark::Fail || (check.fix.is_some() && (view.on || !matches!(check.topic, Topic::Client(_))))
 }
 
 /// What an app's checks come to, once they have run; that they are running, until then.
@@ -670,13 +671,13 @@ pub fn verdict(view: &DiagnosisView) -> Verdict {
     };
     let title = match first.topic {
         Topic::Program => tr!("{name} can't be found", name = name),
-        Topic::Client => tr!("{name} is missing from an assistant", name = name),
+        Topic::Client(_) => tr!("{name} is missing from an assistant", name = name),
         Topic::Settings => tr!("{name} runs with old settings", name = name),
         _ => tr!("{name} doesn't answer", name = name),
     };
     // What needs the person (an assistant without it, older settings) is amber, as on its card; what
     // failed is red.
-    let needs_you = problems.iter().all(|check| check.mark != Mark::Fail && matches!(check.topic, Topic::Client | Topic::Settings));
+    let needs_you = problems.iter().all(|check| check.mark != Mark::Fail && matches!(check.topic, Topic::Client(_) | Topic::Settings));
     let mut advice: Vec<String> = Vec::new();
     for check in &problems {
         let line = match (&check.fix, check.topic) {
@@ -691,7 +692,7 @@ pub fn verdict(view: &DiagnosisView) -> Verdict {
             advice.push(line);
         }
     }
-    if problems.iter().any(|check| matches!(check.topic, Topic::Port | Topic::Server | Topic::Engine)) {
+    if problems.iter().any(|check| matches!(check.topic, Topic::Port(_) | Topic::Server | Topic::Engine)) {
         advice.push(tr!("Chats open while it wasn't working can't reach it: start a new chat."));
     }
     Verdict {

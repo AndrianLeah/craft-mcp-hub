@@ -3,7 +3,7 @@ use crate::model::Badge;
 use crate::shared::DiagnosisView;
 use crate::text::and_list;
 use crate::widgets::choice;
-use crate::worker::short_failure;
+use crate::words;
 use crate::{model, theme};
 use crafthub::catalog;
 use crafthub::doctor::{Check, Fix, Found, Mark, Topic};
@@ -276,14 +276,15 @@ fn names_read_as_a_sentence() {
 #[test]
 fn a_failed_check_is_said_in_a_few_words() {
     use crafthub::control::{CheckError, Stranger};
-    assert_eq!(short_failure(&CheckError::NoAnswer { to: "initialize".into() }, Duration::from_millis(10_200)), "no answer in 10 s");
-    assert_eq!(short_failure(&CheckError::Unreachable { port: 7802 }, Duration::from_millis(300)), "no answer in 1 s");
-    assert_eq!(short_failure(&CheckError::NotRunning { port: 7801 }, Duration::ZERO), "not running");
-    assert_eq!(short_failure(&CheckError::PortUsed { port: 7801, by: Stranger::App("wordcraft".into()) }, Duration::ZERO), "port 7801 is taken");
-    assert_eq!(short_failure(&CheckError::TokenRefused, Duration::ZERO), "refused the hub's token");
+    let short = |why: CheckError, took: Duration| words::check_in_short(&why.into(), took);
+    assert_eq!(short(CheckError::NoAnswer { to: "initialize".into() }, Duration::from_millis(10_200)), "no answer in 10 s");
+    assert_eq!(short(CheckError::Unreachable { port: 7802 }, Duration::from_millis(300)), "no answer in 1 s");
+    assert_eq!(short(CheckError::NotRunning { port: 7801 }, Duration::ZERO), "not running");
+    assert_eq!(short(CheckError::PortUsed { port: 7801, by: Stranger::App("wordcraft".into()) }, Duration::ZERO), "port 7801 is taken");
+    assert_eq!(short(CheckError::TokenRefused, Duration::ZERO), "refused the hub's token");
     // What the engine says is said as it is, whatever words are in it.
     for said in ["Unknown tool", "The engine refused to initialize: no licence", "The engine exited (code 1): connection refused, no answer"] {
-        assert_eq!(short_failure(&CheckError::Failed(said.into()), Duration::ZERO), said);
+        assert_eq!(short(CheckError::Failed(said.into()), Duration::ZERO), said);
     }
 }
 
@@ -348,14 +349,13 @@ fn a_diagnosis_says_what_is_wrong_and_what_puts_it_right() {
     // From two of them: two things to fix, and the advice said once.
     let said = verdict(Scene::DiagnoseClient, |view| {
         let missing = view.checks.last().expect("its checks").clone();
-        view.checks.push(Check { name: "Cursor".to_string(), ..missing });
+        view.checks.push(Check { topic: Topic::Client("Cursor"), ..missing });
     });
     assert_eq!((said.about.as_str(), said.to_fix, said.advice.as_str()), ("2 things to fix.", 2, "Add it to every assistant that is on."));
 
     // Older settings are amber too, until something fails with them.
-    let older = |view: &mut DiagnosisView| {
-        view.checks.push(Check { topic: Topic::Settings, name: "Settings".into(), mark: Mark::Warn, found: Found::OldSettings, fix: Some(Fix::Restart) })
-    };
+    let older =
+        |view: &mut DiagnosisView| view.checks.push(Check { topic: Topic::Settings, mark: Mark::Warn, found: Found::OldSettings, fix: Some(Fix::Restart) });
     let said = verdict(Scene::DiagnoseGood, older);
     assert_eq!((said.badge, said.title.as_str()), (Badge::Notice, "PhotoCraft runs with old settings"));
     assert_eq!(said.advice, "Restart it to apply the current settings.");

@@ -3,8 +3,9 @@
 
 use crate::catalog::{self, Catalog, CatalogApp};
 use crate::clients::{self, Format, Snapshot};
-use crate::config::{self, AppConfig, Config, CustomClient, LiveConfig, PortOwner, ServerId, LIVE_SUFFIX};
-use crate::control::{self, CheckError, CheckOk, EngineState, Occupant, Status, Stranger};
+use crate::config::{self, AppConfig, Config, CustomClient, LiveConfig, PortOwner, ServerId, SettingsError, Theme, LIVE_SUFFIX};
+use crate::control::{self, CheckError, CheckOk, EngineState, Occupant, StartError, Status, Stranger};
+use crate::download::DownloadError;
 use crate::profiles::{self, LiveProfile, Profile, Start};
 use crate::{agent_link, discover, fetch, paths, proc, timefmt, VERSION};
 use std::path::{Path, PathBuf};

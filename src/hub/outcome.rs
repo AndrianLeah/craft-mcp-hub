@@ -22,8 +22,13 @@ pub enum Done {
     TurnedOff,
     /// The hub has forgotten it, but some clients may still have it.
     Removed { id: String },
-    /// The setting is changed, but a server didn't start again with it.
+    /// The setting is changed, but not everything goes by it yet: a server didn't start again with it,
+    /// or a client didn't take it.
     Changed,
+    /// The client is given the apps from now on, but it couldn't be given those that are on.
+    ClientOn,
+    /// The client is given no more apps, but it may still have some.
+    ClientOff,
 }
 
 /// One thing that didn't work.
@@ -31,6 +36,8 @@ pub enum Done {
 pub enum Problem {
     /// The hub knows no app by this id.
     Unknown(String),
+    /// The hub knows no AI client by this id.
+    UnknownClient(String),
     /// Something else is meant to have been added first: the app, or the live server, of this id.
     NotAdded {
         id: String,
@@ -42,6 +49,10 @@ pub enum Problem {
     BadId(String),
     /// An app can't have an id that a live server would have.
     LiveId(String),
+    /// This tool's help names no `mcp` command: the hub can't start it.
+    NoEngine {
+        tool: String,
+    },
     /// The hub knows how to start this app, so it isn't started like another.
     OwnProfile {
         id: String,
@@ -50,6 +61,9 @@ pub enum Problem {
         id: String,
     },
     Port(PortConflict),
+    /// As [`Problem::Port`], of the port the live server reaches the app's window on: moving the server
+    /// to another doesn't help.
+    ControlPort(PortConflict),
     /// No AI client is on.
     NoClient,
     /// These clients couldn't be given the app, or have it taken out, each with why.
@@ -60,7 +74,9 @@ pub enum Problem {
         why: String,
     },
     /// The server didn't start, or isn't the one that answers.
-    NoServer(String),
+    NoServer(StartError),
+    /// The server that runs didn't answer as it should.
+    Check(CheckError),
     NoFile(String),
     NoFolder(String),
     /// The engine can't be kept to folders.
@@ -90,7 +106,11 @@ pub enum Problem {
         app: String,
         id: String,
     },
-    /// In the words of what failed: the settings' file, a download, the app's tool.
+    /// The hub's settings couldn't be changed.
+    Settings(SettingsError),
+    /// Nothing was downloaded: the list of apps.
+    Download(DownloadError),
+    /// In the words of what failed: fetching an app's tool, a client's settings.
     Other(String),
 }
 
@@ -98,6 +118,7 @@ impl fmt::Display for Problem {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             Problem::Unknown(id) => f.write_str(&unknown(id)),
+            Problem::UnknownClient(id) => f.write_str(&unknown_client(id)),
             Problem::NotAdded { id, live: true } => write!(f, "{id} has not been set up yet: `crafthub on {id}`."),
             Problem::NotAdded { id, live: false } => write!(f, "{id} has not been added yet: `crafthub add {id}`."),
             Problem::NotInstalled { app } => write!(f, "{app} is not installed."),
@@ -106,16 +127,23 @@ impl fmt::Display for Problem {
                 f,
                 "`{id}` can't be an app id: names ending in {LIVE_SUFFIX} are for the apps' live servers (`crafthub on <app>{LIVE_SUFFIX}`)."
             ),
+            Problem::NoEngine { tool } => {
+                write!(f, "{tool}'s help lists no `mcp` command, so it can't run as an MCP engine. Is it the app's command-line tool?")
+            }
             Problem::OwnProfile { id } => write!(
                 f,
                 "The hub knows how to start {id}, so it can't be started like another app. A build of your own is added under an id of its own: `crafthub add my-{id} --cli <path> --like {id}`."
             ),
             Problem::NoPort { id } => write!(f, "{id} has no port: `crafthub port {id} <port>` gives it one."),
-            Problem::Port(conflict) => conflict.fmt(f),
+            Problem::Port(conflict) | Problem::ControlPort(conflict) => conflict.fmt(f),
             Problem::NoClient => f.write_str(&no_client_hint()),
             Problem::Clients(clients) => f.write_str(&clients.iter().map(|(client, why)| format!("{client}: {why}")).collect::<Vec<_>>().join("\n")),
             Problem::EngineFailed { app, why } => write!(f, "The server is up, but the {app} engine does not start: {why}"),
-            Problem::NoServer(why) | Problem::Other(why) => f.write_str(why),
+            Problem::NoServer(why) => why.fmt(f),
+            Problem::Settings(why) => why.fmt(f),
+            Problem::Download(why) => why.fmt(f),
+            Problem::Other(why) => f.write_str(why),
+            Problem::Check(why) => why.fmt(f),
             Problem::NoFile(path) => write!(f, "There is no file at {path}."),
             Problem::NoFolder(path) => write!(f, "There is no folder at {path}."),
             Problem::AnyFile { app } => write!(f, "The {app} engine can't be restricted to a folder: its command-line tool has no option for it."),
@@ -142,7 +170,7 @@ impl fmt::Display for ActionError {
         match &self.done {
             Some(Done::TurnedOn { app }) => writeln!(f, "{app} is on, but could not be registered everywhere.")?,
             Some(Done::Removed { id }) => writeln!(f, "{id} is removed from the hub, but it may still be in these clients:")?,
-            Some(Done::TurnedOff | Done::Changed) | None => {}
+            Some(Done::TurnedOff | Done::Changed | Done::ClientOn | Done::ClientOff) | None => {}
         }
         for (index, problem) in self.problems.iter().enumerate() {
             if index > 0 {
@@ -191,16 +219,27 @@ impl From<String> for ActionError {
     }
 }
 
+impl From<SettingsError> for ActionError {
+    fn from(why: SettingsError) -> ActionError {
+        Problem::Settings(why).into()
+    }
+}
+
+impl From<DownloadError> for ActionError {
+    fn from(why: DownloadError) -> ActionError {
+        Problem::Download(why).into()
+    }
+}
+
 impl From<ActionError> for String {
     fn from(error: ActionError) -> String {
         error.to_string()
     }
 }
 
-/// The server didn't start, so there was nothing to check.
-impl From<ActionError> for CheckError {
-    fn from(error: ActionError) -> CheckError {
-        CheckError::Failed(error.to_string())
+impl From<CheckError> for ActionError {
+    fn from(why: CheckError) -> ActionError {
+        Problem::Check(why).into()
     }
 }
 
@@ -227,7 +266,11 @@ mod tests {
             said(Some(Done::Removed { id: "figcraft".to_string() }), vec![clients()]),
             "figcraft is removed from the hub, but it may still be in these clients:\nCodex: read-only\nCursor: gone"
         );
-        let two = said(Some(Done::Changed), vec![engine(), Problem::NoServer("no answer".to_string())]);
-        assert_eq!(two, "The server is up, but the FigCraft engine does not start: no licence\nno answer");
+        let two = said(Some(Done::Changed), vec![engine(), Problem::NoServer(StartError::PortUsed { port: 7805, by: Stranger::Program })]);
+        assert_eq!(
+            Problem::NoEngine { tool: "git.exe".to_string() }.to_string(),
+            "git.exe's help lists no `mcp` command, so it can't run as an MCP engine. Is it the app's command-line tool?"
+        );
+        assert_eq!(two, "The server is up, but the FigCraft engine does not start: no licence\nport 7805 is already used by another program");
     }
 }

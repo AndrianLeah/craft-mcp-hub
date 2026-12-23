@@ -820,10 +820,13 @@ fn uninstall_hub(yes: bool) -> bool {
             }
         }
     }
-    match uninstalled.left_over {
-        Some(todo) => println!("\nAlmost done. {todo}"),
-        None if ok => println!("\nCraft MCP Hub is uninstalled."),
-        None => eprintln!("\nUninstalled, except for what is listed above."),
+    let to_do: Vec<String> = uninstalled.left_over.iter().map(ToString::to_string).collect();
+    if !to_do.is_empty() {
+        println!("\nAlmost done. {}", to_do.join("\n"));
+    } else if ok {
+        println!("\nCraft MCP Hub is uninstalled.");
+    } else {
+        eprintln!("\nUninstalled, except for what is listed above.");
     }
     ok
 }

@@ -14,9 +14,10 @@
 //! run carries out.
 
 use crate::clients::{self, Registration};
-use crate::config::Config;
-use crate::hub::{self, App, Hub};
+use crate::config::{Config, Unreadable};
+use crate::hub::{self, ActionError, App, Hub};
 use crate::{linuxapp, macapp, paths};
+use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -61,7 +62,7 @@ fn hub_files_present(home: &Path) -> bool {
 
 /// One thing uninstalling does.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Step {
+pub enum Step {
     /// Stop an app's server and take the app out of every AI client.
     TurnOff {
         id: String,
@@ -81,12 +82,12 @@ enum Step {
     DeleteHubFiles {
         home: PathBuf,
         /// The settings stay when they can't be read, for what they may say, with why they can't.
-        keep_settings: Option<String>,
+        keep_settings: Option<Unreadable>,
     },
 }
 
 /// Everything uninstalling does, in order. `apps` are the hub's, as [`Hub::apps`] finds them.
-fn steps(apps: &[App]) -> Vec<Step> {
+pub fn steps(apps: &[App]) -> Vec<Step> {
     let unreadable = Config::load().unreadable;
     let turn_off = |app: &App| Step::TurnOff { id: app.id.clone(), name: app.name.clone(), set_up: app.configured };
     let mut steps: Vec<Step> = if unreadable.is_none() {
@@ -199,11 +200,58 @@ pub enum Stage {
     Data,
 }
 
+/// Why a step of uninstalling couldn't be done. As text, it is what the command line prints.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Undone {
+    /// The app is still in some AI client.
+    TurnOff(ActionError),
+    /// This file or folder is still there, for what the system says.
+    Delete { path: PathBuf, why: String },
+    /// The settings are kept, as they can't be read: why.
+    KeepSettings(Unreadable),
+    /// The hub broke down half-way, with these words.
+    Other(String),
+}
+
+impl fmt::Display for Undone {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Undone::TurnOff(error) => error.fmt(f),
+            Undone::Delete { path, why } => write!(f, "could not delete {}: {why}", path.display()),
+            Undone::KeepSettings(why) => write!(f, "{why}: it may name custom apps still in an AI client"),
+            Undone::Other(why) => f.write_str(why),
+        }
+    }
+}
+
+/// What the person deletes by hand once the hub is gone. As text, it is what the command line prints.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeftOver {
+    /// The folder the hub's programs are in, which goes with them when nothing else is in it.
+    pub folder: PathBuf,
+    /// The programs alone, in a folder that holds other things.
+    pub programs: Option<Vec<PathBuf>>,
+}
+
+impl fmt::Display for LeftOver {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        const PATH: &str = "(Settings → \"Edit environment variables for your account\")";
+        let folder = self.folder.display();
+        match &self.programs {
+            None => write!(f, "Delete {folder} once this window is closed, and take it out of your PATH {PATH}."),
+            Some(programs) => {
+                let programs = programs.iter().map(|file| file.display().to_string()).collect::<Vec<_>>().join(" and ");
+                write!(f, "Delete {programs} once this window is closed, and take {folder} out of your PATH if nothing else there needs it {PATH}.")
+            }
+        }
+    }
+}
+
 /// Removes a file, a link or a folder, whichever `path` is. A missing one is fine.
-fn remove(path: &Path) -> Result<(), String> {
+fn remove(path: &Path) -> Result<(), Undone> {
     let Ok(meta) = fs::symlink_metadata(path) else { return Ok(()) };
     let result = if meta.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) };
-    result.map_err(|e| format!("could not delete {}: {e}", path.display()))
+    result.map_err(|e| Undone::Delete { path: path.to_path_buf(), why: e.to_string() })
 }
 
 impl Step {
@@ -216,11 +264,11 @@ impl Step {
     }
 
     /// Does it. Returns what was done and what could not be.
-    fn run(&self) -> Vec<(String, Result<(), String>)> {
+    fn run(&self) -> Vec<(String, Result<(), Undone>)> {
         match self {
             Step::TurnOff { id, name, set_up } => {
                 let what = if *set_up { format!("{name} turned off") } else { format!("{name} taken out of the AI clients") };
-                vec![(what, hub::turn_off(id).map_err(String::from))]
+                vec![(what, hub::turn_off(id).map_err(Undone::TurnOff))]
             }
             Step::DeleteApp(path) | Step::DeleteProgram(path) => vec![(format!("{} deleted", path.display()), remove(path))],
             Step::DeleteMenuEntry => vec![("App menu entry and its icons deleted".to_string(), linuxapp::uninstall())],
@@ -229,8 +277,7 @@ impl Step {
             Step::DeleteHubFiles { home, keep_settings } => {
                 let mut done = vec![delete_hub_files(home, keep_settings.is_some())];
                 if let Some(why) = keep_settings {
-                    let why = format!("{why}: it may name custom apps still in an AI client");
-                    done.push((format!("{} kept", paths::config_file().display()), Err(why)));
+                    done.push((format!("{} kept", paths::config_file().display()), Err(Undone::KeepSettings(why.clone()))));
                 }
                 done
             }
@@ -238,22 +285,16 @@ impl Step {
     }
 
     /// What it leaves for the person to do by hand.
-    fn left_over(&self) -> Option<String> {
+    fn left_over(&self) -> Option<LeftOver> {
         let Step::LeavePrograms(dir) = self else { return None };
-        const PATH: &str = "(Settings → \"Edit environment variables for your account\")";
         let hubs = |entry: fs::DirEntry| entry.file_name().to_string_lossy().starts_with("crafthub");
-        let folder = dir.display();
-        Some(if fs::read_dir(dir).into_iter().flatten().flatten().all(hubs) {
-            format!("Delete {folder} once this window is closed, and take it out of your PATH {PATH}.")
-        } else {
-            let programs = programs_in(dir).iter().map(|file| file.display().to_string()).collect::<Vec<_>>().join(" and ");
-            format!("Delete {programs} once this window is closed, and take {folder} out of your PATH if nothing else there needs it {PATH}.")
-        })
+        let alone = fs::read_dir(dir).into_iter().flatten().flatten().all(hubs);
+        Some(LeftOver { folder: dir.clone(), programs: (!alone).then(|| programs_in(dir)) })
     }
 }
 
 /// Deletes what the hub keeps in its folder, and the folder when nothing else is in it.
-fn delete_hub_files(home: &Path, keep_settings: bool) -> (String, Result<(), String>) {
+fn delete_hub_files(home: &Path, keep_settings: bool) -> (String, Result<(), Undone>) {
     let mut outcome = Ok(());
     for name in paths::HUB_FILES.into_iter().filter(|name| !(keep_settings && *name == "config.toml")) {
         if let Err(why) = remove(&home.join(name)) {
@@ -281,9 +322,9 @@ fn delete_hub_files(home: &Path, keep_settings: bool) -> (String, Result<(), Str
 /// What uninstalling did.
 pub struct Uninstalled {
     /// Each thing done, with its part, or why it could not be.
-    pub done: Vec<(Stage, String, Result<(), String>)>,
-    /// What is left to do by hand, a line for each thing.
-    pub left_over: Option<String>,
+    pub done: Vec<(Stage, String, Result<(), Undone>)>,
+    /// What is left to do by hand, in each folder.
+    pub left_over: Vec<LeftOver>,
 }
 
 /// Uninstalls the hub, telling `progress` as each part begins. It carries on past a step that
@@ -291,8 +332,7 @@ pub struct Uninstalled {
 pub fn run(mut progress: impl FnMut(Stage)) -> Uninstalled {
     let steps = steps(&Hub::load().apps());
     // Worked out before the note of where the programs are is deleted with the rest.
-    let left_over: Vec<String> = steps.iter().filter_map(Step::left_over).collect();
-    let left_over = (!left_over.is_empty()).then(|| left_over.join("\n"));
+    let left_over = steps.iter().filter_map(Step::left_over).collect();
     let mut done = Vec::new();
     for stage in [Stage::Apps, Stage::Programs, Stage::Data] {
         progress(stage);
@@ -327,7 +367,8 @@ mod tests {
                 "Delete hub (settings, access token, logs, backups, downloaded tools)",
             ]
         );
-        let steps = [turn_off("a", false), turn_off("a-live", false), files(Some("no".to_string()))];
+        let no = || Unreadable { file: "config.toml".into(), why: "no".to_string() };
+        let steps = [turn_off("a", false), turn_off("a-live", false), files(Some(no()))];
         assert_eq!(
             said(&steps, clients),
             [
@@ -336,5 +377,21 @@ mod tests {
             ]
         );
         assert!(said(&[], clients).is_empty());
+    }
+
+    /// The programs to delete by hand: with their folder, or alone when other things are in it.
+    #[test]
+    fn what_is_left_is_said_with_where_it_is() {
+        let left = |programs: Option<Vec<PathBuf>>| LeftOver { folder: "bin".into(), programs }.to_string();
+        let path = "(Settings → \"Edit environment variables for your account\")";
+        assert_eq!(left(None), format!("Delete bin once this window is closed, and take it out of your PATH {path}."));
+        assert_eq!(
+            left(Some(vec!["a".into(), "b".into()])),
+            format!("Delete a and b once this window is closed, and take bin out of your PATH if nothing else there needs it {path}.")
+        );
+        let undone = Undone::Delete { path: "bin".into(), why: "in use".to_string() };
+        assert_eq!(undone.to_string(), "could not delete bin: in use");
+        let settings = Undone::KeepSettings(Unreadable { file: "config.toml".into(), why: "no".to_string() });
+        assert_eq!(settings.to_string(), "config.toml can't be read: no: it may name custom apps still in an AI client");
     }
 }

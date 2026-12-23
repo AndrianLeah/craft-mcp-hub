@@ -46,19 +46,38 @@ impl fmt::Display for Mark {
 }
 
 /// What a check is about, in the order the panel lists them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Topic {
     Program,
     /// A live server's desktop app.
     App,
     Files,
-    /// The port, when something else has it.
-    Port,
+    /// This port, when something else has it.
+    Port(u16),
     Server,
     Engine,
     /// The server runs with other settings than the hub's.
     Settings,
-    Client,
+    /// The client of this name.
+    Client(&'static str),
+    /// The clients, when none is on.
+    Clients,
+}
+
+impl Topic {
+    /// Its place in the list. The clients stay in the order they come in.
+    fn place(self) -> u8 {
+        match self {
+            Topic::Program => 0,
+            Topic::App => 1,
+            Topic::Files => 2,
+            Topic::Port(_) => 3,
+            Topic::Server => 4,
+            Topic::Engine => 5,
+            Topic::Settings => 6,
+            Topic::Client(_) | Topic::Clients => 7,
+        }
+    }
 }
 
 /// The one click that fixes a check that failed.
@@ -72,7 +91,7 @@ pub enum Fix {
     TurnOn,
 }
 
-/// What a check found, for the panel to say in its own words. As text, it is a few words in English.
+/// What a check found, which the panel says in its own words.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Found {
     /// The app's command-line tool: its name and version, or its file.
@@ -137,50 +156,10 @@ pub enum Found {
     Unread,
 }
 
-impl fmt::Display for Found {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        match self {
-            Found::Tool(tool) => f.write_str(tool),
-            Found::NoTool => f.write_str("not found"),
-            Found::ToolToFetch => f.write_str("downloaded when you turn it on"),
-            Found::Open { port } => write!(f, "open, on control port {port}"),
-            Found::OpenToAgents => f.write_str("open, and lets agents use its window"),
-            Found::ClosedToAgents => f.write_str("open, but not letting agents in"),
-            Found::NotOpen => f.write_str("not open: the first command opens it"),
-            Found::NoDesktopApp { control: Some(port) } => write!(f, "not found: open it yourself with --control {port}"),
-            Found::NoDesktopApp { control: None } => f.write_str("not found: open it yourself"),
-            Found::Files(files) => f.write_str(&files.describe()),
-            Found::AnyFile => f.write_str("it can't be limited to a folder"),
-            Found::PortUsed(Stranger::App(other)) => write!(f, "used by the server of {other}"),
-            Found::PortUsed(who) => write!(f, "used by {who}"),
-            Found::Running { port, for_secs } => write!(f, "running on port {port}, for {}", spoken(*for_secs)),
-            Found::NotRunning { starts_with_session: true } => f.write_str("not running: the next session starts it"),
-            Found::NotRunning { starts_with_session: false } => f.write_str("not running"),
-            Found::NoPort => f.write_str("not running: it can't start on a busy port"),
-            Found::Ready { tools, in_app: false } => write!(f, "ready, with {tools} tools"),
-            Found::Ready { tools, in_app: true } => write!(f, "ready, with {tools} tools, and reaches the app"),
-            Found::Waiting => f.write_str("starts with the first command"),
-            Found::Idle => f.write_str("idle: starts on the next request"),
-            Found::AppRefuses(why) => write!(f, "ready, but the app refuses its calls: {why}"),
-            Found::NoAnswer(why) => write!(f, "doesn't answer: {why}"),
-            Found::NoStart(why) => write!(f, "doesn't start: {why}"),
-            Found::OldSettings => f.write_str("it runs with older settings"),
-            Found::NoClient => f.write_str("none is on"),
-            Found::Added => f.write_str("has it"),
-            Found::NotAdded => f.write_str("doesn't have it"),
-            Found::HubElsewhere(hub) => write!(f, "starts the hub at {hub}"),
-            Found::OtherServer(what) => write!(f, "has another server by this name ({what})"),
-            Found::Unread => f.write_str("its settings can't be read"),
-        }
-    }
-}
-
 /// One line of the checklist the panel shows.
 #[derive(Debug, Clone)]
 pub struct Check {
     pub topic: Topic,
-    /// What the line is called: "Program", "Port 7802", a client's name.
-    pub name: String,
     pub mark: Mark,
     pub found: Found,
     pub fix: Option<Fix>,
@@ -219,8 +198,8 @@ impl Finding {
     }
 
     /// Puts it in the checklist, marked as here.
-    fn listed(mut self, topic: Topic, name: impl Into<String>, found: Found) -> Finding {
-        self.checks.extend(self.mark.map(|mark| Check { topic, name: name.into(), mark, found, fix: None }));
+    fn listed(mut self, topic: Topic, found: Found) -> Finding {
+        self.checks.extend(self.mark.map(|mark| Check { topic, mark, found, fix: None }));
         self
     }
 
@@ -240,7 +219,7 @@ impl Finding {
 /// The checklist these come to, in the order of its topics.
 fn checklist(found: &[Finding]) -> Vec<Check> {
     let mut checks: Vec<Check> = found.iter().flat_map(|finding| finding.checks.iter().cloned()).collect();
-    checks.sort_by_key(|check| check.topic);
+    checks.sort_by_key(|check| check.topic.place());
     checks
 }
 
@@ -264,19 +243,19 @@ pub struct Diagnosis {
     pub report: String,
 }
 
-/// The checklist's lines before the checks run, by topic and name: what the panel shows as waiting.
+/// What the checklist's lines will be about, before the checks run: what the panel shows as waiting.
 /// For this app, if the hub knows it, and the enabled clients' names.
-pub fn planned<'a>(app: Option<&App>, clients: impl Iterator<Item = &'a str>) -> Vec<(Topic, String)> {
-    let mut lines = vec![(Topic::Program, "Program".to_string())];
+pub fn planned(app: Option<&App>, clients: impl Iterator<Item = &'static str>) -> Vec<Topic> {
+    let mut topics = vec![Topic::Program];
     if app.is_some_and(|app| app.live.is_some()) {
-        lines.push((Topic::App, "App".to_string()));
+        topics.push(Topic::App);
     }
-    lines.push((Topic::Files, "Files".to_string()));
+    topics.push(Topic::Files);
     if app.is_some_and(|app| app.installed()) {
-        lines.extend([(Topic::Server, "Server".to_string()), (Topic::Engine, "Engine".to_string())]);
+        topics.extend([Topic::Server, Topic::Engine]);
     }
-    lines.extend(clients.map(|name| (Topic::Client, name.to_string())));
-    lines
+    topics.extend(clients.map(Topic::Client));
+    topics
 }
 
 /// The tool the doctor calls to see that a live server's engine reaches the open app: the apps
@@ -432,30 +411,25 @@ fn program(app: &App) -> Finding {
         if app.fetchable {
             let why = "the ArtCraft launcher installs only the desktop app on macOS";
             let said = format!("not downloaded yet: {why}, and the hub fetches {}'s command-line tool when it is turned on", app.name);
-            return Finding::new(Mark::Off, "Program", said).advice(format!("Turn it on, or fetch its tool now: crafthub tools {}.", app.id)).listed(
-                Topic::Program,
-                "Program",
-                Found::ToolToFetch,
-            );
+            return Finding::new(Mark::Off, "Program", said)
+                .advice(format!("Turn it on, or fetch its tool now: crafthub tools {}.", app.id))
+                .listed(Topic::Program, Found::ToolToFetch);
         }
         return Finding::new(Mark::Fail, "Program", format!("the command-line tool of {} was not found", app.name))
             .advice(format!(
                 "Install or update {} (the ArtCraft launcher does it). If it is a portable app, or installed somewhere unusual, tell the hub the folder it is in: crafthub app-folders add <folder>.",
                 app.name
             ))
-            .listed(Topic::Program, "Program", Found::NoTool);
+            .listed(Topic::Program, Found::NoTool);
     };
     let (program, prefix) = cli.split_first().expect("a found tool has a program");
     let args: Vec<String> = prefix.iter().cloned().chain(["--version".to_string()]).collect();
     let version = proc::run(Path::new(program), &args).text.lines().next().unwrap_or("").to_string();
     // The version's first words ("photocraft-cli 0.23.1"), else the program's name.
     let short = version.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
-    let name = Path::new(program).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-    Finding::new(Mark::Ok, "Program", format!("{}  ({})", proc::display_command(cli), clip(&version, 60))).listed(
-        Topic::Program,
-        "Program",
-        Found::Tool(if short.is_empty() { name } else { short }),
-    )
+    let name = paths::file_name(Path::new(program));
+    Finding::new(Mark::Ok, "Program", format!("{}  ({})", proc::display_command(cli), clip(&version, 60)))
+        .listed(Topic::Program, Found::Tool(if short.is_empty() { name } else { short }))
 }
 
 /// For a tool the hub downloaded: which version, and whether it matches the desktop app.
@@ -479,7 +453,7 @@ fn fetched_by_hub(app: &App) -> Option<Finding> {
 /// For a live server: the desktop app it opens, and whether it is open.
 fn desktop(app: &App) -> Option<Finding> {
     let live = app.live.as_ref()?;
-    let app_line = |mark, said: String, found| Finding::new(mark, "App", said).listed(Topic::App, "App", found);
+    let app_line = |mark, said: String, found| Finding::new(mark, "App", said).listed(Topic::App, found);
     let open = match &live.reach {
         Reach::ControlPort(_) => control::port_in_use(live.control)
             .then(|| app_line(Mark::Ok, format!("open: something listens on its control port {}", live.control), Found::Open { port: live.control })),
@@ -509,22 +483,18 @@ fn desktop(app: &App) -> Option<Finding> {
 fn not_open(app: &App, live: &Live) -> Finding {
     if live.desktop.is_some() {
         let command = proc::display_command(&app.desktop_command().unwrap_or_default());
-        return Finding::new(Mark::Off, "App", format!("not open: the first command that needs it opens it as {command}")).listed(
-            Topic::App,
-            "App",
-            Found::NotOpen,
-        );
+        return Finding::new(Mark::Off, "App", format!("not open: the first command that needs it opens it as {command}")).listed(Topic::App, Found::NotOpen);
     }
     let control = matches!(live.reach, Reach::ControlPort(_)).then_some(live.control);
     let how = control.map(|port| format!(" with `--control {port}` (in the ArtCraft launcher: its launch options)")).unwrap_or_default();
     Finding::new(Mark::Warn, "App", "not open, and its desktop app was not found next to its command-line tool, so the server can't open it")
         .advice(format!("Open {} yourself{how}, or tell the hub where it is: crafthub add {} --app <path>.", live.base_name, live.base))
-        .listed(Topic::App, "App", Found::NoDesktopApp { control })
+        .listed(Topic::App, Found::NoDesktopApp { control })
 }
 
 fn window_is_open(live: &Live) -> bool {
     let program = live.desktop.as_ref().and_then(|desktop| desktop.first());
-    program.and_then(|program| Path::new(program).file_name()).is_some_and(|file| proc::is_running(&file.to_string_lossy()))
+    program.is_some_and(|program| proc::is_running(&paths::file_name(Path::new(program))))
 }
 
 /// Which files the engine may use: it applies whether or not a server is running.
@@ -534,13 +504,13 @@ fn files(app: &App) -> Finding {
         Some(files) if files.any() => {
             let what = files.describe();
             let said = format!("{what}: an AI client can have it open or save any file you can (crafthub root {} <folder> restricts it)", app.id);
-            Finding::new(Mark::Warn, "Files", said).listed(Topic::Files, "Files", Found::Files(files))
+            Finding::new(Mark::Warn, "Files", said).listed(Topic::Files, Found::Files(files))
         }
-        Some(files) => Finding::new(Mark::Ok, "Files", files.describe()).listed(Topic::Files, "Files", Found::Files(files)),
+        Some(files) => Finding::new(Mark::Ok, "Files", files.describe()).listed(Topic::Files, Found::Files(files)),
         None => {
             let which =
                 if app.live.is_some() { "this desktop app can't be opened restricted to a folder" } else { "this engine can't be restricted to a folder" };
-            Finding::new(Mark::Off, "Files", format!("{which}: an AI client can have it use any file you can")).listed(Topic::Files, "Files", Found::AnyFile)
+            Finding::new(Mark::Off, "Files", format!("{which}: an AI client can have it use any file you can")).listed(Topic::Files, Found::AnyFile)
         }
     }
 }
@@ -550,7 +520,7 @@ fn client(app: &App) -> Vec<Finding> {
     let enabled = clients::enabled(&Config::load());
     if enabled.is_empty() {
         let line = Finding::new(Mark::Off, "Client", "no AI client is enabled").advice(hub::no_client_hint());
-        return vec![line.listed(Topic::Client, "AI clients", Found::NoClient)];
+        return vec![line.listed(Topic::Clients, Found::NoClient)];
     }
     let turn_on = format!("Turn it on to register it in every enabled client: crafthub on {}.", app.id);
     let of_client = |client: &'static clients::Client| {
@@ -563,35 +533,25 @@ fn client(app: &App) -> Vec<Finding> {
                         "Put right or move away {file}: until it can be read, the hub can't tell whether {} has the app, nor give it.",
                         client.name
                     ))
-                    .listed(Topic::Client, client.name, Found::Unread)
+                    .listed(Topic::Client(client.name), Found::Unread)
             }
             Some(Registration::Ours) => {
-                line(Mark::Ok, format!("registered, sessions connect to port {}", app.port)).listed(Topic::Client, client.name, Found::Added)
+                line(Mark::Ok, format!("registered, sessions connect to port {}", app.port)).listed(Topic::Client(client.name), Found::Added)
             }
             Some(Registration::OursElsewhere(hub)) => line(Mark::Warn, format!("registered, but it starts the crafthub at {hub}"))
                 .advice(turn_on.as_str())
-                .listed(Topic::Client, client.name, Found::HubElsewhere(hub))
+                .listed(Topic::Client(client.name), Found::HubElsewhere(hub))
                 .fix(Fix::TurnOn),
             Some(Registration::Missing) => {
-                line(Mark::Off, "not registered".to_string()).advice(turn_on.as_str()).listed(Topic::Client, client.name, Found::NotAdded).fix(Fix::TurnOn)
+                line(Mark::Off, "not registered".to_string()).advice(turn_on.as_str()).listed(Topic::Client(client.name), Found::NotAdded).fix(Fix::TurnOn)
             }
             Some(Registration::Other(what)) => line(Mark::Warn, format!("`{}` is registered by something else ({what})", app.id))
                 .advice(turn_on.as_str())
-                .listed(Topic::Client, client.name, Found::OtherServer(what))
+                .listed(Topic::Client(client.name), Found::OtherServer(what))
                 .fix(Fix::TurnOn),
         }
     };
     enabled.into_iter().map(of_client).collect()
-}
-
-/// This many seconds, in words: "a minute", "5 minutes", "2 hours", "3 days".
-fn spoken(seconds: u64) -> String {
-    match seconds {
-        0..120 => "a minute".to_string(),
-        120..7200 => timefmt::count(seconds / 60, "minute", "minutes"),
-        7200..172_800 => timefmt::count(seconds / 3600, "hour", "hours"),
-        _ => timefmt::count(seconds / 86_400, "day", "days"),
-    }
 }
 
 /// The server's port with the app's server not on it: free, or used by something else.
@@ -600,16 +560,15 @@ fn not_running(app: &App, occupant: Occupant, registered: bool) -> Finding {
     let Occupant::Other(who) = occupant else {
         let hint = if registered { " (the next client session starts it, and so does `crafthub check`)" } else { "" };
         let line = Finding::new(Mark::Off, "Server", format!("nothing is running on port {port}{hint}"));
-        return line.listed(Topic::Server, "Server", Found::NotRunning { starts_with_session: registered });
+        return line.listed(Topic::Server, Found::NotRunning { starts_with_session: registered });
     };
     // The free one to move to, in the check's fix and in the command to type.
     let free = hub::free_port(&Config::load(), None);
-    let name = format!("Port {port}");
-    let mut line = Finding::new(Mark::Fail, name.clone(), format!("used by {who}"))
+    let mut line = Finding::new(Mark::Fail, format!("Port {port}"), format!("used by {who}"))
         .advice(format!("Give {} another port: crafthub port {} {free}.", app.name, app.id))
-        .listed(Topic::Port, name, Found::PortUsed(who))
+        .listed(Topic::Port(port), Found::PortUsed(who))
         .fix(Fix::Port(free));
-    line.checks.push(Check { topic: Topic::Server, name: "Server".to_string(), mark: Mark::Off, found: Found::NoPort, fix: None });
+    line.checks.push(Check { topic: Topic::Server, mark: Mark::Off, found: Found::NoPort, fix: None });
     line
 }
 
@@ -618,7 +577,7 @@ fn running(status: &Status) -> Finding {
     let port = status.port;
     let for_secs = timefmt::now_secs().saturating_sub(status.started_at);
     let said = format!("running on port {port} (pid {}, version {}, up {})", status.pid, status.version, timefmt::ago(status.started_at));
-    Finding::new(Mark::Ok, "Server", said).listed(Topic::Server, "Server", Found::Running { port, for_secs })
+    Finding::new(Mark::Ok, "Server", said).listed(Topic::Server, Found::Running { port, for_secs })
 }
 
 /// The engine of a server that is up, tried with a round trip, and what else the server says.
@@ -642,7 +601,7 @@ fn engine(app: &App, mut status: Status) -> Vec<Finding> {
 /// for a live server in its open app, a call that reaches the app.
 fn engine_findings(app: &App, status: &Status, test: &Result<CheckOk, CheckError>, call: Option<Result<(), CheckError>>) -> Vec<Finding> {
     let engine = &status.engine;
-    let in_checklist = |line: Finding, found: Found| line.listed(Topic::Engine, "Engine", found);
+    let in_checklist = |line: Finding, found: Found| line.listed(Topic::Engine, found);
     let restart = format!("Restart it, as it doesn't answer: crafthub restart {}.", app.id);
 
     let mut found = Vec::new();
@@ -699,7 +658,7 @@ fn engine_findings(app: &App, status: &Status, test: &Result<CheckOk, CheckError
         found.push(
             Finding::new(Mark::Warn, "Settings", "the server was started with other settings or by another version of the hub")
                 .advice(format!("Restart it to apply the current settings: crafthub restart {}.", app.id))
-                .listed(Topic::Settings, "Settings", Found::OldSettings)
+                .listed(Topic::Settings, Found::OldSettings)
                 .fix(Fix::Restart),
         );
     }
@@ -727,15 +686,6 @@ mod tests {
     use super::*;
     use crate::hub::{app_with, figcraft_live};
     use crate::status::{EngineStatus, LiveStatus};
-
-    #[test]
-    fn says_how_long_in_words() {
-        assert_eq!(spoken(30), "a minute");
-        assert_eq!(spoken(5 * 60), "5 minutes");
-        assert_eq!(spoken(2 * 3600 + 60), "2 hours");
-        assert_eq!(spoken(3 * 86_400), "3 days");
-        assert_eq!(spoken(2 * 86_400), "2 days");
-    }
 
     /// An app left out of a good copy, or another copy that is bad, is told but isn't a problem.
     #[test]
@@ -776,7 +726,7 @@ mod tests {
                     if state != Failed || call.is_none() {
                         assert_eq!(engine.len(), 1, "{case}");
                     }
-                    assert_eq!((engine[0].mark, engine[0].fix.is_none()), (if good { Mark::Ok } else { Mark::Fail }, good), "{case}: {}", engine[0].found);
+                    assert_eq!((engine[0].mark, engine[0].fix.is_none()), (if good { Mark::Ok } else { Mark::Fail }, good), "{case}: {:?}", engine[0].found);
                     for finding in &found {
                         let wrong = matches!(finding.mark, Some(Mark::Fail | Mark::Warn | Mark::Unknown));
                         assert_eq!(wrong, finding.advice.is_some(), "{case}: {}", finding.label);

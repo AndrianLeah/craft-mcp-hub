@@ -2,8 +2,9 @@
 //! pieces every window and menu is made of.
 
 use crate::model::Badge;
-use crate::text::file_name;
 use crate::theme::{self, th};
+use crafthub::config::Theme;
+use crafthub::paths;
 use eframe::egui::{self, pos2, vec2, Align, Color32, CornerRadius, FontId, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, Ui, UiBuilder};
 use std::time::Duration;
 
@@ -18,7 +19,7 @@ const CAPTION_SIZE: f32 = 10.5;
 
 /// Puts Ink & Jade in place of egui's own look: the panel's text sizes and spacing, and egui's
 /// widgets in each theme's colours. The theme is the system's, or the one chosen in the panel.
-pub fn style_panel(ctx: &egui::Context, chosen: Option<&str>) {
+pub fn style_panel(ctx: &egui::Context, chosen: Option<Theme>) {
     for (which, palette, dark) in [(egui::Theme::Light, &theme::LIGHT, false), (egui::Theme::Dark, &theme::DARK, true)] {
         ctx.style_mut_of(which, |style| {
             use egui::TextStyle;
@@ -753,7 +754,7 @@ pub fn chosen_file(ui: &mut Ui, cli: &str, recognized: Option<bool>) -> bool {
                     ui.spacing_mut().item_spacing.y = 3.0;
                     ui.set_max_width(ui.available_width() - change_width - 12.0);
                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-                    ui.label(RichText::new(file_name(cli)).font(FontId::monospace(BODY_SIZE)).color(th().strong));
+                    ui.label(RichText::new(paths::file_name(cli.as_ref())).font(FontId::monospace(BODY_SIZE)).color(th().strong));
                     let (verdict, color) = match recognized {
                         Some(true) => (tr!("It has an mcp command, so the hub can run it."), th().jade_text),
                         Some(false) => (tr!("It has no mcp command: the hub can't run it."), th().red_text),
@@ -806,10 +807,46 @@ fn dashed_rect(painter: &egui::Painter, rect: Rect, radius: f32, stroke: Stroke)
     painter.extend(egui::Shape::dashed_line(&points, stroke, 5.0, 4.0));
 }
 
-/// A menu, while `id` is the open popup: `width` wide, with its `pivot` corner at `at`. A click
-/// outside it, or Escape, closes it, and so does one in it.
+/// The panel's menus, each by what it is the menu of. What opens one and what draws it name it the
+/// same way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Menu<'a> {
+    /// The hub's own, at the top.
+    Hub,
+    /// The states, and the assistants, to show in the Details.
+    States,
+    Assistants,
+    /// An app's in the Details, by its id.
+    App(&'a str),
+    /// An assistant's in the overview, by its key.
+    Assistant(&'a str),
+    /// The assistants there are to add.
+    AddAssistant,
+}
+
+impl Menu<'_> {
+    fn id(self) -> egui::Id {
+        egui::Id::new(self)
+    }
+
+    pub fn is_open(self, ctx: &egui::Context) -> bool {
+        ctx.memory(|memory| memory.is_popup_open(self.id()))
+    }
+
+    pub fn open(self, ctx: &egui::Context) {
+        ctx.memory_mut(|memory| memory.open_popup(self.id()));
+    }
+
+    /// Opens it, or closes it when it is open.
+    pub fn toggle(self, ctx: &egui::Context) {
+        ctx.memory_mut(|memory| memory.toggle_popup(self.id()));
+    }
+}
+
+/// A menu, while it is open: `width` wide, with its `pivot` corner at `at`. A click outside it, or
+/// Escape, closes it, and so does one in it.
 pub struct Popup<'a> {
-    pub id: egui::Id,
+    pub menu: Menu<'a>,
     /// What screen readers call it: as what opens it.
     pub name: &'a str,
     /// What opens it, whose own click isn't one outside it.
@@ -823,10 +860,11 @@ pub struct Popup<'a> {
 
 impl Popup<'_> {
     pub fn show(self, ui: &Ui, add: impl FnOnce(&mut Ui)) {
-        let Popup { id, name, button, at, pivot, width, stays } = self;
-        if !ui.memory(|memory| memory.is_popup_open(id)) {
+        let Popup { menu, name, button, at, pivot, width, stays } = self;
+        if !menu.is_open(ui.ctx()) {
             return;
         }
+        let id = menu.id();
         let area = egui::Area::new(id).kind(egui::UiKind::Popup).order(egui::Order::Foreground).fixed_pos(at).pivot(pivot);
         let group = id.with("menu group");
         let shown = area.show(ui.ctx(), |ui| {

@@ -3,7 +3,6 @@
 
 use super::*;
 use crate::status::EngineFailure;
-use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StateKind {
@@ -38,7 +37,7 @@ impl StateKind {
     }
 }
 
-/// The long explanation of a state, for the panel to say in its own words. As text, it is in English.
+/// The long explanation of a state, which the panel says in its own words.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StateTip {
     /// macOS: the app is there, and the hub fetches its tool when it is turned on.
@@ -88,52 +87,6 @@ pub enum StateTip {
     Failed(String),
 }
 
-impl fmt::Display for StateTip {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        let named = |engines: &[(String, u32)]| engines.iter().map(|(name, pid)| format!("{name} (pid {pid})")).collect::<Vec<_>>().join(", ");
-        match self {
-            StateTip::ToolToFetch => f.write_str(
-                "The ArtCraft launcher installs only the desktop app on macOS. Turning it on downloads the matching command-line tool \
-                 from the app's release, checked against the release's checksums and the app's signature.",
-            ),
-            StateTip::StillIn { app, clients } => {
-                write!(f, "{app} was uninstalled while it was on: chats in {} can't start it. Turning it off takes it out of them.", clients.join(", "))
-            }
-            StateTip::OtherSetup { client } => write!(
-                f,
-                "{client} has this name registered by something other than this hub. Turning it on here replaces that (a copy is kept in the hub's backup folder)."
-            ),
-            StateTip::NotAdded => f.write_str("Add it to give it a port and turn it on."),
-            StateTip::StartsWithSession => f.write_str("No server is running: the next client session starts it."),
-            StateTip::PortUsed { port, by } => write!(f, "Port {port} is used by {by}. Choose another port."),
-            StateTip::WindowClosed => f.write_str(
-                "The app is closed, or doesn't let AI agents use its window (its Preferences › AI agents). The next command opens it if it's closed.",
-            ),
-            StateTip::AppClosed => f.write_str("The app was closed. The next command that needs it opens it again."),
-            StateTip::Attached { server, control } => write!(f, "Server pid {server} · attached to the app on port {control}"),
-            StateTip::InWindow { server } => write!(f, "Server pid {server} · working in the app's window, which lets agents use it"),
-            StateTip::AttachesNext => f.write_str("The app is open; the server attaches to it on the next request."),
-            StateTip::OpensApp => {
-                f.write_str("The app is not open: the first command that needs it opens it. Until then, sessions list its tools from the last time.")
-            }
-            StateTip::Running { server, engine, pid, private } => {
-                write!(f, "Server pid {server} · engine {engine} (pid {pid})")?;
-                if private.is_empty() {
-                    return Ok(());
-                }
-                write!(f, " · private engines: {}", named(private))
-            }
-            StateTip::OnlyPrivate(private) => write!(f, "The shared engine is stopped while idle; the private engines run: {}.", named(private)),
-            StateTip::Idle(after) => write!(
-                f,
-                "The server is running; its engine was stopped after {} with no request, to free its memory. The next request starts it again.",
-                timefmt::span(*after)
-            ),
-            StateTip::Failed(why) => f.write_str(why),
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct AppState {
     pub kind: StateKind,
@@ -165,15 +118,6 @@ impl AppState {
             missing_from: Vec::new(),
             left_in: Vec::new(),
         }
-    }
-
-    /// The long explanation in English, with what to do when it runs with older settings.
-    pub fn tip(&self) -> String {
-        let tip = self.tip.as_ref().map(StateTip::to_string).unwrap_or_default();
-        if self.stale {
-            return format!("{tip} Restart it to apply the current settings.").trim().to_string();
-        }
-        tip
     }
 
     /// Whether the app is registered with a client by this hub.
@@ -449,7 +393,7 @@ mod tests {
         assert_eq!(state.kind, StateKind::Ready);
         assert_eq!(state.kind.label(), "Ready");
         assert_eq!(state.detail, "idle: starts on the next request");
-        assert!(state.tip().contains("10 minutes"), "{}", state.tip());
+        assert_eq!(state.tip, Some(StateTip::Idle(Duration::from_secs(600))));
         assert!(!state.stale);
         assert!(state.is_on());
 
@@ -563,12 +507,13 @@ mod tests {
 
         let ready = running_state(&app, Occupant::Ours(Box::new(status(EngineState::Ready, 3, vec![private("w1", 4120)]))));
         assert_eq!((ready.kind, ready.detail.as_str()), (StateKind::On, "3 sessions · 1 private engine"));
-        assert!(ready.tip().ends_with(" · private engines: w1 (pid 4120)"), "{}", ready.tip());
+        let engines = |engines: &[(&str, u32)]| engines.iter().map(|(name, pid)| (name.to_string(), *pid)).collect::<Vec<_>>();
+        assert!(matches!(&ready.tip, Some(StateTip::Running { private, .. }) if *private == engines(&[("w1", 4120)])), "{:?}", ready.tip);
 
         // The shared engine stopped for being idle: the app is still on, for the private ones.
         let idle = running_state(&app, Occupant::Ours(Box::new(status(EngineState::Idle, 2, vec![private("w1", 4120), private("w2", 4388)]))));
         assert_eq!((idle.kind, idle.detail.as_str()), (StateKind::On, "2 sessions · 2 private engines"));
-        assert_eq!(idle.tip(), "The shared engine is stopped while idle; the private engines run: w1 (pid 4120), w2 (pid 4388).");
+        assert_eq!(idle.tip, Some(StateTip::OnlyPrivate(engines(&[("w1", 4120), ("w2", 4388)]))));
 
         let alone = running_state(&app, Occupant::Ours(Box::new(status(EngineState::Ready, 1, Vec::new()))));
         assert_eq!(alone.detail, "1 session");

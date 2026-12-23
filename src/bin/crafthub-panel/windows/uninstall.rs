@@ -2,15 +2,15 @@
 
 use crate::app::Panel;
 use crate::jobs::Job;
-use crate::lang;
 use crate::model::Badge;
 use crate::shared::{Removal, Uninstalling};
-use crate::text::{and_list, sentence};
+use crate::text::and_list;
 use crate::theme::th;
 use crate::widgets::{left_to_do, list_box, modal, step_line, window_foot, FootButton, FootNote, Head, LineMark, Look, WINDOW_WIDTH};
 use crate::windows::{Step, Window};
+use crate::words;
 use crafthub::sync::lock;
-use crafthub::uninstall::{Stage, Summary};
+use crafthub::uninstall::{Stage, Summary, Undone};
 use eframe::egui::{self, RichText};
 
 /// What uninstalling will do, in the three parts it does it in, as they read before it begins.
@@ -56,7 +56,7 @@ fn stage_words(stage: Stage, apps: usize) -> [String; 3] {
 
 /// Uninstalling under way, then what it did.
 pub fn progress_window(ctx: &egui::Context, progress: &Uninstalling) {
-    let failures: Vec<&String> = progress.done.iter().filter_map(|(_, _, outcome)| outcome.as_ref().err()).collect();
+    let failures: Vec<&Undone> = progress.done.iter().filter_map(|(_, _, outcome)| outcome.as_ref().err()).collect();
     let (badge, title, about) = match (progress.finished, failures.is_empty()) {
         (false, _) => (Badge::Working, tr!("Uninstalling Craft MCP Hub…"), tr!("This takes a few seconds.")),
         (true, true) => (Badge::Good, tr!("Craft MCP Hub is uninstalled"), tr!("Thanks for trying it.")),
@@ -67,11 +67,11 @@ pub fn progress_window(ctx: &egui::Context, progress: &Uninstalling) {
         list_box(ui, |ui| {
             for &stage in &progress.stages {
                 let [doing, done, to_do] = stage_words(stage, progress.apps);
-                let failed: Vec<&String> =
+                let failed: Vec<&Undone> =
                     progress.done.iter().filter(|(part, _, _)| *part == stage).filter_map(|(_, _, outcome)| outcome.as_ref().err()).collect();
                 if !failed.is_empty() {
                     for why in failed {
-                        step_line(ui, LineMark::Failed, &lang::any(&sentence(why)), th().red);
+                        step_line(ui, LineMark::Failed, &words::undone(why), th().red);
                     }
                 } else if progress.finished || progress.stage.is_some_and(|current| current > stage) {
                     step_line(ui, LineMark::Done, &done, th().text);
@@ -82,9 +82,8 @@ pub fn progress_window(ctx: &egui::Context, progress: &Uninstalling) {
                 }
             }
         });
-        if let Some(left) = &progress.left_over {
-            // The fonts have no arrow for "Settings → …".
-            left_to_do(ui, &lang::any(&left.replace(" → ", ", then ")));
+        for left in &progress.left_over {
+            left_to_do(ui, &words::left_over(left));
         }
         if progress.finished {
             step_line(ui, LineMark::Done, &tr!("Your ArtCraft apps are still here."), th().text);
@@ -134,7 +133,7 @@ impl Panel {
                     step_line(ui, LineMark::Number(index + 1), step, th().text);
                 }
             })
-            .on_hover_text(plan.join("\n"));
+            .on_hover_text(words::uninstall_steps(&plan, &summary.clients).join("\n"));
             step_line(ui, LineMark::Done, &tr!("Your ArtCraft apps and their files stay as they are."), th().text);
             let note = tr!("Open chats lose these apps.");
             let uninstall = FootButton::new(tr!("Uninstall"), Look::Danger, &mut confirm).enabled(!busy);
@@ -143,7 +142,7 @@ impl Panel {
         if confirm {
             let stages = steps.iter().map(|(stage, _)| *stage).collect();
             lock(&self.shared).uninstalling =
-                Some(Uninstalling { apps: summary.apps, stages, stage: None, done: Vec::new(), left_over: None, finished: false });
+                Some(Uninstalling { apps: summary.apps, stages, stage: None, done: Vec::new(), left_over: Vec::new(), finished: false });
             self.send(Job::Uninstall);
         }
         // Its progress has a window of its own.

@@ -1,6 +1,6 @@
 //! How an app's command-line tool is started as a windowless MCP engine.
 
-use crate::{paths, proc};
+use crate::proc;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -175,17 +175,15 @@ pub fn reserved_ports() -> Vec<u16> {
     all().values().filter_map(|p| p.port).collect()
 }
 
-/// Works out how to start a tool we have no profile for, from what its help says. Refused when
+/// Works out how to start a tool we have no profile for, from what its help says. `None` when
 /// its help names no `mcp` command (a program that isn't such a tool, one that won't start, or
 /// one that hangs): it couldn't run as an engine, and a profile made from nothing would be kept.
-pub fn probe(cli: &[String]) -> Result<Profile, String> {
-    let program = cli.first().ok_or("no program to start")?;
+pub fn probe(cli: &[String]) -> Option<Profile> {
     let general = help(cli, &["--help"], HELP_WITHIN).text;
     if !lists_mcp(&general) {
-        let name = paths::file_name(Path::new(program));
-        return Err(format!("{name}'s help lists no `mcp` command, so it can't run as an MCP engine. Is it the app's command-line tool?"));
+        return None;
     }
-    Ok(from_help(&format!("{general}\n{}", help(cli, &["mcp", "--help"], HELP_WITHIN).text)))
+    Some(from_help(&format!("{general}\n{}", help(cli, &["mcp", "--help"], HELP_WITHIN).text)))
 }
 
 /// How long a tool has to say its help when a person asked for it. It is only asked what it can do,
@@ -414,8 +412,7 @@ mod tests {
         } else {
             vec!["sh".into(), "-c".into(), "echo usage: tool --verbose".into()]
         };
-        let refused = probe(&cli).unwrap_err();
-        assert!(refused.contains("lists no `mcp` command"), "{refused}");
+        assert!(probe(&cli).is_none());
     }
 
     #[test]

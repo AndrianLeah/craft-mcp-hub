@@ -6,14 +6,17 @@
 
 use crate::app::{Panel, Tab};
 use crate::forms::{CustomForm, RootEdit};
-use crate::shared::{Busy, CheckResult, ClientRow, DiagnosisView, Failure, Link, Note, Removal, Row, Shared, Uninstalling};
+use crate::jobs::Job;
+use crate::shared::{Busy, CheckResult, ClientRow, DiagnosisView, Link, Note, Removal, Row, Shared, Uninstalling};
 use crate::text::{from_home, home_as_tilde};
+use crate::widgets::Menu;
 use crate::windows::Window;
-use crate::{lang, model};
+use crate::worker::Wrong;
+use crate::{model, words};
 use crafthub::config::{AppConfig, Config, LiveConfig};
-use crafthub::control::{Status, Stranger};
+use crafthub::control::{CheckError, Status, Stranger};
 use crafthub::doctor::{Check, Fix, Found, Mark, Topic};
-use crafthub::hub::{self, AppState, Hub, StateKind, StateTip};
+use crafthub::hub::{self, AddOptions, AppState, Hub, PortConflict, Problem, StateKind, StateTip};
 use crafthub::profiles::Start;
 use crafthub::sync::lock;
 use crafthub::uninstall;
@@ -21,7 +24,7 @@ use crafthub::update_check::{self, Newer};
 use crafthub::{catalog, clients};
 use eframe::egui;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Declares the scenes, each once: what it shows, as its documentation, and its name.
 macro_rules! scenes {
@@ -178,7 +181,7 @@ struct Made {
     left_in: &'static [&'static str],
     free_port: Option<u16>,
     /// What a check found: whether it answered, in a few words.
-    check: Option<(bool, &'static str)>,
+    check: Option<bool>,
     /// The row is the app's live server, with this control port; `port` is the live server's.
     live: Option<u16>,
     /// Its chats on the shared engine (or in the window): the client's name as it gives it,
@@ -360,8 +363,8 @@ const QUIET: &[Made] = &[
 ];
 
 const ROWS_1: &[Made] = &[
-    Made { id: "photocraft", port: 7801, roots: PICTURES, sessions: 2, check: Some((true, "24 tools, 180 ms")), ..APP },
-    Made { id: "vectorcraft", port: 7802, roots: DOCUMENTS, check: Some((false, "no answer in 10 s")), ..APP },
+    Made { id: "photocraft", port: 7801, roots: PICTURES, sessions: 2, check: Some(true), ..APP },
+    Made { id: "vectorcraft", port: 7802, roots: DOCUMENTS, check: Some(false), ..APP },
     Made { id: "pdfcraft", port: 7804, roots: DOCUMENTS, kind: StateKind::Ready, ..APP },
     Made { id: "wordcraft", port: 7806, roots: DOCUMENTS, kind: StateKind::Starting, ..APP },
     Made { id: "figcraft", port: 7805, roots: DESKTOP, kind: StateKind::Error, tip: "The engine exits at once: see Diagnose.", ..APP },
@@ -566,8 +569,9 @@ pub fn shared(scene: Scene) -> Shared {
     let checks = made
         .iter()
         .filter_map(|made| {
-            let (ok, short) = made.check?;
-            let short = lang::any(short);
+            let ok = made.check?;
+            let failed = CheckError::NoAnswer { to: String::new() }.into();
+            let short = if ok { tr!("{tools} tools, {ms} ms", tools = 24, ms = 180) } else { words::check_in_short(&failed, Duration::from_secs(10)) };
             Some((made.id.to_string(), CheckResult { ok, short: short.clone(), text: short, at: Instant::now() }))
         })
         .collect();
@@ -630,16 +634,9 @@ pub fn shared(scene: Scene) -> Shared {
         busy,
         checks,
         diagnosis: diagnosis(scene),
-        failure: (scene == Scene::Error).then(|| Failure {
-            title: tr!("{name} couldn't turn on.", name = "PhotoCraft").trim_end_matches('.').to_string(),
-            text: tr!(
-                "{why}, so its server can't start there. Port {free} is free.",
-                why = lang::any("Port 7801 is already used by another program"),
-                free = 7811
-            ),
-            app: Some("photocraft".to_string()),
-            fix: Some((tr!("Use port {port} and turn on", port = 7811), 7811)),
-            job: None,
+        failure: (scene == Scene::Error).then(|| {
+            let port_taken = Problem::Port(PortConflict::Used { port: 7801, by: Stranger::Program });
+            Wrong::One(port_taken.into()).told(&Job::TurnOn("photocraft".to_string()), "PhotoCraft", || 7811).1
         }),
         removal: removal(scene),
         uninstalling: uninstalling(scene),
@@ -655,13 +652,11 @@ fn kept_to(folders: &[&str]) -> hub::Files {
 
 /// The diagnosis a scene shows: under way, with a problem, or with all well.
 fn diagnosis(scene: Scene) -> Option<DiagnosisView> {
-    let check = |topic, name: &str, mark, found, fix| Check { topic, name: name.to_string(), mark, found, fix };
-    let program = |version: &str| check(Topic::Program, "Program", Mark::Ok, Found::Tool(version.to_string()), None);
-    let files = |folder: &str| check(Topic::Files, "Files", Mark::Ok, Found::Files(kept_to(&[folder])), None);
-    let clients = || [check(Topic::Client, "Claude Code", Mark::Ok, Found::Added, None), check(Topic::Client, "Codex", Mark::Ok, Found::Added, None)];
-    let topics = [Topic::Program, Topic::Files, Topic::Server, Topic::Engine, Topic::Client, Topic::Client];
-    let names = ["Program", "Files", "Server", "Engine", "Claude Code", "Codex"];
-    let planned: Vec<(Topic, String)> = topics.into_iter().zip(names.map(str::to_string)).collect();
+    let check = |topic, mark, found, fix| Check { topic, mark, found, fix };
+    let program = |version: &str| check(Topic::Program, Mark::Ok, Found::Tool(version.to_string()), None);
+    let files = |folder: &str| check(Topic::Files, Mark::Ok, Found::Files(kept_to(&[folder])), None);
+    let clients = || [check(Topic::Client("Claude Code"), Mark::Ok, Found::Added, None), check(Topic::Client("Codex"), Mark::Ok, Found::Added, None)];
+    let planned = vec![Topic::Program, Topic::Files, Topic::Server, Topic::Engine, Topic::Client("Claude Code"), Topic::Client("Codex")];
     let report = |name: &str| Some(format!("DIAGNOSIS  {name}  ·  made up for a picture\n\n[OK]  Program   …\n[OK]  Files     …"));
     let view = |id: &str, name: &str, checks: Vec<Check>, report: Option<String>| DiagnosisView {
         id: id.to_string(),
@@ -677,8 +672,8 @@ fn diagnosis(scene: Scene) -> Option<DiagnosisView> {
             let mut checks = vec![
                 program("vectorcraft-cli 0.24.1"),
                 files("C:\\Users\\Public\\Documents"),
-                check(Topic::Port, "Port 7802", Mark::Fail, Found::PortUsed(Stranger::Program("another program".to_string())), Some(Fix::Port(7812))),
-                check(Topic::Server, "Server", Mark::Off, Found::NoPort, None),
+                check(Topic::Port(7802), Mark::Fail, Found::PortUsed(Stranger::Program), Some(Fix::Port(7812))),
+                check(Topic::Server, Mark::Off, Found::NoPort, None),
             ];
             checks.extend(clients());
             Some(view("vectorcraft", "VectorCraft", checks, report("VectorCraft")))
@@ -686,33 +681,33 @@ fn diagnosis(scene: Scene) -> Option<DiagnosisView> {
         Scene::DiagnoseLive => {
             let mut checks = vec![
                 program("figcraft-cli 0.18.1"),
-                check(Topic::App, "App", Mark::Ok, Found::Open { port: 7705 }, None),
+                check(Topic::App, Mark::Ok, Found::Open { port: 7705 }, None),
                 files(DESKTOP.unwrap_or_default()[0]),
-                check(Topic::Server, "Server", Mark::Ok, Found::Running { port: 7905, for_secs: 5 * 60 }, None),
-                check(Topic::Engine, "Engine", Mark::Ok, Found::Ready { tools: 20, in_app: false }, None),
+                check(Topic::Server, Mark::Ok, Found::Running { port: 7905, for_secs: 5 * 60 }, None),
+                check(Topic::Engine, Mark::Ok, Found::Ready { tools: 20, in_app: false }, None),
             ];
             checks.extend(clients());
             let mut view = view("figcraft-live", "FigCraft Live", checks, report("FigCraft Live"));
-            view.planned.insert(1, (Topic::App, "App".to_string()));
+            view.planned.insert(1, Topic::App);
             Some(view)
         }
         Scene::DiagnoseClient => {
             let mut checks = vec![
                 program("wordcraft-cli 0.20.1"),
                 files(r"C:\Users\Public\Documents"),
-                check(Topic::Server, "Server", Mark::Ok, Found::Running { port: 7806, for_secs: 2 * 3600 }, None),
-                check(Topic::Engine, "Engine", Mark::Ok, Found::Ready { tools: 31, in_app: false }, None),
-                check(Topic::Client, "Claude Code", Mark::Ok, Found::Added, None),
+                check(Topic::Server, Mark::Ok, Found::Running { port: 7806, for_secs: 2 * 3600 }, None),
+                check(Topic::Engine, Mark::Ok, Found::Ready { tools: 31, in_app: false }, None),
+                check(Topic::Client("Claude Code"), Mark::Ok, Found::Added, None),
             ];
-            checks.push(check(Topic::Client, "Codex", Mark::Warn, Found::NotAdded, Some(Fix::TurnOn)));
+            checks.push(check(Topic::Client("Codex"), Mark::Warn, Found::NotAdded, Some(Fix::TurnOn)));
             Some(view("wordcraft", "WordCraft", checks, report("WordCraft")))
         }
         Scene::DiagnoseOff => {
             let checks = vec![
                 program("lightcraft-cli 0.12.0"),
-                check(Topic::Files, "Files", Mark::Ok, Found::Files(kept_to(&[])), None),
-                check(Topic::Server, "Server", Mark::Off, Found::NotRunning { starts_with_session: false }, None),
-                check(Topic::Client, "Claude Code", Mark::Off, Found::NotAdded, Some(Fix::TurnOn)),
+                check(Topic::Files, Mark::Ok, Found::Files(kept_to(&[])), None),
+                check(Topic::Server, Mark::Off, Found::NotRunning { starts_with_session: false }, None),
+                check(Topic::Client("Claude Code"), Mark::Off, Found::NotAdded, Some(Fix::TurnOn)),
             ];
             let mut view = view("lightcraft", "LightCraft", checks, report("LightCraft"));
             view.on = false;
@@ -722,8 +717,8 @@ fn diagnosis(scene: Scene) -> Option<DiagnosisView> {
             let mut checks = vec![
                 program("photocraft-cli 0.23.1"),
                 files("C:\\Users\\Public\\Pictures"),
-                check(Topic::Server, "Server", Mark::Ok, Found::Running { port: 7801, for_secs: 2 * 3600 }, None),
-                check(Topic::Engine, "Engine", Mark::Ok, Found::Ready { tools: 24, in_app: false }, None),
+                check(Topic::Server, Mark::Ok, Found::Running { port: 7801, for_secs: 2 * 3600 }, None),
+                check(Topic::Engine, Mark::Ok, Found::Ready { tools: 24, in_app: false }, None),
             ];
             checks.extend(clients());
             Some(view("photocraft", "PhotoCraft", checks, report("PhotoCraft")))
@@ -747,13 +742,13 @@ fn uninstalling(scene: Scene) -> Option<Uninstalling> {
     use uninstall::Stage;
     let stages = vec![Stage::Apps, Stage::Programs, Stage::Data];
     match scene {
-        Scene::UninstallWorking => Some(Uninstalling { apps: 4, stages, stage: Some(Stage::Programs), done: Vec::new(), left_over: None, finished: false }),
+        Scene::UninstallWorking => {
+            Some(Uninstalling { apps: 4, stages, stage: Some(Stage::Programs), done: Vec::new(), left_over: Vec::new(), finished: false })
+        }
         Scene::UninstallDone => {
             let done = stages.iter().map(|stage| (*stage, String::new(), Ok(()))).collect();
-            let bin = "C:\\Users\\Public\\.crafthub\\bin";
-            let left_over =
-                format!("Delete {bin} once this window is closed, and take it out of your PATH (Settings → \"Edit environment variables for your account\").");
-            Some(Uninstalling { apps: 4, stages, stage: None, done, left_over: Some(left_over), finished: true })
+            let left_over = uninstall::LeftOver { folder: "C:\\Users\\Public\\.crafthub\\bin".into(), programs: None };
+            Some(Uninstalling { apps: 4, stages, stage: None, done, left_over: vec![left_over], finished: true })
         }
         _ => None,
     }
@@ -764,29 +759,29 @@ pub fn arrange(panel: &mut Panel, ctx: &egui::Context, scene: Scene) {
     match scene {
         Scene::Rows2 => {
             panel.tab = Tab::Details;
-            ctx.memory_mut(|memory| memory.open_popup(egui::Id::new(("more", "photocraft-menu"))));
+            Menu::App("photocraft-menu").open(ctx);
         }
         Scene::Absent => panel.absent_open = true,
-        Scene::Menu => ctx.memory_mut(|memory| memory.open_popup(egui::Id::new("hub menu"))),
+        Scene::Menu => Menu::Hub.open(ctx),
         Scene::Details | Scene::ManyDetails | Scene::Crowded => panel.tab = Tab::Details,
         Scene::DetailsStates => {
             panel.tab = Tab::Details;
             panel.details_show = vec![model::Show::InUse, model::Show::NeedYou];
-            ctx.memory_mut(|memory| memory.open_popup(egui::Id::new("details states")));
+            Menu::States.open(ctx);
         }
         Scene::DetailsAssistants => {
             panel.tab = Tab::Details;
             panel.details_by = vec!["codex".to_string()];
-            ctx.memory_mut(|memory| memory.open_popup(egui::Id::new("details assistants")));
+            Menu::Assistants.open(ctx);
         }
         Scene::AppMenu | Scene::Live => {
             panel.tab = Tab::Details;
-            ctx.memory_mut(|memory| memory.open_popup(egui::Id::new(("more", "photocraft"))));
+            Menu::App("photocraft").open(ctx);
         }
         Scene::Assistant => {
-            ctx.memory_mut(|memory| memory.open_popup(egui::Id::new(("assistant", "claude-code")).with("menu")));
+            Menu::Assistant("claude-code").open(ctx);
         }
-        Scene::ClientsMore | Scene::ClientsNone | Scene::ClientsHidden => ctx.memory_mut(|memory| memory.open_popup(egui::Id::new("add an assistant"))),
+        Scene::ClientsMore | Scene::ClientsNone | Scene::ClientsHidden => Menu::AddAssistant.open(ctx),
         Scene::Files => {
             panel.window = Some(Window::Files(RootEdit {
                 id: "photocraft".to_string(),
@@ -822,13 +817,9 @@ pub fn arrange(panel: &mut Panel, ctx: &egui::Context, scene: Scene) {
         Scene::CustomStart => panel.window = Some(Window::Custom(CustomForm::default())),
         Scene::CustomChosen | Scene::CustomRefused => {
             if scene == Scene::CustomRefused {
-                panel.refused = Some(Failure {
-                    title: tr!("{name} couldn't be added.", name = "chromaforge").trim_end_matches('.').to_string(),
-                    text: "`C:\\Tools\\Chromaforge\\chromaforge-cli.exe` has no `mcp` command, so the hub can't run it.".to_string(),
-                    app: None,
-                    fix: None,
-                    job: None,
-                });
+                let job = Job::AddCustom { id: "chromaforge".to_string(), options: AddOptions::default() };
+                let why = Problem::NoEngine { tool: "chromaforge-cli.exe".to_string() };
+                panel.refused = Some(Wrong::One(why.into()).told(&job, "Chromaforge", || 7811).1);
             }
             panel.window = Some(Window::Custom(CustomForm {
                 cli: "C:\\Tools\\Chromaforge\\chromaforge-cli.exe".to_string(),

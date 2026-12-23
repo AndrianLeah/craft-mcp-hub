@@ -9,10 +9,10 @@ mod files;
 mod uninstall;
 
 use crate::app::{Now, Panel};
-use crate::forms::{refused_id, CustomForm, RootEdit};
+use crate::forms::{CustomForm, RootEdit};
 use crate::jobs::Job;
 use crate::shared::Failure;
-use crate::{lang, widgets};
+use crate::widgets;
 use crafthub::sync::lock;
 use eframe::egui::{self, Ui};
 
@@ -49,13 +49,12 @@ impl Step {
 
 impl Panel {
     /// Once the job of a form is over, the form comes back if the job couldn't be done, and says
-    /// why in place of the window that would. One that added its app all the same, and only
-    /// couldn't turn it on, isn't filled in again.
+    /// why in place of the window that would. One that was done in part isn't filled in again.
     fn answered(&mut self) {
         let shared = &mut *lock(&self.shared);
         let Some((window, job)) = self.sent.take_if(|(_, job)| !shared.asked.contains(job)) else { return };
-        let again = self.window.is_none() && !matches!(&job, Job::AddCustom { id, .. } if refused_id(id, &shared.rows).is_some());
-        if let Some(failure) = shared.failure.take_if(|failure| again && failure.job.as_ref() == Some(&job)) {
+        let again = self.window.is_none();
+        if let Some(failure) = shared.failure.take_if(|failure| again && !failure.in_part && failure.job.as_ref() == Some(&job)) {
             shared.note = None;
             (self.window, self.refused) = (Some(window), Some(failure));
         }
@@ -104,8 +103,7 @@ impl Panel {
 /// Why the form couldn't be done as it was filled in, over its last row.
 fn why_refused(ui: &mut Ui, refused: Option<&Failure>) {
     if let Some(failure) = refused {
-        // Why comes from the hub, in English: translated as shown.
-        widgets::problem_box(ui, &failure.title, &lang::any(&failure.text));
+        widgets::problem_box(ui, &failure.title, &failure.text);
     }
 }
 

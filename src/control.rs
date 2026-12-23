@@ -8,7 +8,7 @@ use serde_json::{json, Map, Value};
 use std::fmt;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -41,8 +41,10 @@ pub enum Stranger {
     Silent,
     /// The system, which lets no program use it.
     System,
-    /// Something that isn't a hub server we can talk to; the text says what.
-    Program(String),
+    /// A hub server started from another hub folder, which doesn't take this one's token.
+    OtherHub,
+    /// Something that isn't a hub server.
+    Program,
 }
 
 impl fmt::Display for Stranger {
@@ -51,7 +53,8 @@ impl fmt::Display for Stranger {
             Stranger::App(app) => write!(f, "the hub server of {app}"),
             Stranger::Silent => f.write_str("a program that does not answer"),
             Stranger::System => f.write_str("the system, which keeps it for itself"),
-            Stranger::Program(what) => f.write_str(what),
+            Stranger::OtherHub => f.write_str("a hub server started from another hub folder (its token differs)"),
+            Stranger::Program => f.write_str("another program"),
         }
     }
 }
@@ -241,7 +244,6 @@ fn occupant_within(app: &str, port: u16, wait: Duration) -> Occupant {
 /// What is on the port, if anything: a hub server's status, or what else it is, as far as it says
 /// within `wait`.
 fn on_port(port: u16, wait: Duration) -> Option<Result<Box<Status>, Stranger>> {
-    let program = |what: &str| Some(Err(Stranger::Program(what.to_string())));
     // Another status check may have been holding the port for an instant, or a server may just be
     // stopping: look twice before deciding that something else owns it.
     for look in 0..2 {
@@ -257,15 +259,15 @@ fn on_port(port: u16, wait: Duration) -> Option<Result<Box<Status>, Stranger>> {
         }
         let Some(mut conn) = Conn::open(port, Duration::from_millis(700)) else { continue };
         let answer = match conn.exchange("hub-status", HubMethod::Status.as_str(), None, wait) {
-            Ok(answer) if protocol::is_denied(&answer) => return program("a hub server started from another hub folder (its token differs)"),
+            Ok(answer) if protocol::is_denied(&answer) => return Some(Err(Stranger::OtherHub)),
             Ok(answer) => answer,
             Err(Unanswered::Closed) => continue,
             Err(Unanswered::Silence) => break,
-            Err(Unanswered::Gibberish) => return program("another program"),
+            Err(Unanswered::Gibberish) => return Some(Err(Stranger::Program)),
         };
         return match answer.get("result").cloned().and_then(|result| serde_json::from_value::<Status>(result).ok()) {
             Some(status) if !status.app.is_empty() => Some(Ok(Box::new(status))),
-            _ => program("another program"),
+            _ => Some(Err(Stranger::Program)),
         };
     }
     Some(Err(Stranger::Silent))
@@ -284,27 +286,51 @@ fn settled_occupant(app: &str, port: u16, wait: Duration) -> Occupant {
     }
 }
 
+/// Why an app's server isn't there after it was started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartError {
+    /// Something else has its port.
+    PortUsed { port: u16, by: Stranger },
+    /// The system didn't start the hub's program: why, in its words.
+    NotStarted { program: PathBuf, why: String },
+    /// It ended at once, for what it wrote last in its log, if anything.
+    Ended { why: Option<String>, log: PathBuf },
+    /// It runs, and didn't answer in this many seconds.
+    TooSlow { port: u16, seconds: u64, log: PathBuf },
+}
+
+impl fmt::Display for StartError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            StartError::PortUsed { port, by } => write!(f, "port {port} is already used by {by}"),
+            StartError::NotStarted { program, why } => write!(f, "could not start {}: {why}", program.display()),
+            StartError::Ended { why: Some(why), log } => write!(f, "the server ended as it started: {why} (log: {})", log.display()),
+            StartError::Ended { why: None, log } => write!(f, "the server ended as it started (log: {})", log.display()),
+            StartError::TooSlow { port, seconds, log } => {
+                write!(f, "the server did not start on port {port} within {seconds} s (log: {})", log.display())
+            }
+        }
+    }
+}
+
 /// Starts the app's server unless it is already up, and waits until it answers.
-pub fn ensure_server(app: &str, port: u16, wait: Duration) -> Result<Status, String> {
+pub fn ensure_server(app: &str, port: u16, wait: Duration) -> Result<Status, StartError> {
     match settled_occupant(app, port, GLANCE) {
         Occupant::Ours(status) => return Ok(*status),
-        Occupant::Other(who) => return Err(taken(port, &who)),
+        Occupant::Other(by) => return Err(StartError::PortUsed { port, by }),
         Occupant::Free => {}
     }
     let log = logger::server_log(app);
     let before = logger::length(&log);
     let exe = paths::hub_exe();
-    let started = proc::spawn_detached(&exe, &["serve".to_string(), app.to_string()]).map_err(|e| format!("could not start {}: {e}", exe.display()))?;
+    let started =
+        proc::spawn_detached(&exe, &["serve".to_string(), app.to_string()]).map_err(|e| StartError::NotStarted { program: exe.clone(), why: e.to_string() })?;
     wait_for_server(app, port, started, wait, &log, before)
-}
-
-fn taken(port: u16, by: &Stranger) -> String {
-    format!("port {port} is already used by {by}")
 }
 
 /// Waits until the server that was `started` answers, or another of the app that was quicker to
 /// take the port. When it has ended, what it has written in its log, which was `before` long, says why.
-fn wait_for_server(app: &str, port: u16, mut started: proc::Detached, wait: Duration, log: &Path, before: u64) -> Result<Status, String> {
+fn wait_for_server(app: &str, port: u16, mut started: proc::Detached, wait: Duration, log: &Path, before: u64) -> Result<Status, StartError> {
     let deadline = Instant::now() + wait;
     loop {
         thread::sleep(Duration::from_millis(150));
@@ -317,15 +343,14 @@ fn wait_for_server(app: &str, port: u16, mut started: proc::Detached, wait: Dura
         match occupant_within(app, port, left) {
             Occupant::Ours(status) => return Ok(*status),
             Occupant::Free if ended => {
-                let why = logger::last_line(log, before).map(|why| format!(": {why}")).unwrap_or_default();
-                return Err(format!("the server ended as it started{why} (log: {})", log.display()));
+                return Err(StartError::Ended { why: logger::last_line(log, before), log: log.to_path_buf() });
             }
             // A server that still can't answer, this one or the other.
             Occupant::Free | Occupant::Other(Stranger::Silent) => {}
-            Occupant::Other(who) => return Err(taken(port, &who)),
+            Occupant::Other(by) => return Err(StartError::PortUsed { port, by }),
         }
     }
-    Err(format!("the server did not start on port {port} within {} s (log: {})", wait.as_secs(), log.display()))
+    Err(StartError::TooSlow { port, seconds: wait.as_secs(), log: log.to_path_buf() })
 }
 
 /// Stops the app's server if it is the one on the port. Returns whether a server was stopped.
@@ -361,19 +386,20 @@ fn own_server(app: &str, port: u16) -> Result<(), CheckError> {
 }
 
 /// Closes the library the app's engine has open. Fine when no server is running.
-pub fn close_library(app: &str, port: u16) -> Result<(), String> {
+pub fn close_library(app: &str, port: u16) -> Result<(), CheckError> {
     match own_server(app, port) {
         Ok(()) => {}
         Err(CheckError::NotRunning { .. }) => return Ok(()),
-        Err(why) => return Err(why.to_string()),
+        Err(why) => return Err(why),
     }
-    let mut conn = Conn::open(port, Duration::from_secs(1)).ok_or("the server does not answer")?;
-    let answer = conn.call("hub-close", HubMethod::CloseLibrary.as_str(), None, Duration::from_secs(100)).ok_or("no answer from the server")?;
-    let result = answer.get("result").ok_or("the server refused the request")?;
+    let failed = |why: &str| CheckError::Failed(why.to_string());
+    let mut conn = Conn::open(port, Duration::from_secs(1)).ok_or_else(|| failed("the server does not answer"))?;
+    let answer = conn.call("hub-close", HubMethod::CloseLibrary.as_str(), None, Duration::from_secs(100)).ok_or_else(|| failed("no answer from the server"))?;
+    let result = answer.get("result").ok_or_else(|| failed("the server refused the request"))?;
     if result.get("ok").and_then(Value::as_bool) == Some(true) {
         Ok(())
     } else {
-        Err(result.get("error").and_then(Value::as_str).unwrap_or("the library could not be closed").to_string())
+        Err(failed(result.get("error").and_then(Value::as_str).unwrap_or("the library could not be closed")))
     }
 }
 
@@ -526,7 +552,7 @@ mod tests {
         let used = |by: Stranger| CheckError::PortUsed { port: 7802, by }.to_string();
         assert_eq!(CheckError::NotRunning { port: 7801 }.to_string(), "no server is running on port 7801");
         assert_eq!(used(Stranger::App("wordcraft".into())), "port 7802 is used by the hub server of wordcraft");
-        assert_eq!(used(Stranger::Program("another program".into())), "port 7802 is used by another program");
+        assert_eq!(used(Stranger::Program), "port 7802 is used by another program");
         assert_eq!(Stranger::Silent.to_string(), "a program that does not answer");
         assert_eq!(CheckError::Unreachable { port: 7802 }.to_string(), "the program on port 7802 does not answer");
         assert_eq!(CheckError::NoAnswer { to: "tools/list".into() }.to_string(), "no answer to tools/list");
@@ -626,7 +652,7 @@ mod tests {
         let before = logger::length(&log);
         let port = closing(0);
         let began = Instant::now();
-        let wait = || wait_for_server("fake", port, ending(), Duration::from_secs(60), &log, before).unwrap_err();
+        let wait = || wait_for_server("fake", port, ending(), Duration::from_secs(60), &log, before).unwrap_err().to_string();
         assert_eq!(wait(), format!("the server ended as it started (log: {})", log.display()), "what the log said before is of another one");
 
         let mut text = std::fs::read_to_string(&log).unwrap();

@@ -2,6 +2,7 @@
 //! new one doesn't compile until all of it is said.
 
 use crate::shared::Row;
+use crafthub::config::Theme;
 use crafthub::hub::{AddOptions, StateKind};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -29,8 +30,8 @@ pub enum Job {
     SetLanguage(String),
     /// Opens the folder where people put the languages they add.
     OpenLanguageFolder,
-    /// Keeps the panel's theme (`light`, `dark`, or none for the system's) in the hub's settings.
-    SetTheme(Option<String>),
+    /// Keeps the panel's theme (none: the system's) in the hub's settings.
+    SetTheme(Option<Theme>),
     SetUpNew,
     AllOn,
     AllOff,
@@ -116,7 +117,7 @@ impl Job {
             Job::SetRoots(..) => both(tr!("Changing the files {name} may use…", name = name), tr!("Changing…")),
             Job::CloseLibrary(_) => both(tr!("Releasing the library of {name}…", name = name), tr!("Releasing…")),
             Job::Diagnose(_) | Job::CheckAll => both(tr!("Checking {name}…", name = name), tr!("Checking…")),
-            Job::AddCustom { id, .. } => status(tr!("Adding {name}…", name = id)),
+            Job::AddCustom { .. } => status(tr!("Adding {name}…", name = name)),
             Job::SetClient(_, true) => status(tr!("Adding your apps to {client}…", client = name)),
             Job::SetClient(_, false) => status(tr!("Taking your apps out of {client}…", client = name)),
             Job::UpdateCatalog => status(tr!("Fetching the list of apps…")),
@@ -125,6 +126,19 @@ impl Job {
             Job::Uninstall => status(tr!("Uninstalling Craft MCP Hub…")),
             // Over at once.
             Job::SetLanguage(_) | Job::OpenLanguageFolder | Job::SetTheme(_) | Job::PlanUninstall => None,
+        }
+    }
+
+    /// The sentence that says it was done for every app, though not all of it worked for each; none
+    /// for a job that isn't on several.
+    pub fn done_in_part(&self) -> Option<String> {
+        match self {
+            Job::SetUpNew | Job::AllOn => Some(tr!("Your apps are on, but could not be registered everywhere.")),
+            Job::AllOff => Some(tr!("Your apps are off, but some assistants may still have them.")),
+            Job::Add(_) | Job::AddCustom { .. } | Job::Remove(_) | Job::TurnOn(_) | Job::TurnOff(_) | Job::Restart(_) => None,
+            Job::SetPort(..) | Job::SetRoots(..) | Job::CloseLibrary(_) | Job::Diagnose(_) | Job::MoveAndTurnOn(..) => None,
+            Job::CheckAll | Job::UpdateCatalog | Job::LookAgain | Job::SetAppFolders(_) | Job::SetClient(..) => None,
+            Job::SetLanguage(_) | Job::OpenLanguageFolder | Job::SetTheme(_) | Job::PlanUninstall | Job::Uninstall => None,
         }
     }
 
@@ -139,7 +153,7 @@ impl Job {
             Job::SetPort(_, port) => tr!("{name} couldn't move to port {port}.", name = name, port = port),
             Job::SetRoots(..) => tr!("The files {name} may use couldn't be changed.", name = name),
             Job::CloseLibrary(_) => tr!("{name} couldn't release its library.", name = name),
-            Job::AddCustom { id, .. } => tr!("{name} couldn't be added.", name = id),
+            Job::AddCustom { .. } => tr!("{name} couldn't be added.", name = name),
             Job::SetUpNew => tr!("Not every new app could be set up."),
             Job::AllOn => tr!("Not every app could turn on."),
             Job::AllOff => tr!("Not every app could turn off."),

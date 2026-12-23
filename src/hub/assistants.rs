@@ -23,9 +23,9 @@ fn as_strs(ids: &[String]) -> Vec<&str> {
 }
 
 /// Starts registering apps with a client, beginning with the ones that are on. Returns their ids.
-pub fn enable_client(id: &str) -> Result<Vec<String>, String> {
+pub fn enable_client(id: &str) -> Result<Vec<String>, ActionError> {
     config::ensure_writable()?;
-    let client = clients::get(id).ok_or_else(|| unknown_client(id))?;
+    let client = clients::get(id).ok_or_else(|| Problem::UnknownClient(id.to_string()))?;
     let on = registered_apps();
     config::update(|config| {
         let mut ids: Vec<String> = clients::enabled(config).iter().map(|c| c.id.to_string()).collect();
@@ -35,15 +35,15 @@ pub fn enable_client(id: &str) -> Result<Vec<String>, String> {
         config.clients = Some(ids);
         Ok(())
     })?;
-    client.register(&as_strs(&on))?;
+    client.register(&as_strs(&on)).map_err(|why| ActionError::from(why).after(Done::ClientOn))?;
     Ok(on)
 }
 
 /// Stops registering apps with a client and takes ours out of it. Servers of apps that are then
 /// registered nowhere are stopped.
-pub fn disable_client(id: &str) -> Result<(), String> {
+pub fn disable_client(id: &str) -> Result<(), ActionError> {
     config::ensure_writable()?;
-    let client = clients::get(id).ok_or_else(|| unknown_client(id))?;
+    let client = clients::get(id).ok_or_else(|| Problem::UnknownClient(id.to_string()))?;
     let hub = Hub::load();
     let apps = hub.apps();
     let removed = client.unregister(&apps.iter().map(|app| app.id.as_str()).collect::<Vec<_>>());
@@ -54,7 +54,7 @@ pub fn disable_client(id: &str) -> Result<(), String> {
     for app in apps.iter().filter(|app| app.port != 0 && !clients::registered_anywhere(&app.id)) {
         control::shutdown(&app.id, app.port);
     }
-    removed
+    removed.map_err(|why| ActionError::from(why).after(Done::ClientOff))
 }
 
 /// How an AI client the hub doesn't know keeps its MCP servers.
@@ -73,24 +73,21 @@ pub struct ClientOptions {
 /// Describes an AI client to the hub, so it can register apps with it like the built-in ones. A new
 /// one is not enabled yet: `None`. One described before may be: the hub's servers go from where they
 /// were to where it says now, and the ids of the apps registered there are returned.
-pub fn add_client(id: &str, options: ClientOptions) -> Result<Option<Vec<String>>, String> {
+pub fn add_client(id: &str, options: ClientOptions) -> Result<Option<Vec<String>>, ActionError> {
     config::ensure_writable()?;
     if !valid_id(id) {
-        return Err(format!("`{id}` can't be a client id: use lowercase letters, digits and dashes."));
+        return Err(format!("`{id}` can't be a client id: use lowercase letters, digits and dashes.").into());
     }
     if clients::is_built_in(id) {
-        return Err(format!("The hub already knows `{id}`: enable it with `crafthub clients on {id}`."));
+        return Err(format!("The hub already knows `{id}`: enable it with `crafthub clients on {id}`.").into());
     }
     let format = options.format;
-    let file = match options.file.strip_prefix("~/").or_else(|| options.file.strip_prefix("~\\")) {
-        Some(rest) => paths::home_dir().join(rest),
-        None => PathBuf::from(&options.file),
-    };
+    let file = paths::from_home(&options.file);
     if !file.is_absolute() {
-        return Err(format!("Give the settings file as a full path, not `{}`.", options.file));
+        return Err(format!("Give the settings file as a full path, not `{}`.", options.file).into());
     }
     if !file.parent().is_some_and(Path::is_dir) {
-        return Err(format!("The folder of {} does not exist. Check where the client really keeps its MCP settings.", file.display()));
+        return Err(format!("The folder of {} does not exist. Check where the client really keeps its MCP settings.", file.display()).into());
     }
     let described = CustomClient {
         name: options.name.unwrap_or_default(),
@@ -104,7 +101,7 @@ pub fn add_client(id: &str, options: ClientOptions) -> Result<Option<Vec<String>
     // Only its format was wrong, and is put right: the hub's servers are where they should be.
     let unknown_format = before.is_some_and(|client| client.problem().is_some());
     let on = registered_apps();
-    let (moved, enabled) = config::update(|config| {
+    let (moved, enabled) = config::update_or::<_, ActionError>(|config| {
         let place = |client: &CustomClient| {
             let format = if unknown_format { String::new() } else { client.format.clone() };
             (client.file.clone(), format, client.key.clone(), client.typed)
@@ -124,7 +121,8 @@ pub fn add_client(id: &str, options: ClientOptions) -> Result<Option<Vec<String>
                     "{} could not be read as {format}, so the hub can't edit it. Add the servers by hand instead: `crafthub snippet` prints them.",
                     file.display()
                 )
-            });
+            }
+            .into());
         }
         Ok((moved, clients::enabled(config).iter().any(|client| client.id == id)))
     })?;
@@ -135,23 +133,23 @@ pub fn add_client(id: &str, options: ClientOptions) -> Result<Option<Vec<String>
         failures.extend(before.unregister(&as_strs(&all)).err().map(|why| format!("the hub's servers may still be where they were:\n{why}")));
     }
     if enabled {
-        failures.extend(clients::get(id).ok_or_else(|| unknown_client(id))?.register(&as_strs(&on)).err());
+        failures.extend(clients::get(id).ok_or_else(|| Problem::UnknownClient(id.to_string()))?.register(&as_strs(&on)).err());
     }
     if failures.is_empty() {
         Ok(enabled.then_some(on))
     } else {
-        Err(format!("{id} is described anew, but {}", failures.join("\n")))
+        Err(ActionError::from(format!("{id} is described anew, but {}", failures.join("\n"))).after(Done::Changed))
     }
 }
 
 /// Forgets a client that was described to the hub, taking the hub's servers out of it first.
-pub fn remove_client(id: &str) -> Result<(), String> {
+pub fn remove_client(id: &str) -> Result<(), ActionError> {
     config::ensure_writable()?;
     if clients::is_built_in(id) {
-        return Err(format!("`{id}` is built in and can't be removed: `crafthub clients off {id}` disables it."));
+        return Err(format!("`{id}` is built in and can't be removed: `crafthub clients off {id}` disables it.").into());
     }
     if !Config::load().custom_clients.contains_key(id) {
-        return Err(unknown_client(id));
+        return Err(Problem::UnknownClient(id.to_string()).into());
     }
     // A client whose file can't be read is forgotten all the same: it is said afterwards.
     let left = disable_client(id);
@@ -159,7 +157,7 @@ pub fn remove_client(id: &str) -> Result<(), String> {
         config.custom_clients.remove(id);
         Ok(())
     })?;
-    left.map_err(|why| format!("{id} is forgotten, but the hub's servers could not be taken out of it:\n{why}"))
+    left.map_err(|why| ActionError::from(format!("{id} is forgotten, but the hub's servers could not be taken out of it:\n{why}")).after(Done::ClientOff))
 }
 
 pub(super) fn unknown_client(id: &str) -> String {
