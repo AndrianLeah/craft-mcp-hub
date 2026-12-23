@@ -5,7 +5,7 @@
 
 use crate::common::install_dir;
 use crate::scenarios::Test;
-use crate::support::{arg, free_port, port_in_use, servers_in, use_test_client, wait_for, Program, TestHub};
+use crate::support::{arg, free_port, port_in_use, servers_in, use_test_client, wait_for, wait_gone, Process, Program, TestHub};
 use serde_json::{json, Value};
 use std::fs;
 use std::io::Write;
@@ -40,6 +40,8 @@ pub const ALL: &[Test] = &[
     ("a_former_id_adds_no_second_copy_and_hides_nothing", a_former_id_adds_no_second_copy_and_hides_nothing),
     ("an_app_renamed_since_it_was_added_is_reached_by_its_new_name", an_app_renamed_since_it_was_added_is_reached_by_its_new_name),
     ("a_custom_app_keeps_its_program_as_a_full_path_and_its_port", a_custom_app_keeps_its_program_as_a_full_path_and_its_port),
+    ("adding_a_running_app_on_another_port_moves_its_server", adding_a_running_app_on_another_port_moves_its_server),
+    ("only_an_app_that_was_added_is_restarted", only_an_app_that_was_added_is_restarted),
     ("on_starts_nothing_when_the_only_clients_file_is_broken", on_starts_nothing_when_the_only_clients_file_is_broken),
     ("on_registers_where_it_can_and_says_where_it_could_not", on_registers_where_it_can_and_says_where_it_could_not),
     ("on_says_where_it_could_not_register_when_the_engine_fails_too", on_says_where_it_could_not_register_when_the_engine_fails_too),
@@ -868,6 +870,54 @@ fn a_custom_app_keeps_its_program_as_a_full_path_and_its_port() {
     let checked = hub.run(&["check", "fake"]);
     assert!(checked.contains("OK"), "{checked}");
     assert_eq!(hub.engine_starts().len(), 1);
+}
+
+/// An app added again with another port is moved there: its server doesn't stay on the old one, with
+/// an engine and chats of its own, beside the one of the new port.
+fn adding_a_running_app_on_another_port_moves_its_server() {
+    let hub = TestHub::new("adding_a_running_app_on_another_port_moves_its_server");
+    let (old, other) = (hub.add_app("fake"), hub.add_app("other"));
+    let mut session = hub.connect("fake");
+    session.initialize("client-a");
+    let engine = Process::seen(hub.status(old).unwrap()["engine"]["pid"].as_u64().unwrap());
+
+    // A port it can't have changes nothing.
+    let said = hub.run_failing(&["add", "fake", "--port", &other.to_string(), "--name", "Fake", "--off"]);
+    assert!(said.contains(&format!("Port {other} is already given to other.")), "{said}");
+    assert!(engine.runs() && app_settings(&hub, "fake").get("name").is_none());
+
+    let new = hub.add_again_on_another_port("fake");
+    assert!(hub.status(old).is_none(), "a server is still on the old port");
+    let status = hub.wait_for_server(new, "the server on its new port", |status| status["engine"]["state"] == "ready");
+    wait_gone("the old engine to end", &[engine]);
+    assert_eq!(hub.engine_starts().len(), 2);
+    assert_eq!(app_settings(&hub, "fake").get("port").and_then(toml::Value::as_integer), Some(i64::from(new)));
+    // The session goes on, on the server where it is now.
+    assert_eq!(session.tool("echo", json!({ "text": "moved" }))["isError"], false);
+    assert_eq!(status["app"], "fake");
+}
+
+/// Restarting is for the servers of apps that were added: another would be started on a port nobody
+/// looks at, and one with no port at all on any.
+fn only_an_app_that_was_added_is_restarted() {
+    let hub = TestHub::new("only_an_app_that_was_added_is_restarted");
+    let (port, _, _) = hub.add_live_app("fake");
+    install_pdfcraft(&hub);
+    let said = hub.run_failing(&["restart", "pdfcraft"]);
+    assert!(said.contains("pdfcraft has not been added yet: `crafthub add pdfcraft`."), "{said}");
+    hub.add_app_with_tool("other", hub.engine(), "figcraft");
+    hub.run(&["remove", "other-live"]);
+    let said = hub.run_failing(&["restart", "other-live"]);
+    assert!(said.contains("other-live has not been set up yet: `crafthub on other-live`."), "{said}");
+    assert!(hub.engine_starts().is_empty());
+
+    // A port lost from the settings.
+    let file = config_file(&hub);
+    let settings = fs::read_to_string(&file).unwrap();
+    fs::write(&file, settings.replace(&format!("port = {port}"), "port = 0")).unwrap();
+    let said = hub.run_failing(&["restart", "fake"]);
+    assert!(said.contains("fake has no port: `crafthub port fake <port>` gives it one."), "{said}");
+    assert!(hub.engine_starts().is_empty());
 }
 
 // ---------------------------------------------------------------- turning on

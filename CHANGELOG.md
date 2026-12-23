@@ -29,6 +29,8 @@
 - **Small things about folders.** `CRAFTHUB_HOME` can be given from the current folder (`./test`): the servers looked for it in another place. An empty part in PATH no longer makes the hub take a program in the current folder for an installed app, and on Windows a folder with accents in its name is the same one in any case.
 - **The panel stays quick when other programs hold the apps' ports.** Each such program made every refresh 3 seconds longer, and a click wait for it. They are asked together now.
 - **A USB stick no longer costs FigCraft its open documents (Windows).** An app that may use any file is given every drive, and for FigCraft a drive plugged in or taken out counted as a change to its settings: the panel said *Restart*, and the next `crafthub on`, or an AI client added in the panel, restarted its server and dropped what was open in it. Drives come and go now without a restart, in live servers' apps too.
+- **Adding an app again on another port moves it there.** `crafthub add photocraft --port 7950` with PhotoCraft running left its server on the old port and started another on the new one: two engines, with the open chats on one and the new ones on the other, and turning the app off stopped only the second. On macOS and Linux the first one's engine was ended with its unsaved documents. The server moves now, as with `crafthub port`, and the chats follow it.
+- **`crafthub restart` is for apps that are set up.** For an app never added it started a server all the same, and one with no port yet got a server nobody could reach, once more at each try. It says what to do now.
 
 ## 1.2.2
 

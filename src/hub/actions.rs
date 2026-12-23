@@ -37,7 +37,8 @@ pub fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 40 && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') && !id.starts_with('-')
 }
 
-/// Adds an app to the hub: gives it a port and works out how to start it. It is not turned on.
+/// Adds an app to the hub: gives it a port and works out how to start it. It is not turned on; one
+/// that was added already and is running goes on, on the port asked for.
 pub fn add(id: &str, options: AddOptions) -> Result<App, String> {
     config::ensure_writable()?;
     if !valid_id(id) {
@@ -49,6 +50,13 @@ pub fn add(id: &str, options: AddOptions) -> Result<App, String> {
     let hub = Hub::load();
     let id = hub.own_id(id);
     let added = prepare(&hub, id, &options)?;
+    // An app that has a port already is moved off it, last: its server would stay there otherwise,
+    // beside the one of the new port.
+    let had = hub.config.apps.get(id).map(|saved| saved.port).filter(|port| *port != 0);
+    let move_to = options.port.filter(|port| had.is_some_and(|had| had != *port));
+    if let Some(conflict) = move_to.and_then(|port| port_conflict(&hub.config, id, port)) {
+        return Err(conflict.into());
+    }
 
     config::update(|config| {
         // The app's settings as they are now, with only what was worked out here changed: a
@@ -63,7 +71,7 @@ pub fn add(id: &str, options: AddOptions) -> Result<App, String> {
         saved.desktop = added.desktop.or(saved.desktop);
         saved.start = added.start.unwrap_or(saved.start);
         saved.settings = if options.settings.is_empty() { saved.settings.or(added.settings) } else { Some(options.settings) };
-        saved.port = match options.port.or((saved.port != 0).then_some(saved.port)) {
+        saved.port = match options.port.filter(|_| move_to.is_none()).or((saved.port != 0).then_some(saved.port)) {
             Some(port) => {
                 if let Some(conflict) = port_conflict(config, id, port) {
                     return Err(conflict.into());
@@ -75,6 +83,9 @@ pub fn add(id: &str, options: AddOptions) -> Result<App, String> {
         config.apps.insert(id.to_string(), saved);
         Ok(())
     })?;
+    if let Some(port) = move_to {
+        set_port(id, port)?;
+    }
     known(id)
 }
 

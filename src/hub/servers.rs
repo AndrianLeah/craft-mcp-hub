@@ -7,6 +7,10 @@ pub(super) fn start_server(app: &App) -> Result<(), String> {
     if !app.installed() {
         return Err(format!("{} is not installed.", app.name));
     }
+    // Its server would take any port, where nobody finds it.
+    if app.port == 0 {
+        return Err(format!("{0} has no port: `crafthub port {0} <port>` gives it one.", app.id));
+    }
     if let Occupant::Ours(running) = control::occupant(&app.id, app.port) {
         if stale(app, &running) {
             control::shutdown(&app.id, app.port);
@@ -30,8 +34,19 @@ pub(super) fn start_server(app: &App) -> Result<(), String> {
 /// Restarts the app's server, which also closes any library it has open.
 pub fn restart(id: &str) -> Result<(), String> {
     let app = known(id)?;
+    if !app.configured {
+        return Err(not_added(&app));
+    }
     control::shutdown(&app.id, app.port);
     start_server(&app)
+}
+
+/// Why nothing is done to an app, or a live server, that the hub has no settings of.
+fn not_added(app: &App) -> String {
+    match app.live {
+        Some(_) => format!("{0} has not been set up yet: `crafthub on {0}`.", app.id),
+        None => format!("{0} has not been added yet: `crafthub add {0}`.", app.id),
+    }
 }
 
 pub(super) fn was_running(app: &App) -> bool {

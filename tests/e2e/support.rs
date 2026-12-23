@@ -454,6 +454,13 @@ impl TestHub {
         port
     }
 
+    /// Adds an app that is there already again, on another free port. Returns that port.
+    pub fn add_again_on_another_port(&self, id: &str) -> u16 {
+        let port = self.on_free_port(|port| ["add", id, "--port", port, "--off"].map(String::from).to_vec());
+        lock(&self.ports).push(port);
+        port
+    }
+
     pub fn add_app_at(&self, id: &str, port: u16) {
         self.run(&["add", id, "--cli", arg(self.engine()), "--port", &port.to_string(), "--off"]);
         lock(&self.ports).push(port);
