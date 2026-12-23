@@ -360,7 +360,8 @@ fn wait_for_server(app: &str, port: u16, mut started: proc::Detached, wait: Dura
             // A server that still can't answer, this one or the other: unless none ever does, and
             // it was another program that took the port.
             Occupant::Free => taken = false,
-            Occupant::Other(Stranger::Silent) => taken = ended,
+            // (Asked again: it had all this time to end in.)
+            Occupant::Other(Stranger::Silent) => taken = started.ended(),
             Occupant::Other(by) => return Err(StartError::PortUsed { port, by }),
         }
     }
@@ -687,13 +688,24 @@ mod tests {
     }
 
     /// Another program took the port as the server was starting: that is said, not that the server,
-    /// which has ended, was slow.
+    /// which has ended, was slow. It may end while the port is being looked at, which takes all the
+    /// time that is left when what has it says nothing.
     #[test]
     fn a_port_taken_as_the_server_starts_is_said_to_be() {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
+        let (program, args) = if cfg!(windows) { ("ping", vec!["-n", "120", "127.0.0.1"]) } else { ("sleep", vec!["120"]) };
+        let args: Vec<String> = args.into_iter().map(String::from).collect();
+        let server = proc::spawn_detached(Path::new(program), &args).unwrap();
+        let running = proc::Seen::now(server.id()).expect("it runs");
+        thread::spawn(move || {
+            let looking = listener.accept();
+            running.end();
+            thread::sleep(Duration::from_secs(60));
+            drop(looking);
+        });
         let log = Folder::new("server-port-taken").join("fake.log");
-        let found = wait_for_server("fake", port, ending(), Duration::from_secs(2), &log, 0);
+        let found = wait_for_server("fake", port, server, Duration::from_secs(4), &log, 0);
         assert_eq!(found.unwrap_err(), StartError::PortUsed { port, by: Stranger::Silent });
     }
 

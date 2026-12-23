@@ -345,7 +345,7 @@ impl Detached {
     }
 
     #[cfg(test)]
-    fn id(&self) -> u32 {
+    pub(crate) fn id(&self) -> u32 {
         self.0.as_ref().map_or(0, Child::id)
     }
 }
