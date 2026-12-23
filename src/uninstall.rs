@@ -10,7 +10,7 @@
 //! name, so a `CRAFTHUB_HOME` pointing at a folder holding other things loses nothing else.
 
 use crate::config::Config;
-use crate::hub::{self, Hub};
+use crate::hub::{self, App, Hub};
 use crate::{clients, linuxapp, macapp, paths};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -47,10 +47,11 @@ fn hub_files_present(home: &Path) -> bool {
     paths::HUB_FILES.iter().any(|name| fs::symlink_metadata(home.join(name)).is_ok())
 }
 
-/// What uninstalling would do, one line each, for people to read before they agree.
-pub fn plan() -> Vec<String> {
+/// What uninstalling would do, one line each, for people to read before they agree. `apps` are the
+/// hub's, as [`Hub::apps`] finds them.
+pub fn plan(apps: &[App]) -> Vec<String> {
     let mut steps = Vec::new();
-    let on: Vec<String> = Hub::load().apps().into_iter().filter(|app| app.configured).map(|app| app.name).collect();
+    let on: Vec<&str> = apps.iter().filter(|app| app.configured).map(|app| app.name.as_str()).collect();
     if !on.is_empty() {
         steps.push(format!("Turn off {} and take them out of every AI client", on.join(", ")));
     }
@@ -74,6 +75,7 @@ pub fn plan() -> Vec<String> {
 }
 
 /// What uninstalling would do, in three parts, for the panel to say in a few words.
+#[derive(Clone)]
 pub struct Summary {
     /// The apps that are set up, which are turned off and taken out of the clients.
     pub apps: usize,
@@ -85,9 +87,9 @@ pub struct Summary {
     pub data: bool,
 }
 
-pub fn summary() -> Summary {
+pub fn summary(apps: &[App]) -> Summary {
     let config = Config::load();
-    let apps = Hub::load().apps().into_iter().filter(|app| app.configured).count();
+    let apps = apps.iter().filter(|app| app.configured).count();
     let programs = !macapp::all_installed().is_empty()
         || !linuxapp::installed_files().is_empty()
         || !installed_programs().is_empty()

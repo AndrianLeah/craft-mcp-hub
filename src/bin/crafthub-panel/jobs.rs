@@ -39,6 +39,8 @@ pub enum Job {
     /// Looks for the apps again, with the launcher's newest list of them.
     LookAgain,
     SetClient(&'static str, bool),
+    /// Finds out what uninstalling would do.
+    PlanUninstall,
     Uninstall,
 }
 
@@ -61,7 +63,7 @@ impl Job {
             Job::AddCustom { .. } => None,
             Job::SetUpNew | Job::AllOn | Job::AllOff | Job::CheckAll => None,
             Job::UpdateCatalog | Job::LookAgain | Job::SetAppFolders(_) => None,
-            Job::SetClient(..) | Job::SetLanguage(_) | Job::OpenLanguageFolder | Job::SetTheme(_) | Job::Uninstall => None,
+            Job::SetClient(..) | Job::SetLanguage(_) | Job::OpenLanguageFolder | Job::SetTheme(_) | Job::PlanUninstall | Job::Uninstall => None,
         }
     }
 
@@ -74,7 +76,7 @@ impl Job {
             Job::AddCustom { .. } => false,
             Job::SetUpNew | Job::AllOn | Job::AllOff | Job::CheckAll => false,
             Job::UpdateCatalog | Job::LookAgain | Job::SetAppFolders(_) => false,
-            Job::SetClient(..) | Job::SetLanguage(_) | Job::OpenLanguageFolder | Job::SetTheme(_) | Job::Uninstall => false,
+            Job::SetClient(..) | Job::SetLanguage(_) | Job::OpenLanguageFolder | Job::SetTheme(_) | Job::PlanUninstall | Job::Uninstall => false,
         }
     }
 
@@ -96,7 +98,7 @@ impl Job {
             | Job::Diagnose(id)
             | Job::MoveAndTurnOn(id, _) => *id == row.app.id,
             Job::AddCustom { .. } | Job::UpdateCatalog | Job::LookAgain | Job::SetAppFolders(_) => false,
-            Job::SetClient(..) | Job::SetLanguage(_) | Job::OpenLanguageFolder | Job::SetTheme(_) | Job::Uninstall => false,
+            Job::SetClient(..) | Job::SetLanguage(_) | Job::OpenLanguageFolder | Job::SetTheme(_) | Job::PlanUninstall | Job::Uninstall => false,
         }
     }
 
@@ -122,7 +124,7 @@ impl Job {
             Job::SetAppFolders(_) => status(tr!("Looking for apps in these folders…")),
             Job::Uninstall => status(tr!("Uninstalling Craft MCP Hub…")),
             // Over at once.
-            Job::SetLanguage(_) | Job::OpenLanguageFolder | Job::SetTheme(_) => None,
+            Job::SetLanguage(_) | Job::OpenLanguageFolder | Job::SetTheme(_) | Job::PlanUninstall => None,
         }
     }
 
@@ -148,7 +150,7 @@ impl Job {
             Job::SetLanguage(_) => tr!("The language couldn't be kept for next time."),
             Job::OpenLanguageFolder => tr!("The folder for the languages couldn't be opened."),
             Job::SetTheme(_) => tr!("The theme couldn't be kept for next time."),
-            Job::Diagnose(_) | Job::CheckAll | Job::LookAgain | Job::Uninstall => return None,
+            Job::Diagnose(_) | Job::CheckAll | Job::LookAgain | Job::PlanUninstall | Job::Uninstall => return None,
         })
     }
 }

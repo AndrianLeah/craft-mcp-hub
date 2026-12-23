@@ -292,6 +292,7 @@ name = "Italiano"
 "Use port {port} and turn on" = "Usa la porta {port} e accendi"
 
 # ---------------------------------------------------------------- Uninstall
+"Working out what to remove…" = "Vedo che cosa c'è da togliere…"
 "Uninstall Craft MCP Hub?" = "Disinstallare Craft MCP Hub?"
 "Here is what happens:" = "Ecco cosa succede:"
 "There is nothing to remove." = "Non c'è niente da togliere."

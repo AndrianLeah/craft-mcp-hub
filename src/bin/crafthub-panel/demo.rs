@@ -13,7 +13,7 @@
 //! note after an action), and the windows: `diagnose-checking`, `diagnose-problem`,
 //! `diagnose-good`, `diagnose-live`, `files`, `files-any`, `custom-start`, `custom-chosen`,
 //! `custom-refused` (back with the reason it couldn't be added),
-//! `error`, `uninstall-confirm`, `uninstall-working` and `uninstall-done`; `languages` (the menu
+//! `error`, `uninstall-planning`, `uninstall-confirm`, `uninstall-working` and `uninstall-done`; `languages` (the menu
 //! with the languages), `clients-more` (adding an assistant), `clients-none`, `clients-gone`,
 //! `clients-many` and `clients-hidden` (assistants in other numbers), `clients-unread` (one whose
 //! settings can't be read), and `live` (apps with their windows, in Details, with the ··· that adds
@@ -21,7 +21,7 @@
 
 use crate::app::{Panel, Tab};
 use crate::forms::{CustomForm, RootEdit};
-use crate::shared::{Busy, CheckResult, ClientRow, DiagnosisView, Failure, Link, Note, Row, Shared, Uninstalling};
+use crate::shared::{Busy, CheckResult, ClientRow, DiagnosisView, Failure, Link, Note, Removal, Row, Shared, Uninstalling};
 use crate::text::{from_home, home_as_tilde};
 use crate::windows::Window;
 use crate::{lang, model};
@@ -531,6 +531,7 @@ pub fn shared(scene: &str) -> Shared {
             fix: Some((tr!("Use port {port} and turn on", port = 7811), 7811)),
             job: None,
         }),
+        removal: removal(scene),
         uninstalling: uninstalling(scene),
         newer: newer.then(|| Newer { version: "0.7.0".to_string(), url: update_check::RELEASES_URL.to_string() }),
         ..Shared::default()
@@ -614,6 +615,16 @@ fn diagnosis(scene: &str) -> Option<DiagnosisView> {
         }
         _ => None,
     }
+}
+
+/// What uninstalling would do, as a scene has it.
+fn removal(scene: &str) -> Option<Removal> {
+    let summary = match scene {
+        "uninstall-planning" => return None,
+        "uninstall-nothing" => uninstall::Summary { apps: 0, clients: Vec::new(), programs: false, data: false },
+        _ => uninstall::Summary { apps: 4, clients: vec!["Claude Code", "Claude Desktop", "Codex"], programs: true, data: true },
+    };
+    Some(Removal { summary, steps: Vec::new() })
 }
 
 /// Uninstalling as a scene shows it: under way, or done.
@@ -712,14 +723,8 @@ pub fn arrange(panel: &mut Panel, ctx: &egui::Context, scene: &str) {
                 ..CustomForm::default()
             }))
         }
-        "uninstall-confirm" => {
-            let summary = uninstall::Summary { apps: 4, clients: vec!["Claude Code", "Claude Desktop", "Codex"], programs: true, data: true };
-            panel.window = Some(Window::Uninstall(summary, Vec::new()));
-        }
-        "uninstall-nothing" => {
-            let summary = uninstall::Summary { apps: 0, clients: Vec::new(), programs: false, data: false };
-            panel.window = Some(Window::Uninstall(summary, Vec::new()));
-        }
+        "uninstall-confirm" => panel.window = Some(Window::Uninstall),
+        "uninstall-planning" | "uninstall-nothing" => panel.window = Some(Window::Uninstall),
         _ => {}
     }
 }

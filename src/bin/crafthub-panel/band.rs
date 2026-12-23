@@ -10,7 +10,6 @@ use crate::text::{apps, home_as_tilde};
 use crate::theme::{self, th};
 use crate::widgets::{galley, menu_heading, menu_item, paint_more, paint_turning, words, Flat, Look, Popup};
 use crate::windows::Window;
-use crafthub::uninstall;
 use eframe::egui::{self, pos2, vec2, Align, Color32, CornerRadius, FontId, Layout, Margin, Rect, Sense, Ui, UiBuilder};
 
 const LAUNCHER_URL: &str = "https://getartcraft.com";
@@ -290,7 +289,7 @@ impl Panel {
             ui.separator();
             let note = tr!("shows what it will do and asks first");
             if menu_item(ui, &tr!("Uninstall…"), th().red_text, Some(&note), free).clicked() {
-                self.window = Some(Window::Uninstall(uninstall::summary(), uninstall::plan()));
+                self.ask_to_uninstall();
             }
             ui.separator();
             ui.horizontal(|ui| {

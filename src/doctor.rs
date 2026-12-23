@@ -90,17 +90,17 @@ pub struct Diagnosis {
 }
 
 /// The checklist's lines before the checks run, by topic and name: what the panel shows as waiting.
-pub fn planned(id: &str) -> Vec<(Topic, String)> {
-    let app = Hub::load().app(id);
+/// For this app, if the hub knows it, and the enabled clients' names.
+pub fn planned<'a>(app: Option<&App>, clients: impl Iterator<Item = &'a str>) -> Vec<(Topic, String)> {
     let mut lines = vec![(Topic::Program, "Program".to_string())];
-    if app.as_ref().is_some_and(|app| app.live.is_some()) {
+    if app.is_some_and(|app| app.live.is_some()) {
         lines.push((Topic::App, "App".to_string()));
     }
     lines.push((Topic::Files, "Files".to_string()));
     if app.is_some_and(|app| app.installed()) {
         lines.extend([(Topic::Server, "Server".to_string()), (Topic::Engine, "Engine".to_string())]);
     }
-    lines.extend(clients::enabled(&Config::load()).iter().map(|client| (Topic::Client, client.name.to_string())));
+    lines.extend(clients.map(|name| (Topic::Client, name.to_string())));
     lines
 }
 

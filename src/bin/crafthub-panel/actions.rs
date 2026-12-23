@@ -2,11 +2,11 @@
 //! they say, and touches nothing.
 
 use crate::lang;
-use crate::shared::Shared;
+use crate::shared::{Removal, Shared};
 use crafthub::catalog;
 use crafthub::control::CheckOk;
 use crafthub::doctor::{self, Check, Diagnosis};
-use crafthub::hub::{self, AddOptions, App};
+use crafthub::hub::{self, AddOptions, App, Hub};
 use crafthub::sync::lock;
 use crafthub::uninstall::{self, Stage};
 use std::process::Command;
@@ -37,6 +37,8 @@ pub trait Actions {
     fn diagnose(&self, id: &str, progress: &mut dyn FnMut(&[Check])) -> Diagnosis;
     /// Opens the folder for the languages people add, made if need be, in the system's file manager.
     fn open_language_folder(&self) -> Result<(), String>;
+    /// Finds out what uninstalling would do.
+    fn removal(&self) -> Removal;
     /// Returns what was done, and what is left to do by hand.
     fn uninstall(&self, progress: &mut dyn FnMut(Stage)) -> (Vec<Removed>, Option<String>);
 }
@@ -118,6 +120,11 @@ impl Actions for ThisHub {
             "xdg-open"
         };
         Command::new(opener).arg(&folder).spawn().map(drop).map_err(|error| format!("{opener}: {error}"))
+    }
+
+    fn removal(&self) -> Removal {
+        let apps = Hub::load().apps();
+        Removal { summary: uninstall::summary(&apps), steps: uninstall::plan(&apps) }
     }
 
     fn uninstall(&self, progress: &mut dyn FnMut(Stage)) -> (Vec<Removed>, Option<String>) {

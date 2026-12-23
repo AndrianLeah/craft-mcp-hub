@@ -4,11 +4,11 @@ use crate::app::Panel;
 use crate::jobs::Job;
 use crate::lang;
 use crate::model::Badge;
-use crate::shared::Uninstalling;
+use crate::shared::{Removal, Uninstalling};
 use crate::text::{and_list, sentence};
 use crate::theme::th;
 use crate::widgets::{left_to_do, list_box, modal, step_line, window_foot, FootButton, FootNote, Head, LineMark, Look, WINDOW_WIDTH};
-use crate::windows::Step;
+use crate::windows::{Step, Window};
 use crafthub::sync::lock;
 use crafthub::uninstall::{Stage, Summary};
 use eframe::egui::{self, RichText};
@@ -101,10 +101,27 @@ pub fn progress_window(ctx: &egui::Context, progress: &Uninstalling) {
 }
 
 impl Panel {
-    /// Asks before uninstalling, saying what it will do; `plan` is all of it, step by step.
-    pub(super) fn uninstall_window(&self, ctx: &egui::Context, summary: &Summary, plan: &[String], busy: bool) -> Step {
+    /// Opens the window that asks before uninstalling, and has the worker find out what it would do.
+    pub fn ask_to_uninstall(&mut self) {
+        if !self.demo {
+            lock(&self.shared).removal = None;
+            self.send(Job::PlanUninstall);
+        }
+        self.window = Some(Window::Uninstall);
+    }
+
+    /// Asks before uninstalling, saying what it will do.
+    pub(super) fn uninstall_window(&self, ctx: &egui::Context, busy: bool) -> Step {
         let (mut close, mut confirm) = (false, false);
-        let steps = steps_of(summary);
+        let Some(Removal { summary, steps: plan }) = lock(&self.shared).removal.clone() else {
+            let head =
+                Head { badge: Some(Badge::Working), title: &tr!("Uninstall Craft MCP Hub?"), about: &tr!("Working out what to remove…"), closable: true };
+            let closed = modal(ctx, "uninstall", WINDOW_WIDTH, &head, |ui| {
+                window_foot(ui, None, [FootButton::new(tr!("Cancel"), Look::Raised, &mut close)]);
+            });
+            return Step::of(None, close || closed);
+        };
+        let steps = steps_of(&summary);
         // Asking first needs the person: amber; the button that removes is the red one.
         let (badge, about) = if steps.is_empty() { (Badge::Off, String::new()) } else { (Badge::Notice, tr!("Here is what happens:")) };
         let head = Head { badge: Some(badge), title: &tr!("Uninstall Craft MCP Hub?"), about: &about, closable: true };

@@ -14,7 +14,6 @@ use crate::jobs::Job;
 use crate::shared::Failure;
 use crate::{lang, widgets};
 use crafthub::sync::lock;
-use crafthub::uninstall::Summary;
 use eframe::egui::{self, Ui};
 
 /// The window the person opened over the panel, with what they are filling in.
@@ -25,8 +24,8 @@ pub enum Window {
     AppFolders(Vec<String>),
     /// A custom app to add.
     Custom(CustomForm),
-    /// Uninstalling, before it begins: what it would do, in short and in full.
-    Uninstall(Summary, Vec<String>),
+    /// Uninstalling, before it begins.
+    Uninstall,
 }
 
 /// What a window the person opened came to in a frame.
@@ -81,7 +80,7 @@ impl Panel {
                 Window::Files(edit) => self.files_window(ctx, edit, busy),
                 Window::AppFolders(folders) => self.app_folders_window(ctx, folders, busy),
                 Window::Custom(form) => self.custom_window(ctx, form, now),
-                Window::Uninstall(summary, plan) => self.uninstall_window(ctx, summary, plan, busy),
+                Window::Uninstall => self.uninstall_window(ctx, busy),
             };
             if !matches!(step, Step::Open) {
                 self.refused = None;

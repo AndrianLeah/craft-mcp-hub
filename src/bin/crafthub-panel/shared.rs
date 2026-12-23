@@ -63,6 +63,13 @@ pub struct Failure {
     pub job: Option<Job>,
 }
 
+/// What uninstalling would do: in short, and step by step.
+#[derive(Clone)]
+pub struct Removal {
+    pub summary: uninstall::Summary,
+    pub steps: Vec<String>,
+}
+
 /// Uninstalling, as its window shows it.
 #[derive(Clone)]
 pub struct Uninstalling {
@@ -174,6 +181,8 @@ pub struct Shared {
     /// What went wrong, for its window. The last such stays, for the status line's link back to it.
     pub failure: Option<Failure>,
     pub last_failure: Option<Failure>,
+    /// What uninstalling would do, once the worker has found out.
+    pub removal: Option<Removal>,
     /// Uninstalling, once it has begun: the panel then only says how far along it is, and closes.
     pub uninstalling: Option<Uninstalling>,
     /// A newer Craft MCP Hub on GitHub, once the check has found one.

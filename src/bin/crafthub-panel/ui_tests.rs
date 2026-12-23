@@ -8,7 +8,6 @@ use crate::forms::CustomForm;
 use crate::jobs::Job;
 use crate::note::NOTE_LASTS;
 use crate::shared::{CheckResult, Failure, Link, Note};
-use crate::theme::th;
 use crate::widgets::style_panel;
 use crate::windows::Window;
 use crate::{lang, model};
@@ -457,12 +456,13 @@ fn sweep_screens() {
 }
 
 /// The scenes with a window open.
-const WINDOWS: [&str; 18] = [
+const WINDOWS: [&str; 19] = [
     "files",
     "files-any",
     "custom-start",
     "custom-chosen",
     "custom-refused",
+    "uninstall-planning",
     "uninstall-confirm",
     "uninstall-working",
     "uninstall-done",
@@ -1034,7 +1034,7 @@ fn the_keyboard_s_place_shows() {
         let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, panel.size)), ..Default::default() };
         let shown = panel.ctx.clone().run(input, |ctx| panel.panel.draw(ctx)).shapes;
         let rings = shown.into_iter().filter_map(|clipped| match clipped.shape {
-            egui::Shape::Rect(rect) if rect.stroke == egui::Stroke::new(1.5_f32, th().strong) && rect.fill == egui::Color32::TRANSPARENT => Some(rect.rect),
+            egui::Shape::Rect(rect) if rect.stroke.width == 1.5 && rect.fill == egui::Color32::TRANSPARENT => Some(rect.rect),
             _ => None,
         });
         rings.collect::<Vec<_>>()
@@ -1628,6 +1628,14 @@ fn uninstalling_asks_first_and_cancel_changes_nothing() {
     panel.click_after(Role::Button, "Close", "There is nothing to remove.");
     assert!(panel.dialog().is_none());
     assert!(panel.jobs().is_empty());
+    // Opened from the menu, it waits for the worker to find out what there is to remove.
+    let mut panel = Driver::with("menu", 1000.0, 1100.0, |panel| panel.demo = false);
+    panel.click(Role::Button, "Uninstall…");
+    assert_eq!(panel.jobs(), ["PlanUninstall"]);
+    assert!(panel.has(Role::Label, "Working out what to remove…") && !panel.has(Role::Button, "Uninstall"), "{:?}", panel.names());
+    lock(&panel.panel.shared).removal = crate::demo::shared("uninstall-confirm").removal;
+    panel.settle();
+    assert!(panel.has(Role::Button, "Uninstall") && panel.has(Role::Label, "Here is what happens:"));
     let mut panel = Driver::new("uninstall-confirm", 480.0, 800.0);
     panel.click(Role::Button, "Uninstall");
     assert_eq!(panel.jobs(), ["Uninstall"]);

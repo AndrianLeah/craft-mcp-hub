@@ -279,12 +279,17 @@ impl Work<'_> {
             Job::SetLanguage(code) => keep(|config| config.language = Some(code.clone())),
             Job::OpenLanguageFolder => self.hub.open_language_folder().map(|()| None),
             Job::SetTheme(theme) => keep(|config| config.theme = theme.clone()),
-            // These two have a window of their own, which says it all.
+            // These have a window of their own, which says it all.
             Job::Diagnose(id) => {
                 if !self.diagnose(job, id, name) {
                     return None;
                 }
                 Ok(None)
+            }
+            Job::PlanUninstall => {
+                let removal = self.hub.removal();
+                lock(self.shared).removal = Some(removal);
+                return None;
             }
             Job::Uninstall => {
                 self.uninstall(job);
@@ -492,7 +497,7 @@ mod tests {
     use super::*;
     use crate::actions::{Removed, ThisHub};
     use crate::demo;
-    use crate::shared::{DiagnosisView, Tone};
+    use crate::shared::{DiagnosisView, Removal, Tone};
     use crafthub::control::CheckOk;
     use crafthub::doctor::{Check, Diagnosis};
     use crafthub::paths;
@@ -603,11 +608,28 @@ mod tests {
         fn open_language_folder(&self) -> Result<(), String> {
             self.does("open languages".into())
         }
+        fn removal(&self) -> Removal {
+            let _ = self.does("removal".into());
+            demo::shared("uninstall-confirm").removal.unwrap()
+        }
         fn uninstall(&self, progress: &mut dyn FnMut(Stage)) -> (Vec<Removed>, Option<String>) {
             progress(Stage::Programs);
             let _ = self.does("uninstall".into());
             (Vec::new(), None)
         }
+    }
+
+    /// What uninstalling would do is found out for its window alone: nothing else waits, and there is
+    /// nothing to say about it.
+    #[test]
+    fn the_window_that_asks_before_uninstalling_gets_its_plan() {
+        let hub = PretendHub::default();
+        let mut shared = demo::shared("main");
+        (shared.removal, shared.note) = (None, None);
+        let shared = worked(&hub, shared, &[Job::PlanUninstall]);
+        assert_eq!(hub.asked(), ["refresh", "removal"]);
+        assert_eq!(shared.removal.map(|removal| removal.summary.apps), Some(4));
+        assert!(shared.note.is_none() && shared.busy.is_none() && shared.failure.is_none());
     }
 
     /// The worker at these jobs, asked for one after the other, until there are no more.

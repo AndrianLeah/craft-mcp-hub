@@ -13,9 +13,13 @@ use eframe::egui::{self, Margin, RichText};
 impl Panel {
     /// Opens an app's diagnosis at once, with its checks waiting, and has the worker run them.
     pub fn diagnose(&mut self, id: &str) {
-        let row = lock(&self.shared).rows.iter().find(|row| row.app.id == id).map(|row| (row.app.name.clone(), row.state.is_on()));
-        let (name, on) = row.unwrap_or_else(|| (id.to_string(), false));
-        lock(&self.shared).diagnosis = Some(DiagnosisView { id: id.to_string(), name, on, planned: doctor::planned(id), checks: Vec::new(), report: None });
+        {
+            let mut shared = lock(&self.shared);
+            let row = shared.rows.iter().find(|row| row.app.id == id);
+            let (name, on) = row.map_or_else(|| (id.to_string(), false), |row| (row.app.name.clone(), row.state.is_on()));
+            let planned = doctor::planned(row.map(|row| &row.app), shared.clients.iter().filter(|client| client.enabled).map(|client| client.name));
+            shared.diagnosis = Some(DiagnosisView { id: id.to_string(), name, on, planned, checks: Vec::new(), report: None });
+        }
         self.send(Job::Diagnose(id.to_string()));
     }
 
