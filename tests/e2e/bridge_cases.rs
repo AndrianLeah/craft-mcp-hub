@@ -396,6 +396,8 @@ fn what_may_be_a_server_that_says_nothing_is_not_said_to_be_stopped() {
     let said = hub.run_failing(&["root", "fake", arg(&docs)]);
     assert!(said.contains(&may_run), "it may go on with the folders of before: {said}");
     assert_eq!(hub.run(&["root", "fake"]).trim(), format!("fake: only {}.", docs.display()));
+    let said = hub.run_failing(&["restart", "all"]);
+    assert!(said.contains(&may_run), "after an update it may still be the previous version: {said}");
     let said = hub.run_failing(&["off", "fake"]);
     assert!(said.contains(&may_run), "{said}");
     assert_eq!(servers_in(&client), json!({}));
