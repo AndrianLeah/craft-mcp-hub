@@ -613,27 +613,33 @@ mod tests {
     /// A language's own forms: the one a number takes, whichever text; the many's where it has none.
     #[test]
     fn a_language_may_have_more_forms_for_numbers() {
-        let polish: File = toml::from_str(
-            r#"
+        let polish = r#"
             name = "Polski"
             [text]
+            "1 app" = "1 aplikacja"
             "{n} apps" = "{n} aplikacji"
             [[forms]]
             ends_in = [2, 3, 4]
             except = [12, 13, 14]
             [forms.text]
             "{n} apps" = "{n} aplikacje"
-            "#,
-        )
-        .unwrap();
-        let catalog = Catalog { code: "pl".into(), text: polish.text, forms: polish.forms, patterns: Vec::new(), matched: Mutex::new(HashMap::new()) };
-        for (n, few) in [(0, false), (2, true), (4, true), (5, false), (12, false), (22, true), (112, false), (123, true)] {
-            assert_eq!(catalog.form("{n} apps", n).is_some(), few, "{n}");
-        }
-        assert_eq!(catalog.form("{n} apps", 3).as_deref(), Some("{n} aplikacje"));
-        assert_eq!(catalog.form("{n} chats", 3), None);
-        // English has two.
-        assert_eq!(["1 app", "2 apps", "0 apps"], [1, 2, 0].map(|n| trn!("1 app", "{n} apps", n)).each_ref().map(String::as_str));
+            "#;
+        let home = std::env::temp_dir().join(format!("crafthub-forms-test-{}", std::process::id()));
+        let test = "lang::tests::a_language_may_have_more_forms_for_numbers";
+        crate::ui_tests::alone_with(test, &[("CRAFTHUB_HOME", home.as_os_str())], || {
+            let apps = |n: usize| trn!("1 app", "{n} apps", n);
+            // English has two.
+            assert_eq!(["1 app", "2 apps", "0 apps"], [1, 2, 0].map(apps).each_ref().map(String::as_str));
+            std::fs::create_dir_all(folder()).unwrap();
+            std::fs::write(folder().join("pl.toml"), polish).unwrap();
+            choose("pl");
+            assert_eq!(apps(1), "1 aplikacja");
+            for (n, few) in [(0, false), (2, true), (4, true), (5, false), (12, false), (22, true), (112, false), (123, true)] {
+                assert_eq!(apps(n), format!("{n} {}", if few { "aplikacje" } else { "aplikacji" }));
+            }
+            assert_eq!(trn!("1 chat", "{n} chats", 3), "3 chats", "not in its file: in English");
+        });
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
