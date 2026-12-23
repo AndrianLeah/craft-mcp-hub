@@ -142,6 +142,7 @@ impl Actions for ThisHub {
     }
 
     fn uninstall(&self, progress: &mut dyn FnMut(Stage)) -> (Vec<Removed>, Option<String>) {
-        (uninstall::run_with(progress), uninstall::left_over())
+        let uninstalled = uninstall::run(progress);
+        (uninstalled.done, uninstalled.left_over)
     }
 }

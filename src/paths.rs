@@ -69,7 +69,7 @@ pub fn hub_home() -> PathBuf {
 /// The name of everything the hub keeps in its folder: what uninstalling deletes there. Each has
 /// its path from a function below; the ones beside another (a lock, a signature, a file being
 /// written) are listed too. The languages people add (`lang`) are theirs.
-pub const HUB_FILES: [&str; 15] = [
+pub const HUB_FILES: [&str; 14] = [
     "config.toml",
     "config.toml.lock",
     "token",
@@ -79,7 +79,6 @@ pub const HUB_FILES: [&str; 15] = [
     "catalog.toml",
     "catalog.toml.sig",
     "tools",
-    "bin",
     "install-dir",
     "update-check.json",
     "tool-help.json",
@@ -129,9 +128,10 @@ pub fn tools_dir() -> PathBuf {
     own("tools")
 }
 
-/// Where the Windows install script puts the hub's programs.
+/// Where the Windows install script puts the hub's programs. Not among [`HUB_FILES`]: a folder of
+/// this name on another system is the person's own, and on Windows the programs run from it.
 pub fn bin_dir() -> PathBuf {
-    own("bin")
+    hub_home().join("bin")
 }
 
 /// Where the install scripts note the folder they put the programs in, when they were told another

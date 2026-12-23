@@ -450,6 +450,7 @@ name = "Italiano"
 "The server is up, but the {name} engine does not start: {why}" = "Il server è attivo, ma il motore di {name} non parte: {why}"
 "Could not delete {path}: {why}" = "Non è stato possibile eliminare {path}: {why}"
 "Delete {folder} once this window is closed, and take it out of your PATH (Settings, then \"Edit environment variables for your account\")." = "Elimina {folder} dopo aver chiuso questa finestra, e toglila dal PATH (Impostazioni, poi \"Modifica le variabili d'ambiente relative all'account\")."
+"Delete {programs} once this window is closed, and take {folder} out of your PATH if nothing else there needs it (Settings, then \"Edit environment variables for your account\")." = "Elimina {programs} dopo aver chiuso questa finestra, e togli {folder} dal PATH se non serve ad altro (Impostazioni, poi \"Modifica le variabili d'ambiente relative all'account\")."
 
 # The main window: the overview of who is using what, and the details.
 "The theme couldn't be kept for next time." = "Non è stato possibile tenere il tema per la prossima volta."

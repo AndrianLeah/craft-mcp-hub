@@ -79,7 +79,7 @@ What changed is in the [changelog](CHANGELOG.md).
 crafthub uninstall
 ```
 
-Or **Uninstall…** in the panel. It shows what it will do and asks first, then turns every app off, takes the apps out of your AI clients, and deletes the hub's app or menu entry, its programs and `~/.crafthub` (settings, access token, logs, backups of your clients' settings, downloaded tools). The ArtCraft apps aren't touched. On Windows a running program can't delete itself, so delete the `bin` folder and its PATH entry afterwards: the uninstaller says where they are.
+Or **Uninstall…** in the panel. It shows what it will do and asks first, then turns every app off, takes the apps out of your AI clients, and deletes the hub's app or menu entry, its programs and `~/.crafthub` (settings, access token, logs, backups of your clients' settings, downloaded tools). The ArtCraft apps aren't touched. On Windows a running program can't delete itself, so delete its programs' folder (`bin`, or the one you installed them in with `CRAFTHUB_INSTALL_DIR`) and its PATH entry afterwards: the uninstaller says where they are. Settings that can't be read are kept, and every app the hub knows is taken out of your AI clients then.
 
 ## The command line
 

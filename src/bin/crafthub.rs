@@ -739,7 +739,8 @@ fn uninstall_hub(yes: bool) -> bool {
         }
     }
     let mut ok = true;
-    for (what, outcome) in uninstall::run() {
+    let uninstalled = uninstall::run(|_| {});
+    for (_, what, outcome) in uninstalled.done {
         match outcome {
             Ok(()) => println!("{what}"),
             Err(why) => {
@@ -748,7 +749,7 @@ fn uninstall_hub(yes: bool) -> bool {
             }
         }
     }
-    match uninstall::left_over() {
+    match uninstalled.left_over {
         Some(todo) => println!("\nAlmost done. {todo}"),
         None if ok => println!("\nCraft MCP Hub is uninstalled."),
         None => eprintln!("\nUninstalled, except for what is listed above."),

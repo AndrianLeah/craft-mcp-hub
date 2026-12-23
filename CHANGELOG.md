@@ -55,6 +55,8 @@
 - **The diagnosis never says "all is well" over something that isn't.** `crafthub doctor` said so under its own failed test of the engine, and under an assistant whose settings can't be read. It says what to do about both now: restart the server, put the file right.
 - **The diagnosis of an app that is still starting says how it ended.** It called the app working, over a mark that turned until the window was closed, also when the engine then failed. It waits for the engine's answer now, and says ready or not.
 - **The diagnosis lists only the errors of the last day.** Claude Code writes to one file for as long as a chat is open, and errors of days before in it were listed as recent.
+- **Uninstalling says all that it does.** With settings that can't be read, the list to agree to named no assistant and said that the settings would be deleted; then every app was taken out of every assistant, and the settings were kept. The list says so now, and which assistants have them.
+- **Uninstalling finds the programs in the folder you chose.** Installed with `CRAFTHUB_INSTALL_DIR`, they stayed where they were, and on Windows nothing said so. They are deleted from there now, or named for you to delete on Windows. A `bin` folder of your own in the hub's folder stays.
 
 ## 1.2.2
 
