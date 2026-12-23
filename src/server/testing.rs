@@ -93,17 +93,17 @@ impl Stage {
 
 pub(super) struct Session {
     pub(super) client: Arc<Client>,
-    told: Receiver<Line>,
+    told: Receiver<Option<Line>>,
 }
 
 impl Session {
     /// The next message the session is sent.
     pub(super) fn gets(&self) -> Value {
-        message(self.told.recv_timeout(SOON).expect("the session is sent something").text)
+        message(self.told.recv_timeout(SOON).ok().flatten().expect("the session is sent something").text)
     }
 
     pub(super) fn gets_nothing(&self) {
-        if let Ok(line) = self.told.recv_timeout(A_MOMENT) {
+        if let Ok(Some(line)) = self.told.recv_timeout(A_MOMENT) {
             panic!("the session was sent {}", message(line.text));
         }
     }

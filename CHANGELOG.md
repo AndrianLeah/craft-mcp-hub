@@ -41,6 +41,7 @@
 - **A chat learns what a restart of the server took with it, and only then.** After a restart, a chat that had worked in an app's shared engine went on in an empty one without a word; now it hears that its documents are gone, as one with a private engine did. And a chat that had only lost its connection was told that its private engine had come back empty, with its documents still there: it goes on with them now.
 - **A private engine that is slow to start can be opened.** One that needed more than 25 seconds was ended just before it was ready, each time it was asked for.
 - **A library is opened again only once the engine that had it has closed it.** When a chat let go of its private engine and opened the same photo library in the shared one straight away, both could have it for a few seconds, which could spoil its catalog or make opening it fail for everyone.
+- **A server that stops delivers what it had answered.** A big answer, such as an image, that a chat was still reading when the app's server was restarted or stopped by itself could be cut in the middle.
 
 ## 1.2.2
 

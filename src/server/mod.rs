@@ -185,6 +185,9 @@ const EXIT_GRACE: Duration = Duration::from_secs(5);
 /// signal): shorter, as someone is waiting.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 
+/// How long a server that is stopping waits for its sessions to take what they are being sent.
+const LAST_WORDS: Duration = Duration::from_secs(2);
+
 /// How long a private workspace may have no session before it ends, when engines are never stopped
 /// for being idle.
 const PRIVATE_IDLE: Duration = Duration::from_secs(10 * 60);
@@ -642,6 +645,21 @@ impl ServerSpec {
 impl Server {
     // ------------------------------------------------------------ sessions
 
+    /// Ends the server: its engines first, then its process, once whoever is connected has what it
+    /// was sent. (The system drops what a program had still to send when it ends.)
+    fn stop(&self) -> ! {
+        self.stop_engines(SHUTDOWN_GRACE);
+        for client in lock(&self.common.clients).iter() {
+            client.say_no_more();
+        }
+        // They leave when they find the end of what they are sent.
+        let deadline = Instant::now() + LAST_WORDS;
+        while !lock(&self.common.clients).is_empty() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        std::process::exit(0);
+    }
+
     /// Stops every engine for good, with everything each started: asked to exit (their input
     /// closed), then ended after `grace`. The server is stopping.
     fn stop_engines(&self, grace: Duration) {
@@ -666,8 +684,7 @@ impl Server {
             libc::sigwait(&signals, &mut signal);
         }
         self.common.log.write(&format!("Signal {signal}: stopping the engines, then the server"));
-        self.stop_engines(SHUTDOWN_GRACE);
-        std::process::exit(0);
+        self.stop();
     }
 
     /// The shared workspace, then the private ones.
@@ -701,8 +718,7 @@ impl Server {
             thread::sleep(tick);
             if self.unused_for(limit) {
                 self.common.log.write(&format!("Nothing has used this server for {}: it stops. The next AI session starts it again.", timefmt::span(limit)));
-                self.stop_engines(SHUTDOWN_GRACE);
-                std::process::exit(0);
+                self.stop();
             }
         }
     }

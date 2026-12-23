@@ -415,11 +415,8 @@ impl Server {
             Some(HubMethod::Shutdown) => {
                 client.send_value(&rpc::result(&id, json!({ "stopping": true })));
                 self.common.log.write("Shutdown requested");
-                self.stop_engines(SHUTDOWN_GRACE);
-                thread::spawn(|| {
-                    thread::sleep(Duration::from_millis(300));
-                    std::process::exit(0);
-                });
+                let server = self.clone();
+                thread::spawn(move || server.stop());
             }
             None => {
                 let name = method.strip_prefix(HubMethod::PREFIX).unwrap_or(method);

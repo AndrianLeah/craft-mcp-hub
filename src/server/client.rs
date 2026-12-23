@@ -85,8 +85,9 @@ pub(super) struct Line {
 
 pub(super) struct Client {
     pub(super) id: u64,
-    /// Lines for this session, written by its own thread so a slow session can't stall the others.
-    out: SyncSender<Line>,
+    /// Lines for this session, written by its own thread so a slow session can't stall the others;
+    /// `None` once there will be no more.
+    out: SyncSender<Option<Line>>,
     /// The server's (see `Server::uses`).
     uses: Arc<AtomicUsize>,
     /// Ends its connection, for one that stops reading.
@@ -147,7 +148,7 @@ impl Client {
         Some(Client { stalled, ..Client::new(id, out, uses, Box::new(hang_up)) })
     }
 
-    pub(super) fn new(id: u64, out: SyncSender<Line>, uses: &Arc<AtomicUsize>, hang_up: Box<dyn Fn() + Send + Sync>) -> Client {
+    pub(super) fn new(id: u64, out: SyncSender<Option<Line>>, uses: &Arc<AtomicUsize>, hang_up: Box<dyn Fn() + Send + Sync>) -> Client {
         Client {
             id,
             out,
@@ -213,6 +214,12 @@ impl Client {
         (self.hang_up)();
     }
 
+    /// Nothing more is sent to it: once it has been written what it was, it finds the end of its
+    /// connection.
+    pub(super) fn say_no_more(&self) {
+        let _ = self.out.try_send(None);
+    }
+
     /// Notes that the session works in a workspace, on this start of its engine. One that has yet
     /// to be told of an engine it lost there still is: only a tool call can say so. Returns whether
     /// it had nothing there before.
@@ -259,7 +266,7 @@ impl Client {
         text.push(b'\n');
         // A session that has stopped reading would hold everything sent its way in memory: it is
         // disconnected instead (its bridge reconnects if its client is still there).
-        if let Err(TrySendError::Full(_)) = self.out.try_send(Line { text, _keeps_the_server: InUse::of(&self.uses) }) {
+        if let Err(TrySendError::Full(_)) = self.out.try_send(Some(Line { text, _keeps_the_server: InUse::of(&self.uses) })) {
             if !self.stalled.swap(true, Ordering::SeqCst) {
                 self.disconnect();
             }
@@ -274,8 +281,12 @@ impl Client {
 /// Writes a session's lines until there are no more. One that can't be written ends the connection
 /// with the writing: left open, its requests would go on being taken, and never answered. The
 /// session's bridge connects again.
-fn write_lines(lines: Receiver<Line>, mut conn: TcpStream, stalled: &AtomicBool) {
+fn write_lines(lines: Receiver<Option<Line>>, mut conn: TcpStream, stalled: &AtomicBool) {
     for line in lines {
+        let Some(line) = line else {
+            let _ = conn.shutdown(Shutdown::Write);
+            return;
+        };
         let Err(e) = conn.write_all(&line.text) else { continue };
         if gave_up_waiting(&e) {
             stalled.store(true, Ordering::SeqCst);
@@ -307,7 +318,7 @@ mod tests {
         let (out, lines) = mpsc::channel();
         let uses = Arc::new(AtomicUsize::new(0));
         for _ in 0..8 {
-            out.send(Line { text: vec![b'x'; 4 << 20], _keeps_the_server: InUse::of(&uses) }).unwrap();
+            out.send(Some(Line { text: vec![b'x'; 4 << 20], _keeps_the_server: InUse::of(&uses) })).unwrap();
         }
         let stopped_reading = AtomicBool::new(false);
         write_lines(lines, writing, &stopped_reading);

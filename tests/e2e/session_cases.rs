@@ -30,6 +30,7 @@ pub const ALL: &[Test] = &[
     ("a_server_slow_to_answer_is_still_the_apps_own", a_server_slow_to_answer_is_still_the_apps_own),
     ("a_status_question_left_open_does_not_keep_an_unused_server", a_status_question_left_open_does_not_keep_an_unused_server),
     ("an_unused_server_writes_what_it_has_answered_before_it_stops", an_unused_server_writes_what_it_has_answered_before_it_stops),
+    ("a_server_told_to_stop_is_heard_out", a_server_told_to_stop_is_heard_out),
     ("a_session_that_leaves_mid_request_leaves_nothing_pending", a_session_that_leaves_mid_request_leaves_nothing_pending),
     ("a_session_that_stops_reading_is_disconnected_and_the_others_carry_on", a_session_that_stops_reading_is_disconnected_and_the_others_carry_on),
     ("lines_that_are_not_json_get_a_parse_error_and_the_connection_goes_on", lines_that_are_not_json_get_a_parse_error_and_the_connection_goes_on),
@@ -530,6 +531,30 @@ fn an_unused_server_writes_what_it_has_answered_before_it_stops() {
     let answered = ids.iter().take_while(|id| asking.answer(id).is_some_and(|answer| answer["result"]["app"] == "fake")).count();
     assert_eq!(answered, ids.len(), "the server stopped with answers still to write: {}", log(&hub, "fake"));
     wait_for("the unused server to stop", || (!port_in_use(port)).then_some(()));
+}
+
+/// What a server had answered when it was told to stop, by a restart or by a click in the panel,
+/// still arrives: a client that is reading it isn't cut off in the middle.
+fn a_server_told_to_stop_is_heard_out() {
+    let hub = TestHub::new("a_server_told_to_stop_is_heard_out");
+    let port = hub.add_app("fake");
+    hub.run(&["restart", "fake"]);
+    let mut asking = hub.hub_connection(port).expect("the server takes connections");
+    // As above: most of it waits in the server until who asked reads.
+    let ids: Vec<Value> = (0..24).map(|n| json!(format!("{n} {}", "x".repeat(1 << 20)))).collect();
+    for id in &ids {
+        asking.send(&json!({ "jsonrpc": "2.0", "id": id, "method": "hub/status" }));
+    }
+    let mut stopping = hub.hub_connection(port).expect("the server takes connections");
+    stopping.send(&json!({ "jsonrpc": "2.0", "id": "stop", "method": "hub/shutdown" }));
+    assert_eq!(stopping.answer(&json!("stop")).expect("the server answers")["result"]["stopping"], true);
+    drop(stopping);
+    thread::sleep(Duration::from_millis(600));
+    let answered = ids.iter().take_while(|id| asking.answer(id).is_some_and(|answer| answer["result"]["app"] == "fake")).count();
+    assert_eq!(answered, ids.len(), "the server stopped with answers still to write: {}", log(&hub, "fake"));
+    assert_eq!(asking.read(), None);
+    drop(asking);
+    wait_for("the server to stop", || (!port_in_use(port)).then_some(()));
 }
 
 // ------------------------------------------------------------ sessions that misbehave
