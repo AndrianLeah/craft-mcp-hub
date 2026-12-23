@@ -42,10 +42,11 @@ pub(super) fn set_up_live(base: &str, port: Option<u16>, control: Option<u16>) -
     config::update(|config| {
         let saved = config.apps.get(base).ok_or_else(|| format!("{base} has not been added yet: `crafthub add {base}`."))?;
         let had = saved.live;
+        let desktop = PortOwner::Desktop(base.to_string());
         let (preferred_port, preferred_control) = preferred_live_ports(saved.port);
         let port = match port.or(had.map(|live| live.port)) {
             Some(port) => port,
-            None => free_port(config, preferred_port.filter(|port| !control::port_in_use(*port))),
+            None => free_port(config, preferred_port),
         };
         if let Some(conflict) = port_taken(config, &PortOwner::Server(ServerId { app: base.to_string(), live: true }), port) {
             return Err(conflict.into());
@@ -60,9 +61,9 @@ pub(super) fn set_up_live(base: &str, port: Option<u16>, control: Option<u16>) -
         let control = match control.or(had.map(|live| live.control)) {
             Some(control) => control,
             // The desktop app may already be open on that port: being in use doesn't rule it out.
-            None => free_port(config, preferred_control),
+            None => preferred_control.filter(|port| port_taken(config, &desktop, *port).is_none()).unwrap_or_else(|| free_port(config, None)),
         };
-        if let Some(conflict) = port_taken(config, &PortOwner::Desktop(base.to_string()), control) {
+        if let Some(conflict) = port_taken(config, &desktop, control) {
             return Err(conflict.into());
         }
         keep(config, LiveConfig { port, control });
@@ -96,12 +97,19 @@ pub fn live_base(id: &str) -> Option<String> {
 
 /// Sets the port of the desktop app's control server, which the live server opens it with and
 /// attaches to. `id` is the app or its live server. The live server is set up if it wasn't, but
-/// not turned on.
+/// not turned on. An app whose window the tool finds by itself has no such port.
 pub fn set_control(id: &str, port: u16) -> Result<(), String> {
     config::ensure_writable()?;
     let app = known(&live_base(id).unwrap_or_else(|| id.to_string()))?;
     if !app.drives_window() {
         return Err(cannot_go_live(&app));
+    }
+    if app.agent_link() {
+        return Err(format!(
+            "{} has no control port: its tool finds the app's open window by itself, while the window lets AI agents use it. `crafthub on {}` is all it needs.",
+            app.name,
+            live_id(&app.id)
+        ));
     }
     set_up(&app.id)?;
     let changed = set_up_live(&app.id, None, Some(port))?;

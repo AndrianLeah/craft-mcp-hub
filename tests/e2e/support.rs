@@ -505,7 +505,7 @@ impl TestHub {
     /// Runs a `crafthub` command that takes a port, on a free one, and returns the port. A port
     /// can't be held from the moment it is found free to the moment `crafthub` checks it, and
     /// another program may take it in between: then the command is run again on another port.
-    fn on_free_port(&self, args: impl Fn(&str) -> Vec<String>) -> u16 {
+    pub fn on_free_port(&self, args: impl Fn(&str) -> Vec<String>) -> u16 {
         for _ in 0..5 {
             let port = free_port();
             let args = args(&port.to_string());

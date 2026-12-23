@@ -167,9 +167,13 @@ impl App {
         let every_drive = folders.is_empty() && profile.root_required;
         let drive = (every_drive && !profile.multi_root).then(paths::home_drive);
         // An engine left free to use any file has no folder to save into.
-        let save = (profile.single_write_root && (!folders.is_empty() || every_drive)).then(|| match &self.save_root {
-            Some(save) if folders.is_empty() || folders.contains(save) => save.clone(),
-            _ => folders.first().cloned().unwrap_or_else(paths::home_drive),
+        let save = (profile.single_write_root && (!folders.is_empty() || every_drive)).then(|| {
+            let chosen = self.save_root.as_ref();
+            match folders.first() {
+                None => chosen.cloned().unwrap_or_else(paths::home_drive),
+                // The one of the folders that was chosen, however it was written.
+                Some(first) => chosen.and_then(|save| folders.iter().find(|folder| paths::same_path(folder, save))).unwrap_or(first).clone(),
+            }
         });
         Some(Files { folders, every_drive, drive, save })
     }

@@ -264,6 +264,24 @@ fn first_in(path: &std::ffi::OsStr, names: &[String]) -> Option<PathBuf> {
     folders.flat_map(|dir| names.iter().map(move |name| dir.join(name))).find(|file| file.is_file())
 }
 
+// ---------------------------------------------------------------- paths people type
+
+/// A path as a person typed it, as a full one: from the home folder when it begins with `~`, else
+/// from the current folder, with no separator at its end.
+pub fn full(typed: &str) -> String {
+    let path = from_home(typed);
+    trim_path(&std::path::absolute(&path).unwrap_or(path).to_string_lossy()).to_string()
+}
+
+/// A path that may begin with `~`, the home folder. Not every shell puts it in: Windows PowerShell
+/// and cmd leave it to the program.
+pub fn from_home(typed: &str) -> PathBuf {
+    match typed.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => home_dir().join(rest.trim_start_matches(['/', '\\'])),
+        _ => PathBuf::from(typed),
+    }
+}
+
 // ---------------------------------------------------------------- comparing paths
 
 /// A path without the separators at its end; a bare root such as `/` or `C:\` is kept whole.
@@ -333,6 +351,24 @@ pub fn same_path(a: &str, b: &str) -> bool {
 mod tests {
     use super::*;
     use crate::testing::Folder;
+
+    #[test]
+    fn a_typed_path_is_made_whole() {
+        let (home, sep) = (home_dir().to_string_lossy().into_owned(), std::path::MAIN_SEPARATOR);
+        for (typed, whole) in [
+            ("~".to_string(), home.clone()),
+            ("~/".into(), home.clone()),
+            ("~/My photos/".into(), format!("{home}{sep}My photos")),
+            (format!("{home}{sep}a{sep}{sep}"), format!("{home}{sep}a")),
+            (home_drive(), home_drive()),
+        ] {
+            assert_eq!(full(&typed), whole, "{typed}");
+        }
+        // Another person's home folder is the shell's to know.
+        for typed in ["~me", "~me/x", "photos"] {
+            assert_eq!(Path::new(&full(typed)), std::env::current_dir().unwrap().join(typed), "{typed}");
+        }
+    }
 
     #[test]
     fn an_empty_part_of_path_is_no_folder() {

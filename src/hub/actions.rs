@@ -27,11 +27,6 @@ pub struct AddOptions {
     pub settings: Vec<String>,
 }
 
-/// A path as a full one, against the current folder; as given when that can't be done.
-pub(super) fn absolute(path: &str) -> String {
-    std::path::absolute(path).map_or_else(|_| path.to_string(), |full| full.to_string_lossy().into_owned())
-}
-
 /// Whether `id` can be an app's id: lowercase letters, digits and dashes, not starting with a dash.
 pub fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 40 && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') && !id.starts_with('-')
@@ -103,6 +98,16 @@ pub(super) struct Prepared {
     pub(super) usual_port: Option<u16>,
 }
 
+/// The program at this path, which is kept in full: it is started from another folder.
+fn program_at(typed: &str) -> Result<String, String> {
+    let path = paths::full(typed);
+    if Path::new(&path).is_file() {
+        Ok(path)
+    } else {
+        Err(format!("There is no file at {path}."))
+    }
+}
+
 /// Finds the app's tool, fetching it where the hub does, and works out how to start it.
 pub(super) fn prepare(hub: &Hub, id: &str, options: &AddOptions) -> Result<Prepared, String> {
     let listed = hub.listed(id);
@@ -110,11 +115,7 @@ pub(super) fn prepare(hub: &Hub, id: &str, options: &AddOptions) -> Result<Prepa
     let builtin = hub.builtin(id);
     let usual_port = builtin.and_then(|profile| profile.port);
 
-    let given = match &options.cli {
-        Some(path) if !Path::new(path).is_file() => return Err(format!("There is no file at {path}.")),
-        // Kept as a full path: the server starts it from another folder.
-        given => given.as_deref().map(|path| vec![absolute(path)]),
-    };
+    let given = options.cli.as_deref().map(program_at).transpose()?.map(|program| vec![program]);
     let cli = match (&given, listed) {
         (Some(cli), _) => cli.clone(),
         (None, _) if !read.cli.is_empty() => read.cli.clone(),
@@ -123,10 +124,7 @@ pub(super) fn prepare(hub: &Hub, id: &str, options: &AddOptions) -> Result<Prepa
     };
     // A catalog app installed somewhere unusual keeps its own profile.
     let custom = if given.is_some() { listed.is_none() } else { read.custom };
-    let desktop = match &options.desktop {
-        Some(path) if !Path::new(path).is_file() => return Err(format!("There is no file at {path}.")),
-        desktop => desktop.as_deref().map(absolute),
-    };
+    let desktop = options.desktop.as_deref().map(program_at).transpose()?;
 
     // A custom app, or one whose profile isn't verified, is started the way a known app is
     // (--like) or the way its own help suggests.
@@ -271,9 +269,10 @@ pub fn set_roots(id: &str, dirs: &[String], save: Option<&str>) -> Result<(), St
     if let Some(base) = live_base(id) {
         return set_roots(&base, dirs, save);
     }
-    // Kept as full paths: the engine runs from another folder.
-    let dirs: Vec<String> = dirs.iter().map(|dir| absolute(dir)).collect();
-    let save = save.map(absolute);
+    // Kept as full paths: the engine runs from another folder. The one it saves into is one of the
+    // others, written the same way.
+    let dirs: Vec<String> = dirs.iter().map(|dir| paths::full(dir)).collect();
+    let save = save.map(paths::full).map(|save| dirs.iter().find(|dir| paths::same_path(dir, &save)).cloned().unwrap_or(save));
     let (dirs, save) = (dirs.as_slice(), save.as_deref());
     let app = known(id)?;
     let id = app.id.as_str();

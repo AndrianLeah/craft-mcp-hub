@@ -336,7 +336,7 @@ fn apps_found(found: &[String]) -> String {
 fn app_folders(action: Option<FolderAction>) -> bool {
     match action {
         Some(FolderAction::Add { folder }) => report(hub::add_app_folder(&folder).map(|found| {
-            let full = std::path::absolute(&folder).map_or(folder.clone(), |full| full.display().to_string());
+            let full = paths::full(&folder);
             let mut said = format!("{full}: the hub looks for apps there too. Found: {}.", apps_found(&found));
             if !found.is_empty() {
                 said.push_str("\n`crafthub setup` adds and turns on the ones that aren't in the hub yet.");

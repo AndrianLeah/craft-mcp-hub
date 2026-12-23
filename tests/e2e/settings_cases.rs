@@ -24,6 +24,10 @@ pub const ALL: &[Test] = &[
     ("root_refuses_folders_the_engine_cant_take", root_refuses_folders_the_engine_cant_take),
     ("folders_reach_the_engine_when_the_live_server_cant_start_again", folders_reach_the_engine_when_the_live_server_cant_start_again),
     ("any_file_again_after_a_whole_drive_reaches_the_engine", any_file_again_after_a_whole_drive_reaches_the_engine),
+    ("a_folder_is_the_same_however_it_is_written", a_folder_is_the_same_however_it_is_written),
+    ("a_path_from_the_home_folder_is_understood", a_path_from_the_home_folder_is_understood),
+    ("an_app_open_on_its_control_port_already_is_the_one_used", an_app_open_on_its_control_port_already_is_the_one_used),
+    ("a_window_found_by_itself_has_no_control_port", a_window_found_by_itself_has_no_control_port),
     ("a_folder_given_from_where_the_command_runs_is_kept_whole", a_folder_given_from_where_the_command_runs_is_kept_whole),
     ("someone_elses_entry_is_replaced_once_with_a_copy_kept", someone_elses_entry_is_replaced_once_with_a_copy_kept),
     ("turning_off_leaves_someone_elses_entry_alone", turning_off_leaves_someone_elses_entry_alone),
@@ -388,6 +392,79 @@ fn root_refuses_folders_the_engine_cant_take() {
     // One folder is what it takes.
     hub.run(&["root", "solo", one]);
     assert_eq!(app_settings(&hub, "solo").get("roots"), Some(&toml::Value::Array(vec![one.into()])));
+}
+
+/// PowerShell completes a folder's name with a separator at its end, and on Windows the case is
+/// anybody's: the folder to save into is still one of the folders chosen.
+fn a_folder_is_the_same_however_it_is_written() {
+    let hub = TestHub::new("a_folder_is_the_same_however_it_is_written");
+    hub.add_app_like("fake", "photocraft");
+    let (photos, more) = (hub.user.join("Photos"), hub.user.join("More"));
+    for folder in [&photos, &more] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    let (photos, more) = (arg(&photos), arg(&more));
+    let ending = |folder: &str| format!("{folder}{}", std::path::MAIN_SEPARATOR);
+    let typed = if cfg!(windows) { more.to_uppercase() } else { ending(more) };
+    let said = hub.run(&["root", "fake", &ending(photos), &ending(more), "--save", &typed]);
+    assert_eq!(said.trim(), format!("fake: only {photos}, {more}; it saves only into {more}."));
+    let fake = app_settings(&hub, "fake");
+    assert_eq!(fake["roots"], toml::Value::from(vec![photos, more]));
+    // Settings written by hand, or by an older hub, are read the same way.
+    let file = config_file(&hub);
+    let settings = fs::read_to_string(&file).unwrap();
+    let by_hand = settings.lines().map(|line| if line.starts_with("save_root") { format!("save_root = '{typed}'") } else { line.to_string() });
+    fs::write(&file, by_hand.collect::<Vec<_>>().join("\n")).unwrap();
+    assert_eq!(hub.run(&["root", "fake"]).trim(), format!("fake: only {photos}, {more}; it saves only into {more}."));
+}
+
+/// `~` is the home folder in every path a command takes: Windows PowerShell and cmd leave it as it is.
+fn a_path_from_the_home_folder_is_understood() {
+    let hub = TestHub::new("a_path_from_the_home_folder_is_understood");
+    let (design, apps) = (hub.user.join("Design"), hub.user.join("My apps"));
+    for folder in [&design, &apps] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    place_engine(&hub, &design.join(engine_name(&hub)));
+    let tool = format!("~/Design/{}", engine_name(&hub));
+    hub.on_free_port(|port| ["add", "fake", "--cli", &tool, "--app", &tool, "--like", "photocraft", "--port", port, "--off"].map(String::from).to_vec());
+    hub.run(&["root", "fake", "~/Design", "--save", "~/Design/"]);
+    hub.run(&["app-folders", "add", "~/My apps"]);
+    let (fake, design) = (app_settings(&hub, "fake"), arg(&design));
+    let program = Path::new(design).join(engine_name(&hub));
+    assert_eq!(fake["cli"], toml::Value::from(vec![arg(&program)]));
+    assert_eq!(fake["desktop"], toml::Value::from(arg(&program)));
+    assert_eq!((&fake["roots"], &fake["save_root"]), (&toml::Value::from(vec![design]), &toml::Value::from(design)));
+    assert_eq!(settings(&hub)["app_folders"], toml::Value::from(vec![arg(&apps)]));
+    hub.run(&["app-folders", "remove", "~/My apps/"]);
+    assert_eq!(settings(&hub).get("app_folders"), None);
+}
+
+/// The person opened the app with the control port the hub would choose, before turning its live
+/// server on: that window is the one to use.
+fn an_app_open_on_its_control_port_already_is_the_one_used() {
+    let hub = TestHub::new("an_app_open_on_its_control_port_already_is_the_one_used");
+    let engine = arg(hub.engine());
+    // The hub would choose the control port 100 below the app's own port.
+    let mut programs = std::iter::repeat_with(|| Program::anywhere(drop));
+    let app = programs.find(|app| !port_in_use(app.port + 100)).unwrap();
+    let port = app.port + 100;
+    hub.run(&["add", "fake", "--cli", engine, "--app", engine, "--like", "figcraft", "--port", &port.to_string(), "--off"]);
+    hub.on_free_port(|port| ["port", "fake-live", port].map(String::from).to_vec());
+    assert_eq!(app_settings(&hub, "fake")["live"]["control"].as_integer(), Some(i64::from(app.port)));
+}
+
+/// A tool with the agent link finds the app's window by itself, and a window opened with a control
+/// port never lets agents in: a port chosen for it would never be used.
+fn a_window_found_by_itself_has_no_control_port() {
+    let hub = TestHub::new("a_window_found_by_itself_has_no_control_port");
+    hub.add_window_app("fake");
+    let before = fs::read(config_file(&hub)).unwrap();
+    for id in ["fake", "fake-live"] {
+        let said = hub.run_failing(&["control", id, &free_port().to_string()]);
+        assert!(said.contains("fake has no control port: its tool finds the app's open window by itself"), "{said}");
+        assert_eq!(fs::read(config_file(&hub)).unwrap(), before);
+    }
 }
 
 /// Every drive for any file and one drive chosen for it look alike to who only compares the engine's
@@ -888,12 +965,13 @@ fn adding_a_running_app_on_another_port_moves_its_server() {
 
     let new = hub.add_again_on_another_port("fake");
     assert!(hub.status(old).is_none(), "a server is still on the old port");
-    let status = hub.wait_for_server(new, "the server on its new port", |status| status["engine"]["state"] == "ready");
+    // The session goes on, on the server where it is now.
+    let status = hub.wait_for_server(new, "the session on the new port", |status| status["sessions"] == 1 && status["engine"]["state"] == "ready");
     wait_gone("the old engine to end", &[engine]);
     assert_eq!(hub.engine_starts().len(), 2);
     assert_eq!(app_settings(&hub, "fake").get("port").and_then(toml::Value::as_integer), Some(i64::from(new)));
-    // The session goes on, on the server where it is now.
-    assert_eq!(session.tool("echo", json!({ "text": "moved" }))["isError"], false);
+    let echo = json!({ "name": "echo", "arguments": { "text": "moved" } });
+    wait_for("the session to work again", || session.call("tools/call", echo.clone()).get("result").cloned());
     assert_eq!(status["app"], "fake");
 }
 

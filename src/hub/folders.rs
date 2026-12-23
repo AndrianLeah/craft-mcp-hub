@@ -18,7 +18,7 @@ pub fn set_app_folders(folders: &[String]) -> Result<Vec<String>, String> {
     let saved = Config::load().app_folders;
     let mut kept: Vec<String> = Vec::new();
     for folder in folders {
-        let full = if saved.contains(folder) { folder.clone() } else { absolute(folder) };
+        let full = if saved.contains(folder) { folder.clone() } else { paths::full(folder) };
         if !holds(&saved, &full) {
             must_be_there(&full)?;
         }
@@ -56,7 +56,7 @@ fn change_app_folders(change: impl FnOnce(&mut Vec<String>) -> Result<(), String
 
 /// Adds a folder the hub also looks in for apps. Returns the names of the apps found in it.
 pub fn add_app_folder(folder: &str) -> Result<Vec<String>, String> {
-    let full = absolute(folder);
+    let full = paths::full(folder);
     must_be_there(&full)?;
     change_app_folders(|folders| {
         if !holds(folders, &full) {
@@ -69,7 +69,7 @@ pub fn add_app_folder(folder: &str) -> Result<Vec<String>, String> {
 
 /// Stops looking for apps in a folder, as written or as a full path.
 pub fn remove_app_folder(folder: &str) -> Result<(), String> {
-    let full = absolute(folder);
+    let full = paths::full(folder);
     change_app_folders(|folders| {
         let before = folders.len();
         folders.retain(|saved| !paths::same_path(saved, folder) && !paths::same_path(saved, &full));
