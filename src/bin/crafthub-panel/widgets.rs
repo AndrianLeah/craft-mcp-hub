@@ -693,54 +693,43 @@ pub fn dashed_rect(painter: &egui::Painter, rect: Rect, radius: f32, stroke: Str
     painter.extend(egui::Shape::dashed_line(&points, stroke, 5.0, 4.0));
 }
 
-/// The menu under a row's ⋯, opened at the button's right edge.
-pub fn more_menu(ui: &Ui, id: egui::Id, button: &egui::Response, add: impl FnOnce(&mut Ui)) {
-    menu(ui, id, button, false, add);
+/// A menu, while `id` is the open popup: `width` wide, with its `pivot` corner at `at`. A click
+/// outside it, or Escape, closes it, and so does one in it.
+pub struct Popup<'a> {
+    pub id: egui::Id,
+    /// What opens it, whose own click isn't one outside it.
+    pub button: &'a egui::Response,
+    pub at: Pos2,
+    pub pivot: egui::Align2,
+    pub width: f32,
+    /// Several things can be picked in it: a click in it leaves it open.
+    pub stays: bool,
 }
 
-/// A menu at a button's right edge, under it or, at the bottom of the window, over it.
-pub fn menu(ui: &Ui, id: egui::Id, button: &egui::Response, above: bool, add: impl FnOnce(&mut Ui)) {
-    let (at, pivot) = match above {
-        true => (button.rect.right_top() - vec2(0.0, 4.0), egui::Align2::RIGHT_BOTTOM),
-        false => (button.rect.right_bottom() + vec2(0.0, 4.0), egui::Align2::RIGHT_TOP),
-    };
-    popup(ui, id, button, at, pivot, 228.0, add);
-}
-
-/// A menu `width` wide, whose `pivot` corner is `at`, while `id` is the open popup. A click in it,
-/// outside it, or Escape closes it.
-pub fn popup(ui: &Ui, id: egui::Id, button: &egui::Response, at: Pos2, pivot: egui::Align2, width: f32, add: impl FnOnce(&mut Ui)) {
-    shown_popup(ui, id, button, at, pivot, width, false, add);
-}
-
-/// A menu where several things can be picked: a click in it leaves it open; one outside it, or
-/// Escape, closes it.
-pub fn checklist(ui: &Ui, id: egui::Id, button: &egui::Response, at: Pos2, pivot: egui::Align2, width: f32, add: impl FnOnce(&mut Ui)) {
-    shown_popup(ui, id, button, at, pivot, width, true, add);
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn shown_popup(ui: &Ui, id: egui::Id, button: &egui::Response, at: Pos2, pivot: egui::Align2, width: f32, keep_open: bool, add: impl FnOnce(&mut Ui)) {
-    if !ui.memory(|memory| memory.is_popup_open(id)) {
-        return;
-    }
-    let area = egui::Area::new(id).kind(egui::UiKind::Popup).order(egui::Order::Foreground).fixed_pos(at).pivot(pivot);
-    let group = id.with("menu group");
-    let shown = area.show(ui.ctx(), |ui| {
-        egui::Frame::new().fill(th().surface).stroke(Stroke::new(1.0_f32, th().line)).corner_radius(8).inner_margin(Margin::same(4)).show(ui, |ui| {
-            ui.set_width(width);
-            ui.spacing_mut().item_spacing.y = 0.0;
-            let ctx = ui.ctx().clone();
-            let height = (ctx.screen_rect().height() - 24.0).max(120.0);
-            accessible_group(&ctx, group, egui::accesskit::Role::Menu, "menu", || scroll_up_to(ui, id.with("scroll"), height, add));
+impl Popup<'_> {
+    pub fn show(self, ui: &Ui, add: impl FnOnce(&mut Ui)) {
+        let Popup { id, button, at, pivot, width, stays } = self;
+        if !ui.memory(|memory| memory.is_popup_open(id)) {
+            return;
+        }
+        let area = egui::Area::new(id).kind(egui::UiKind::Popup).order(egui::Order::Foreground).fixed_pos(at).pivot(pivot);
+        let group = id.with("menu group");
+        let shown = area.show(ui.ctx(), |ui| {
+            egui::Frame::new().fill(th().surface).stroke(Stroke::new(1.0_f32, th().line)).corner_radius(8).inner_margin(Margin::same(4)).show(ui, |ui| {
+                ui.set_width(width);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let ctx = ui.ctx().clone();
+                let height = (ctx.screen_rect().height() - 24.0).max(120.0);
+                accessible_group(&ctx, group, egui::accesskit::Role::Menu, "menu", || scroll_up_to(ui, id.with("scroll"), height, add));
+            });
         });
-    });
-    set_group_bounds(ui.ctx(), group, shown.response.rect);
-    let inside = shown.response.contains_pointer();
-    let clicked_inside = inside && ui.input(|input| input.pointer.any_click());
-    let clicked_outside = button.clicked_elsewhere() && !(keep_open && inside);
-    if ui.input(|input| input.key_pressed(egui::Key::Escape)) || clicked_outside || (clicked_inside && !keep_open) {
-        ui.memory_mut(|memory| memory.close_popup());
+        set_group_bounds(ui.ctx(), group, shown.response.rect);
+        let inside = shown.response.contains_pointer();
+        let clicked_inside = inside && ui.input(|input| input.pointer.any_click());
+        let clicked_outside = button.clicked_elsewhere() && !(stays && inside);
+        if ui.input(|input| input.key_pressed(egui::Key::Escape)) || clicked_outside || (clicked_inside && !stays) {
+            ui.memory_mut(|memory| memory.close_popup());
+        }
     }
 }
 

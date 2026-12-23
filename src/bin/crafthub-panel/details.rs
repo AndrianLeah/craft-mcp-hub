@@ -1,17 +1,17 @@
 //! The Details tab: every app with what runs for it (engines, chats, memory) and every action for
 //! it, with its search and filters.
 
-use crate::app::{Panel, Tab};
+use crate::app::{Now, Panel, Tab};
 use crate::forms::RootEdit;
 use crate::jobs::Job;
 use crate::lang;
 use crate::model::{self, chat_groups, ChatGroup, Overview};
-use crate::shared::{Busy, Row};
+use crate::shared::Row;
 use crate::text::{bytes, figures_in_words, since};
 use crate::theme::{self, th};
 use crate::widgets::{
-    caption, cell, checklist, galley, label_up_to, link, menu_item, more_menu, paint_check, paint_fold, paint_more, paint_text, paint_turning, words, Flat,
-    Look, BODY_SIZE, SMALL_SIZE,
+    caption, cell, galley, label_up_to, link, menu_item, paint_check, paint_fold, paint_more, paint_text, paint_turning, words, Flat, Look, Popup, BODY_SIZE,
+    SMALL_SIZE,
 };
 use crate::windows::Window;
 use crafthub::hub::{self, App, AppState, Origin, StateKind};
@@ -19,7 +19,7 @@ use crafthub::paths;
 use eframe::egui::{self, pos2, vec2, Align, Color32, CornerRadius, FontId, Layout, Margin, Rect, RichText, Sense, Stroke, StrokeKind, Ui};
 
 /// An engine in the Details: what it is, what it is doing, who uses it, and what it runs.
-pub struct Engine {
+struct Engine {
     label: String,
     word: String,
     color: Color32,
@@ -31,12 +31,12 @@ pub struct Engine {
 }
 
 /// Below this width, the Details stack each app's details instead of setting them in columns.
-pub const NARROW_DETAILS: f32 = 800.0;
+const NARROW_DETAILS: f32 = 800.0;
 
 /// An engine's chats: each assistant's dot and name, with how many chats it has; faded, with a
 /// ring, when they only connected. Within `width`, those that don't fit are counted in a "+N"
 /// that names them on hover; with no width, they wrap.
-pub fn chat_names(ui: &mut Ui, chats: &[crafthub::control::ChatStatus], width: Option<f32>) {
+fn chat_names(ui: &mut Ui, chats: &[crafthub::control::ChatStatus], width: Option<f32>) {
     let groups = chat_groups(chats);
     let spacing = ui.spacing().item_spacing.x;
     let item_width = |ui: &Ui, group: &ChatGroup| 10.0 + 5.0 + galley(ui, &group.label(), 12.5, th().text).size().x;
@@ -82,17 +82,17 @@ pub fn chat_names(ui: &mut Ui, chats: &[crafthub::control::ChatStatus], width: O
 }
 
 /// The widest a filter's button gets: longer words are cut short.
-pub const FILTER_BUTTON_MAX: f32 = 180.0;
+const FILTER_BUTTON_MAX: f32 = 180.0;
 
 /// How wide a filter's button is for these words, with a dot before them or not.
-pub fn filter_button_width(ui: &Ui, label: &str, dot: bool) -> f32 {
+fn filter_button_width(ui: &Ui, label: &str, dot: bool) -> f32 {
     let extra = 34.0 + if dot { 14.0 } else { 0.0 };
     (galley(ui, label, 13.0, th().text).size().x + extra).min(FILTER_BUTTON_MAX)
 }
 
 /// A filter's button: what is picked, a dot in the first assistant picked's colour, and a small
 /// triangle. A click opens its menu, `id`.
-pub fn filter_button(ui: &mut Ui, id: egui::Id, label: &str, dot: Option<Color32>, active: bool) -> egui::Response {
+fn filter_button(ui: &mut Ui, id: egui::Id, label: &str, dot: Option<Color32>, active: bool) -> egui::Response {
     let width = filter_button_width(ui, label, dot.is_some());
     let (rect, button) = ui.allocate_exact_size(vec2(width, 30.0), Sense::click());
     button.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, label));
@@ -122,7 +122,7 @@ pub fn filter_button(ui: &mut Ui, id: egui::Id, label: &str, dot: Option<Color32
 
 /// A line of a menu where several things can be picked: a box, ticked when picked, a dot in an
 /// assistant's colour, the words, and how many apps it has, at the right.
-pub fn check_item(ui: &mut Ui, text: &str, color: Color32, count: usize, chosen: bool, dot: Option<Color32>) -> egui::Response {
+fn check_item(ui: &mut Ui, text: &str, color: Color32, count: usize, chosen: bool, dot: Option<Color32>) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 31.0), Sense::click());
     response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, chosen, text));
     let y = rect.center().y;
@@ -150,7 +150,7 @@ pub fn check_item(ui: &mut Ui, text: &str, color: Color32, count: usize, chosen:
 }
 
 /// Picks `item` in a filter, or takes it out when it was picked.
-pub fn toggle<T: PartialEq>(picked: &mut Vec<T>, item: T) {
+fn toggle<T: PartialEq>(picked: &mut Vec<T>, item: T) {
     match picked.iter().position(|other| *other == item) {
         Some(at) => drop(picked.remove(at)),
         None => picked.push(item),
@@ -158,7 +158,7 @@ pub fn toggle<T: PartialEq>(picked: &mut Vec<T>, item: T) {
 }
 
 /// An engine's state in a word, and its colour.
-pub fn engine_state(state: &str, working: bool) -> (String, Color32) {
+fn engine_state(state: &str, working: bool) -> (String, Color32) {
     match state {
         _ if working => (tr!("working"), th().jade_text),
         "ready" => (tr!("idle"), th().muted),
@@ -170,7 +170,7 @@ pub fn engine_state(state: &str, working: bool) -> (String, Color32) {
 }
 
 /// An app's state in the Details, in a word.
-pub fn state_in_details(row: &Row) -> (String, Color32) {
+fn state_in_details(row: &Row) -> (String, Color32) {
     let state = &row.state;
     match state.kind {
         StateKind::On if state.status.as_ref().is_some_and(|s| s.chats.iter().chain(s.workspaces.iter().flat_map(|w| &w.chats)).any(model::working_now)) => {
@@ -191,7 +191,8 @@ pub fn state_in_details(row: &Row) -> (String, Color32) {
 impl Panel {
     /// What runs for each app, who uses it, for how long, as which process; every action for an
     /// app in its ···.
-    pub fn details_tab(&mut self, ui: &mut Ui, rows: &[Row], overview: &Overview, busy: Option<&Busy>) {
+    pub fn details_tab(&mut self, ui: &mut Ui, now: &Now) {
+        let (rows, overview) = (&now.rows, &now.overview);
         let focus = self.details_focus.take();
         // An app opened from the overview always shows: the filters let it.
         if focus.is_some() {
@@ -223,7 +224,7 @@ impl Panel {
             let frame = if focused { frame.stroke(Stroke::new(1.5_f32, th().jade)) } else { frame };
             let shown = frame.show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                self.detail_block(ui, row, busy);
+                self.detail_block(ui, row, now);
             });
             if focused {
                 shown.response.scroll_to_me(Some(Align::TOP));
@@ -237,7 +238,7 @@ impl Panel {
         self.details_focus = Some(id.to_string());
     }
 
-    pub fn clear_details_filters(&mut self) {
+    fn clear_details_filters(&mut self) {
         self.details_search.clear();
         self.details_show.clear();
         self.details_by.clear();
@@ -246,7 +247,7 @@ impl Panel {
     /// The search, and two menus where several can be picked: the states, with how many apps each
     /// has, and the assistants using them. On one line, or the search over the menus when the
     /// window is too narrow for both.
-    pub fn details_filters(&mut self, ui: &mut Ui, present: &[&Row], overview: &Overview) {
+    fn details_filters(&mut self, ui: &mut Ui, present: &[&Row], overview: &Overview) {
         // The assistants that used an app recently; one picked that no longer has goes from the filter.
         let users: Vec<&model::Assistant> = overview.assistants.iter().filter(|assistant| !assistant.apps.is_empty()).collect();
         let key = |assistant: &model::Assistant| model::assistant_key(assistant.client, &assistant.name);
@@ -285,7 +286,8 @@ impl Panel {
             // The states.
             let id = egui::Id::new("details states");
             let button = filter_button(ui, id, &states_label, None, !states.is_empty());
-            checklist(ui, id, &button, button.rect.left_bottom() + vec2(0.0, 6.0), egui::Align2::LEFT_TOP, 230.0, |ui| {
+            let at = button.rect.left_bottom() + vec2(0.0, 6.0);
+            Popup { id, button: &button, at, pivot: egui::Align2::LEFT_TOP, width: 230.0, stays: true }.show(ui, |ui| {
                 for show in model::Show::EVERY {
                     let count = present.iter().filter(|row| model::shows(row, overview, &[show], &search, &by)).count();
                     let chosen = states.contains(&show);
@@ -308,7 +310,8 @@ impl Panel {
             let id = egui::Id::new("details assistants");
             let first = picked_users.first().map(|assistant| theme::client_color(assistant.client));
             let button = filter_button(ui, id, &users_label, first, first.is_some());
-            checklist(ui, id, &button, button.rect.left_bottom() + vec2(0.0, 6.0), egui::Align2::LEFT_TOP, 250.0, |ui| {
+            let at = button.rect.left_bottom() + vec2(0.0, 6.0);
+            Popup { id, button: &button, at, pivot: egui::Align2::LEFT_TOP, width: 250.0, stays: true }.show(ui, |ui| {
                 for assistant in &users {
                     let assistant_key = key(assistant);
                     let count = present.iter().filter(|row| model::shows(row, overview, &states, &search, std::slice::from_ref(&assistant_key))).count();
@@ -337,24 +340,24 @@ impl Panel {
         }
     }
 
-    pub fn detail_block(&mut self, ui: &mut Ui, row: &Row, busy: Option<&Busy>) {
+    fn detail_block(&mut self, ui: &mut Ui, row: &Row, now: &Now) {
         let (app, state) = (&row.app, &row.state);
-        let wait = busy.is_some_and(|b| b.app.as_deref() == Some(app.id.as_str()));
         // Narrow, the state and the ··· go on the name's line, the settings under it on lines of
         // their own, and each engine's details stack instead of standing in columns.
         let narrow = ui.available_width() < NARROW_DETAILS;
         if narrow {
-            self.detail_header_narrow(ui, row, wait, busy);
+            self.detail_header_narrow(ui, row, now);
         } else {
-            self.detail_header(ui, row, wait, busy);
+            self.detail_header(ui, row, now);
         }
         let Some(status) = &state.status else { return };
         self.engines(ui, app, status, narrow);
     }
 
     /// An app's name, its state and its ···, and its settings, in the width of a wide window.
-    pub fn detail_header(&mut self, ui: &mut Ui, row: &Row, wait: bool, busy: Option<&Busy>) {
+    fn detail_header(&mut self, ui: &mut Ui, row: &Row, now: &Now) {
         let (app, state) = (&row.app, &row.state);
+        let wait = now.busy_with(&app.id).is_some();
         ui.horizontal(|ui| {
             let (bar, _) = ui.allocate_exact_size(vec2(4.0, 30.0), Sense::hover());
             ui.painter().rect_filled(bar, CornerRadius::same(2), theme::rgb(app.color));
@@ -394,14 +397,15 @@ impl Panel {
                     }
                 });
             });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.state_and_menu(ui, row, wait, busy));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.state_and_menu(ui, row, now));
         });
     }
 
     /// The same in a narrow window: the name with the state and the ··· at the right, what the
     /// app is, then its files, its port and its server, each on a line of its own.
-    pub fn detail_header_narrow(&mut self, ui: &mut Ui, row: &Row, wait: bool, busy: Option<&Busy>) {
+    fn detail_header_narrow(&mut self, ui: &mut Ui, row: &Row, now: &Now) {
         let (app, state) = (&row.app, &row.state);
+        let wait = now.busy_with(&app.id).is_some();
         ui.horizontal_top(|ui| {
             let (bar, _) = ui.allocate_exact_size(vec2(4.0, 1.0), Sense::hover());
             ui.add_space(6.0);
@@ -413,7 +417,7 @@ impl Panel {
                     let state_width = if wait { 14.0 } else { galley(ui, &word, 13.0, th().text).size().x } + 10.0 + 34.0;
                     let name = if app.live.is_some() { tr!("{app} · in its window", app = app.name.replace(" Live", "")) } else { app.name.clone() };
                     label_up_to(ui, ui.available_width() - state_width - 8.0, words(name, 15.5, th().strong));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.state_and_menu(ui, row, wait, busy));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.state_and_menu(ui, row, now));
                 });
                 let origin = match app.origin {
                     Origin::Custom => Some(tr!("custom")),
@@ -564,10 +568,10 @@ impl Panel {
     }
 
     /// The state in a word, or a turning arc while something is under way, and the ··· at the right.
-    pub fn state_and_menu(&mut self, ui: &mut Ui, row: &Row, wait: bool, busy: Option<&Busy>) {
+    fn state_and_menu(&mut self, ui: &mut Ui, row: &Row, now: &Now) {
         ui.spacing_mut().item_spacing.x = 10.0;
-        self.app_menu(ui, row, wait || busy.is_some());
-        if wait {
+        self.app_menu(ui, row, now.working());
+        if now.busy_with(&row.app.id).is_some() {
             let (rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
             paint_turning(ui, rect.center(), 5.5, th().on);
         } else {
@@ -579,7 +583,7 @@ impl Panel {
     /// What runs for an app: the shared engine (or its window), each private one, who uses each,
     /// for how long, with how much memory, as which process, and the programs each started. In
     /// columns, or stacked on short lines in a narrow window.
-    pub fn engines(&mut self, ui: &mut Ui, app: &App, status: &crafthub::control::Status, narrow: bool) {
+    fn engines(&mut self, ui: &mut Ui, app: &App, status: &crafthub::control::Status, narrow: bool) {
         // What runs: the shared engine (or the window), each private one.
         let label = if app.live.is_some() { tr!("In the window") } else { tr!("Shared") };
         let (word, color) = engine_state(&status.engine.state, status.chats.iter().any(model::working_now));
@@ -693,7 +697,7 @@ impl Panel {
     }
 
     /// Every action for an app, in its ···.
-    pub fn app_menu(&mut self, ui: &mut Ui, row: &Row, wait: bool) {
+    fn app_menu(&mut self, ui: &mut Ui, row: &Row, wait: bool) {
         let (app, state) = (&row.app, &row.state);
         let id = egui::Id::new(("more", &app.id));
         let open = ui.memory(|memory| memory.is_popup_open(id));
@@ -707,7 +711,8 @@ impl Panel {
         let custom = app.origin == Origin::Custom;
         let live = app.live.is_some();
         let can_go_live = row.can_go_live && app.configured && app.installed() && !row.live_set_up;
-        more_menu(ui, id, &more, |ui| {
+        let at = more.rect.right_bottom() + vec2(0.0, 4.0);
+        Popup { id, button: &more, at, pivot: egui::Align2::RIGHT_TOP, width: 228.0, stays: false }.show(ui, |ui| {
             match state.kind {
                 StateKind::New => {
                     if menu_item(ui, &tr!("Add"), th().text, None, app.available()).clicked() {

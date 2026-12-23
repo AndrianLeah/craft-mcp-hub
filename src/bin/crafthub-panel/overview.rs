@@ -1,22 +1,21 @@
 //! The Overview tab: who is using what, as a map or, in a small window, as a list; under it the
 //! apps nobody is using and those the computer doesn't have.
 
-use crate::app::Panel;
+use crate::app::{Now, Panel};
 use crate::jobs::Job;
 use crate::lang;
-use crate::model::{self, Card, CardState, Overview, Problem};
-use crate::shared::{Busy, CheckResult, ClientRow, Note};
+use crate::model::{self, Card, CardState, Problem};
+use crate::shared::{ClientRow, Note};
 use crate::text::and_list;
 use crate::theme::{self, th};
 use crate::widgets::{
-    caption, dot, galley, in_the_middle, link, menu_heading, menu_item, paint_caption, paint_fold, paint_text, paint_turning, popup, put_in, words, Flat, Look,
+    caption, dot, galley, in_the_middle, link, menu_heading, menu_item, paint_caption, paint_fold, paint_text, paint_turning, put_in, words, Flat, Look, Popup,
     BODY_SIZE, SMALL_SIZE,
 };
 use crafthub::sync::lock;
 use crafthub::update_check::{self, Newer};
 use eframe::egui::epaint::CubicBezierShape;
 use eframe::egui::{self, pos2, vec2, Align, Color32, CornerRadius, FontId, Layout, Margin, Pos2, Rect, Sense, Stroke, Ui, UiBuilder};
-use std::collections::HashMap;
 
 /// How much room there is: the map needs some, below it the apps are a list.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -59,19 +58,9 @@ fn paint_activity(ui: &Ui, rect: Rect, minutes: &[u32], color: Color32) {
 }
 
 impl Panel {
-    #[allow(clippy::too_many_arguments)]
-    pub fn overview_tab(
-        &mut self,
-        ui: &mut Ui,
-        overview: &Overview,
-        loaded: bool,
-        present: bool,
-        busy: Option<&Busy>,
-        checks: &HashMap<String, CheckResult>,
-        newer: Option<&Newer>,
-        client_rows: &[ClientRow],
-    ) {
-        if !loaded {
+    pub fn overview_tab(&mut self, ui: &mut Ui, now: &Now) {
+        let overview = &now.overview;
+        if !now.loaded {
             in_the_middle(ui, 90.0, |ui| {
                 let (rect, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
                 paint_turning(ui, rect.center(), 16.0, th().jade);
@@ -81,18 +70,18 @@ impl Panel {
             return;
         }
         let room = Room::of(ui.available_width());
-        if let Some(newer) = newer {
+        if let Some(newer) = now.newer.as_ref().filter(|_| !self.newer_dismissed) {
             self.update_notice(ui, newer);
             ui.add_space(12.0);
         }
-        if !present {
+        if !now.has_apps {
             ui.label(words(tr!("Using a fork or your own build? Add it with ··· › Add a custom app."), 13.0, th().muted));
-        } else if self.first_run {
+        } else if now.first_run {
             ui.label(caption(&tr!("YOUR AI ASSISTANTS")));
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 18.0;
-                for client in client_rows.iter().filter(|c| c.enabled || c.found) {
+                for client in now.clients.iter().filter(|c| c.enabled || c.found) {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 7.0;
                         dot(ui, theme::client_color(Some(client.id)), false);
@@ -103,22 +92,22 @@ impl Panel {
         } else if room == Room::Small {
             ui.label(caption(&tr!("APPS IN USE")));
             ui.add_space(2.0);
-            self.legend(ui, overview, busy.is_some());
+            self.legend(ui, now);
             for card in &overview.in_use {
                 let width = ui.available_width();
-                self.app_card(ui, card, width, room, busy, checks);
+                self.app_card(ui, card, width, room, now);
                 ui.add_space(CARD_GAP);
             }
             if overview.in_use.is_empty() {
                 ui.label(words(tr!("No chat is working in an app right now."), 13.0, th().muted));
             }
         } else {
-            self.map(ui, overview, room, busy, checks);
+            self.map(ui, now, room);
         }
         // The apps not in use, by what they wait for, each group in alphabetical order: only the
         // ready ones start when a chat needs them.
         let columns = if room == Room::Small { 1 } else { 3 };
-        for (heading, cards) in model::waiting_groups(overview, self.first_run) {
+        for (heading, cards) in model::waiting_groups(overview, now.first_run) {
             ui.add_space(18.0);
             ui.label(caption(&heading));
             ui.add_space(4.0);
@@ -128,19 +117,20 @@ impl Panel {
                 for (i, card) in line.iter().enumerate() {
                     let place = Rect::from_min_size(pos2(row.left() + i as f32 * (width + 12.0), row.top()), vec2(width, 56.0));
                     let mut cell = ui.new_child(UiBuilder::new().max_rect(place));
-                    self.waiting_card(&mut cell, card, width, busy);
+                    self.waiting_card(&mut cell, card, width, now);
                 }
                 ui.add_space(10.0);
             }
         }
         if !overview.not_installed.is_empty() {
             ui.add_space(14.0);
-            self.not_installed(ui, overview, busy.is_some(), present);
+            self.not_installed(ui, now);
         }
     }
 
     /// Who is using what: the assistants, the hub, the apps in use, one line per chat.
-    fn map(&mut self, ui: &mut Ui, overview: &Overview, room: Room, busy: Option<&Busy>, checks: &HashMap<String, CheckResult>) {
+    fn map(&mut self, ui: &mut Ui, now: &Now, room: Room) {
+        let overview = &now.overview;
         let width = ui.available_width();
         let (assistant_width, app_width) = match room {
             Room::Wide => (236.0, (width * 0.45).min(620.0)),
@@ -257,7 +247,7 @@ impl Panel {
                 hovered = Some(key(assistant.client, &assistant.name));
             }
             let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-            self.assistant_menu(ui, assistant, &response, response.rect.right_top() + vec2(8.0, 0.0), busy.is_some());
+            self.assistant_menu(ui, assistant, &response, response.rect.right_top() + vec2(8.0, 0.0), now);
         }
         if ui.rect_contains_pointer(area) || hovered.is_some() {
             self.focus = hovered;
@@ -271,13 +261,13 @@ impl Panel {
         let mut place = ui.new_child(UiBuilder::new().max_rect(add_rect));
         let add = place.add(add_assistant_link()).on_hover_cursor(egui::CursorIcon::PointingHand);
         add.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Link, true, tr!("+ Add an assistant")));
-        self.add_assistant_menu(&mut place, &add, busy.is_some());
+        self.add_assistant_menu(&mut place, &add, now);
 
         // The apps in use.
         for (i, card) in cards.iter().enumerate() {
             let rect = card_rect(i);
             let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
-            self.app_card(&mut child, card, rect.width(), room, busy, checks);
+            self.app_card(&mut child, card, rect.width(), room, now);
         }
         if cards.is_empty() {
             let rect = Rect::from_min_size(pos2(app_x, area.top() + 20.0), vec2(app_width, height - 40.0));
@@ -294,7 +284,7 @@ impl Panel {
 
     /// An assistant's menu, opened from it on the map or in the list: the apps it works in, and
     /// taking the apps out of it.
-    fn assistant_menu(&mut self, ui: &mut Ui, assistant: &model::Assistant, button: &egui::Response, at: Pos2, busy: bool) {
+    fn assistant_menu(&mut self, ui: &mut Ui, assistant: &model::Assistant, button: &egui::Response, at: Pos2, now: &Now) {
         let id = egui::Id::new(("assistant", model::assistant_key(assistant.client, &assistant.name))).with("menu");
         if button.clicked() {
             ui.memory_mut(|memory| memory.toggle_popup(id));
@@ -302,7 +292,7 @@ impl Panel {
         let in_apps = and_list(&assistant.apps.iter().map(String::as_str).collect::<Vec<_>>());
         let client = assistant.client;
         let name = assistant.name.clone();
-        popup(ui, id, button, at, egui::Align2::LEFT_TOP, 300.0, |ui| {
+        Popup { id, button, at, pivot: egui::Align2::LEFT_TOP, width: 300.0, stays: false }.show(ui, |ui| {
             menu_heading(ui, &name.to_uppercase());
             let said = if in_apps.is_empty() { tr!("Not working in an app now.") } else { tr!("Working in {apps}.", apps = in_apps) };
             ui.horizontal(|ui| {
@@ -313,7 +303,7 @@ impl Panel {
             if let Some(id) = client {
                 ui.separator();
                 let note = tr!("its chats lose them; nothing else changes");
-                if menu_item(ui, &tr!("Take the apps out of {client}", client = name), th().red_text, Some(&note), !busy).clicked() {
+                if menu_item(ui, &tr!("Take the apps out of {client}", client = name), th().red_text, Some(&note), !now.working()).clicked() {
                     self.send(Job::SetClient(id, false));
                 }
             }
@@ -321,11 +311,11 @@ impl Panel {
     }
 
     /// The assistants' colours, for the list in a narrow window; a click on one opens its menu.
-    fn legend(&mut self, ui: &mut Ui, overview: &Overview, busy: bool) {
+    fn legend(&mut self, ui: &mut Ui, now: &Now) {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(14.0, 6.0);
             // Each one sized before it is placed, so the line can move it whole to the next row.
-            for assistant in &overview.assistants {
+            for assistant in &now.overview.assistants {
                 let width = 10.0 + 6.0 + galley(ui, &assistant.name, 13.0, th().text).size().x;
                 let (rect, response) = ui.allocate_exact_size(vec2(width, 18.0), Sense::click());
                 response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &assistant.name));
@@ -333,26 +323,26 @@ impl Panel {
                 ui.painter().circle_filled(pos2(rect.left() + 5.0, rect.center().y), 4.5, theme::client_color(assistant.client));
                 paint_text(ui, pos2(rect.left() + 16.0, rect.center().y), &assistant.name, 13.0, color, width - 15.0);
                 let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-                self.assistant_menu(ui, assistant, &response, response.rect.left_bottom() + vec2(0.0, 6.0), busy);
+                self.assistant_menu(ui, assistant, &response, response.rect.left_bottom() + vec2(0.0, 6.0), now);
             }
             // Whole, on the next line when it doesn't fit after the last assistant.
             let add = ui.add(add_assistant_link()).on_hover_cursor(egui::CursorIcon::PointingHand);
             add.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Link, true, tr!("+ Add an assistant")));
-            self.add_assistant_menu(ui, &add, busy);
+            self.add_assistant_menu(ui, &add, now);
         });
         ui.add_space(6.0);
     }
 
     /// The other AI clients the hub knows, those on this computer first, and the way to one it
     /// doesn't.
-    fn add_assistant_menu(&mut self, ui: &mut Ui, button: &egui::Response, busy: bool) {
+    fn add_assistant_menu(&mut self, ui: &mut Ui, button: &egui::Response, now: &Now) {
         let id = egui::Id::new("add an assistant");
         if button.clicked() {
             ui.memory_mut(|memory| memory.toggle_popup(id));
         }
-        let clients = lock(&self.shared).clients.clone();
-        let (found, missing): (Vec<&ClientRow>, Vec<&ClientRow>) = clients.iter().filter(|c| !c.enabled).partition(|c| c.found);
-        popup(ui, id, button, button.rect.right_top() + vec2(10.0, -4.0), egui::Align2::LEFT_BOTTOM, 320.0, |ui| {
+        let (found, missing): (Vec<&ClientRow>, Vec<&ClientRow>) = now.clients.iter().filter(|c| !c.enabled).partition(|c| c.found);
+        let at = button.rect.right_top() + vec2(10.0, -4.0);
+        Popup { id, button, at, pivot: egui::Align2::LEFT_BOTTOM, width: 320.0, stays: false }.show(ui, |ui| {
             for (heading, list) in [(tr!("ON THIS COMPUTER"), &found), (tr!("NOT FOUND ON THIS COMPUTER"), &missing)] {
                 if list.is_empty() {
                     continue;
@@ -364,7 +354,7 @@ impl Panel {
                     } else {
                         tr!("Register the apps that are on with {client}", client = client.name)
                     };
-                    if menu_item(ui, client.name, th().text, Some(&client.file), !busy).on_hover_text(hover).clicked() {
+                    if menu_item(ui, client.name, th().text, Some(&client.file), !now.working()).on_hover_text(hover).clicked() {
                         self.send(Job::SetClient(client.id, true));
                     }
                 }
@@ -383,7 +373,7 @@ impl Panel {
 
     /// An app in use: its state and activity, or what is wrong with its one fix. A click on it
     /// opens its details.
-    fn app_card(&mut self, ui: &mut Ui, card: &Card, width: f32, room: Room, busy: Option<&Busy>, checks: &HashMap<String, CheckResult>) {
+    fn app_card(&mut self, ui: &mut Ui, card: &Card, width: f32, room: Room, now: &Now) {
         let (rect, response) = ui.allocate_exact_size(vec2(width, CARD_HEIGHT), Sense::click());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &card.name));
         let fill = match card.problem {
@@ -395,7 +385,7 @@ impl Panel {
         let bar = Rect::from_center_size(pos2(rect.left() + 16.0, rect.center().y), vec2(4.0, 30.0));
         ui.painter().rect_filled(bar, CornerRadius::same(2), theme::rgb(card.color));
         let text_x = rect.left() + 30.0;
-        let working_on = busy.filter(|b| b.app.as_deref() == Some(card.id.as_str()));
+        let working_on = now.busy_with(&card.id);
         // Its fix, or the library's Release, or the activity graph, at the right.
         let mut right = rect.right() - 14.0;
         if working_on.is_none() {
@@ -436,7 +426,7 @@ impl Panel {
                 }
             }
             x = said.right();
-        } else if let Some(check) = checks.get(&card.id) {
+        } else if let Some(check) = now.checks.get(&card.id) {
             let color = if check.ok { th().jade_text } else { th().red_text };
             let mark = if check.ok { "✓" } else { "×" };
             let said = paint_text(ui, pos2(x, line_y), &format!("{mark} {}", check.short), 12.5, color, room_for_text);
@@ -470,15 +460,15 @@ impl Panel {
     }
 
     /// An app that isn't in use: its state, and its one button when it needs one.
-    fn waiting_card(&mut self, ui: &mut Ui, card: &Card, width: f32, busy: Option<&Busy>) {
+    fn waiting_card(&mut self, ui: &mut Ui, card: &Card, width: f32, now: &Now) {
         let (rect, response) = ui.allocate_exact_size(vec2(width, 56.0), Sense::click());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &card.name));
         ui.painter().rect_filled(rect, CornerRadius::same(12), if response.hovered() { th().popup } else { th().surface });
         let bar = Rect::from_center_size(pos2(rect.left() + 16.0, rect.center().y), vec2(4.0, 26.0));
         ui.painter().rect_filled(bar, CornerRadius::same(2), theme::rgb(card.color).gamma_multiply(0.8));
-        let working_on = busy.filter(|b| b.app.as_deref() == Some(card.id.as_str()));
+        let working_on = now.busy_with(&card.id);
         let action = match card.state {
-            CardState::New => Some((tr!("Add"), if self.first_run { Look::Outline } else { Look::Primary }, Job::Add(card.id.clone()))),
+            CardState::New => Some((tr!("Add"), if now.first_run { Look::Outline } else { Look::Primary }, Job::Add(card.id.clone()))),
             CardState::Off | CardState::Elsewhere => Some((tr!("Turn on"), Look::Outline, Job::TurnOn(card.id.clone()))),
             // A ready app can be turned off at once; a plain button, as it isn't something to do.
             CardState::Ready | CardState::Starting => Some((tr!("Turn off"), Look::Plain, Job::TurnOff(card.id.clone()))),
@@ -489,7 +479,7 @@ impl Panel {
             let button = Flat::new(label, look).height(28.0);
             let size = vec2(ui.painter().layout_no_wrap(button.text.clone(), FontId::proportional(BODY_SIZE), th().text).size().x + 24.0, 28.0);
             let at = Rect::from_min_size(pos2(right - size.x, rect.center().y - 14.0), size);
-            if put_in(ui, at, button, busy.is_none()).clicked() {
+            if put_in(ui, at, button, !now.working()).clicked() {
                 self.send(job);
             }
             right = at.left() - 8.0;
@@ -523,7 +513,8 @@ impl Panel {
 
     /// The apps the computer doesn't have, folded away. With no app on the computer at all, the band
     /// already offers to look in a folder, so it isn't offered again here.
-    fn not_installed(&mut self, ui: &mut Ui, overview: &Overview, working: bool, present: bool) {
+    fn not_installed(&mut self, ui: &mut Ui, now: &Now) {
+        let overview = &now.overview;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
             let heading = tr!("Not installed ({n})", n = overview.not_installed.len());
@@ -539,7 +530,7 @@ impl Panel {
             // and the links' are longer in some languages.
             let hint = tr!("They show up here as soon as you install them.");
             let mut shown = vec![tr!("Refresh the list")];
-            if present {
+            if now.has_apps {
                 shown.push(tr!("Look in a folder…"));
             }
             let links: f32 = shown.iter().map(|text| galley(ui, text, 12.5, th().text).size().x).sum::<f32>() + 14.0 * (shown.len() - 1) as f32;
@@ -548,12 +539,12 @@ impl Panel {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 14.0;
-                let refresh = link(ui, words(tr!("Refresh the list"), 12.5, th().jade_text), !working);
+                let refresh = link(ui, words(tr!("Refresh the list"), 12.5, th().jade_text), !now.working());
                 if refresh.on_hover_text(tr!("Fetch the launcher's current list of apps from getartcraft.com")).clicked() {
                     self.send(Job::UpdateCatalog);
                 }
-                if present {
-                    let elsewhere = link(ui, words(tr!("Look in a folder…"), 12.5, th().jade_text), !working);
+                if now.has_apps {
+                    let elsewhere = link(ui, words(tr!("Look in a folder…"), 12.5, th().jade_text), !now.working());
                     if elsewhere.on_hover_text(tr!("For portable apps, or apps installed somewhere else")).clicked() {
                         self.open_app_folders();
                     }

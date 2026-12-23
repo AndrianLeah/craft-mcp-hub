@@ -1,17 +1,15 @@
 //! The jade band on top: the hub's name, the tabs and the hub's menu, then what is happening in
 //! words and in numbers.
 
-use crate::app::{Panel, Tab};
+use crate::app::{Now, Panel, Tab};
 use crate::forms::CustomForm;
 use crate::jobs::Job;
 use crate::lang;
 use crate::model::{self, Overview};
-use crate::shared::{Busy, ClientRow};
 use crate::text::{apps, home_as_tilde};
 use crate::theme::{self, th};
-use crate::widgets::{galley, menu_heading, menu_item, paint_more, paint_turning, popup, words, Flat, Look};
+use crate::widgets::{galley, menu_heading, menu_item, paint_more, paint_turning, words, Flat, Look, Popup};
 use crate::windows::Window;
-use crafthub::sync::lock;
 use crafthub::uninstall;
 use eframe::egui::{self, pos2, vec2, Align, Color32, CornerRadius, FontId, Layout, Margin, Rect, Sense, Ui, UiBuilder};
 
@@ -19,7 +17,7 @@ const LAUNCHER_URL: &str = "https://getartcraft.com";
 
 /// The numbers on the band: apps working, chats, and what needs the person. Measured, then
 /// placed against the right edge of where they go, or the left when they sit under the headline.
-pub fn figures_row(ui: &mut Ui, overview: &Overview, small: bool, right_aligned: bool) {
+fn figures_row(ui: &mut Ui, overview: &Overview, small: bool, right_aligned: bool) {
     let number_size = if small { 26.0 } else { 30.0 };
     let gap = if small { 16.0 } else { 20.0 };
     let mut parts: Vec<(String, String, Option<Color32>)> =
@@ -72,14 +70,12 @@ const TABS_WIDTH: f32 = 2.0 * TAB_WIDTH + 2.0 + 4.0;
 impl Panel {
     /// The jade band: the hub's name, the tabs and the menu, then what is happening in words and
     /// in numbers.
-    #[allow(clippy::too_many_arguments)]
-    pub fn band(&mut self, ui: &mut Ui, overview: &Overview, loaded: bool, present: bool, new_apps: usize, busy: Option<&Busy>, client_rows: &[ClientRow]) {
+    pub fn band(&mut self, ui: &mut Ui, now: &Now) {
         let small = ui.available_width() < 600.0;
         // A low window: the band gives up its numbers when they would go under the words (the
         // words say the same), so the apps keep most of the window.
         let short = ui.ctx().screen_rect().height() < 560.0;
-        let working = busy.is_some();
-        let tabs = loaded && present;
+        let tabs = now.loaded && now.has_apps;
         // The tabs sit by the hub's name whenever they fit there, measured, and under the words
         // only when they don't.
         let top_row = 30.0 + galley(ui, "Craft MCP Hub", 14.5, theme::INK).size().x + 6.0 + TABS_WIDTH + 32.0 + 4.0 * 10.0;
@@ -94,25 +90,25 @@ impl Panel {
                 ui.add_space(6.0);
                 self.tabs(ui);
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.hub_menu(ui, new_apps, loaded, working));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.hub_menu(ui, now));
         });
         ui.add_space(16.0);
-        let headline = if !loaded {
+        let headline = if !now.loaded {
             tr!("Looking for the ArtCraft apps on this computer…")
-        } else if !present {
+        } else if !now.has_apps {
             tr!("No ArtCraft apps on this computer yet")
-        } else if self.first_run {
-            tr!("Found {apps} on this computer", apps = apps(new_apps))
+        } else if now.first_run {
+            tr!("Found {apps} on this computer", apps = apps(now.new_apps))
         } else {
-            model::headline(overview)
+            model::headline(&now.overview)
         };
-        let figures = loaded && present && !self.first_run;
+        let figures = tabs && !now.first_run;
         let stacked = ui.available_width() < 760.0;
         let hero = |panel: &mut Panel, ui: &mut Ui| {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 6.0;
                 ui.add(egui::Label::new(words(headline.clone(), if small { 23.0 } else { 28.0 }, theme::INK)).wrap());
-                if let Some(busy) = busy {
+                if let Some(busy) = &now.busy {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         let (rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
@@ -122,8 +118,8 @@ impl Panel {
                             ui.label(words(tr!("{step} of {total}", step = step, total = of), 13.5, theme::BAND_TEXT));
                         }
                     });
-                } else if !loaded {
-                } else if !present {
+                } else if !now.loaded {
+                } else if !now.has_apps {
                     ui.add(
                         egui::Label::new(words(
                             tr!("Install one with the ArtCraft launcher: it shows up here by itself, ready to set up."),
@@ -138,23 +134,23 @@ impl Panel {
                         if ui.add(Flat::new(tr!("Get the ArtCraft launcher"), Look::Ink)).on_hover_text(LAUNCHER_URL).clicked() {
                             ui.ctx().open_url(egui::OpenUrl::new_tab(LAUNCHER_URL));
                         }
-                        if ui.add_enabled(!working, Flat::new(tr!("Look again"), Look::OnBand)).clicked() {
+                        if ui.add(Flat::new(tr!("Look again"), Look::OnBand)).clicked() {
                             panel.send(Job::LookAgain);
                         }
-                        let elsewhere = ui.add_enabled(!working, Flat::new(tr!("Look in a folder…"), Look::OnBand));
+                        let elsewhere = ui.add(Flat::new(tr!("Look in a folder…"), Look::OnBand));
                         if elsewhere.on_hover_text(tr!("For portable apps, or apps installed somewhere else")).clicked() {
                             panel.open_app_folders();
                         }
                     });
-                } else if panel.first_run {
+                } else if now.first_run {
                     ui.add(egui::Label::new(words(tr!("Set them all up in one go, or add them one by one below."), 13.5, theme::BAND_TEXT)).wrap());
                     ui.add_space(4.0);
                     let set_up = Flat::new(tr!("Set up everything"), Look::Ink);
-                    if ui.add_enabled(!working, set_up).on_hover_text(tr!("Add and turn on every app found")).clicked() {
+                    if ui.add(set_up).on_hover_text(tr!("Add and turn on every app found")).clicked() {
                         panel.send(Job::SetUpNew);
                     }
                 } else {
-                    ui.add(egui::Label::new(words(model::in_words(overview), 13.5, theme::BAND_TEXT)).wrap());
+                    ui.add(egui::Label::new(words(model::in_words(&now.overview), 13.5, theme::BAND_TEXT)).wrap());
                 }
             });
         };
@@ -167,24 +163,23 @@ impl Panel {
             let height = words_side.min_rect().height().max(52.0);
             let right = Rect::from_min_max(pos2(full.right() - numbers, full.top()), pos2(full.right(), full.top() + height));
             let mut numbers_side = ui.new_child(UiBuilder::new().max_rect(right).layout(Layout::right_to_left(Align::Center)));
-            figures_row(&mut numbers_side, overview, small, true);
+            figures_row(&mut numbers_side, &now.overview, small, true);
             ui.allocate_rect(Rect::from_min_size(full.min, vec2(full.width(), height)), Sense::hover());
         } else {
             hero(self, ui);
             if figures && !short {
                 ui.add_space(14.0);
-                figures_row(ui, overview, small, false);
+                figures_row(ui, &now.overview, small, false);
             }
         }
         if tabs && !tabs_on_top {
             ui.add_space(12.0);
             self.tabs(ui);
         }
-        let _ = client_rows;
     }
 
     /// Overview | Details: the same size and place either way; the open one is ivory.
-    pub fn tabs(&mut self, ui: &mut Ui) {
+    fn tabs(&mut self, ui: &mut Ui) {
         egui::Frame::new().fill(theme::BAND_SOFT).corner_radius(10).inner_margin(Margin::same(2)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
@@ -210,7 +205,8 @@ impl Panel {
     }
 
     /// The hub's own ⋯: what acts on every app, a custom app, the language and theme, uninstalling.
-    pub fn hub_menu(&mut self, ui: &mut Ui, new_apps: usize, loaded: bool, working: bool) {
+    fn hub_menu(&mut self, ui: &mut Ui, now: &Now) {
+        let (free, loaded) = (!now.working(), now.loaded);
         let id = egui::Id::new("hub menu");
         let open = ui.memory(|memory| memory.is_popup_open(id));
         let (rect, button) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
@@ -228,29 +224,30 @@ impl Panel {
         if button.clicked() {
             ui.memory_mut(|memory| memory.toggle_popup(id));
         }
-        let rows = lock(&self.shared).rows.clone();
-        let (any_added, any_on) = (rows.iter().any(|row| row.app.configured && row.app.installed()), rows.iter().any(|row| row.state.is_on()));
-        popup(ui, id, &button, button.rect.right_bottom() + vec2(0.0, 6.0), egui::Align2::RIGHT_TOP, 290.0, |ui| {
-            if new_apps > 0 && menu_item(ui, &tr!("Set up new apps ({n})", n = new_apps), th().text, None, !working).clicked() {
+        let any_added = now.rows.iter().any(|row| row.app.configured && row.app.installed());
+        let any_on = now.rows.iter().any(|row| row.state.is_on());
+        let at = button.rect.right_bottom() + vec2(0.0, 6.0);
+        Popup { id, button: &button, at, pivot: egui::Align2::RIGHT_TOP, width: 290.0, stays: false }.show(ui, |ui| {
+            if now.new_apps > 0 && menu_item(ui, &tr!("Set up new apps ({n})", n = now.new_apps), th().text, None, free).clicked() {
                 self.send(Job::SetUpNew);
             }
-            if menu_item(ui, &tr!("Turn all on"), th().text, None, !working && any_added).clicked() {
+            if menu_item(ui, &tr!("Turn all on"), th().text, None, free && any_added).clicked() {
                 self.send(Job::AllOn);
             }
-            if menu_item(ui, &tr!("Turn all off"), th().text, None, !working && any_on).clicked() {
+            if menu_item(ui, &tr!("Turn all off"), th().text, None, free && any_on).clicked() {
                 self.send(Job::AllOff);
             }
             let note = tr!("a full round trip through every app that is on");
-            if menu_item(ui, &tr!("Check all"), th().text, Some(&note), !working && any_on).clicked() {
+            if menu_item(ui, &tr!("Check all"), th().text, Some(&note), free && any_on).clicked() {
                 self.send(Job::CheckAll);
             }
             ui.separator();
             let note = tr!("a fork or your own build");
-            if menu_item(ui, &tr!("Add a custom app…"), th().text, Some(&note), !working && loaded).clicked() {
+            if menu_item(ui, &tr!("Add a custom app…"), th().text, Some(&note), free && loaded).clicked() {
                 self.window = Some(Window::Custom(CustomForm::default()));
             }
             let note = tr!("for portable apps, or apps installed somewhere else");
-            if menu_item(ui, &tr!("Where to look for apps…"), th().text, Some(&note), !working && loaded).clicked() {
+            if menu_item(ui, &tr!("Where to look for apps…"), th().text, Some(&note), free && loaded).clicked() {
                 self.open_app_folders();
             }
             ui.separator();
@@ -284,7 +281,7 @@ impl Panel {
             }
             ui.separator();
             let note = tr!("shows what it will do and asks first");
-            if menu_item(ui, &tr!("Uninstall…"), th().red_text, Some(&note), !working).clicked() {
+            if menu_item(ui, &tr!("Uninstall…"), th().red_text, Some(&note), free).clicked() {
                 self.window = Some(Window::Uninstall(uninstall::summary(), uninstall::plan()));
             }
             ui.separator();

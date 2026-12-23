@@ -1,8 +1,8 @@
 //! The panel itself: what it keeps from one frame to the next, and how a frame is put together.
 
 use crate::jobs::Job;
-use crate::model;
-use crate::shared::Shared;
+use crate::model::{self, Overview};
+use crate::shared::{Busy, CheckResult, ClientRow, Note, Row, Shared};
 use crate::theme::{self, th};
 use crate::widgets::style_panel;
 use crate::windows::Window;
@@ -11,7 +11,7 @@ use crate::{demo, lang};
 use crafthub::config::Config;
 use crafthub::hub::StateKind;
 use crafthub::sync::lock;
-use crafthub::update_check;
+use crafthub::update_check::{self, Newer};
 use eframe::egui::{self, Margin};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -25,6 +25,61 @@ use std::time::{Duration, Instant};
 pub enum Tab {
     Overview,
     Details,
+}
+
+/// How things are now, for one frame: read once, so all of it agrees.
+pub struct Now {
+    pub rows: Vec<Row>,
+    pub clients: Vec<ClientRow>,
+    pub overview: Overview,
+    /// The apps were looked for: until then there is nothing to say about them.
+    pub loaded: bool,
+    /// There is an app on this computer.
+    pub has_apps: bool,
+    /// How many of them were never added to the hub.
+    pub new_apps: usize,
+    /// The first run: apps found, none added yet. One button then sets them all up, and the rows'
+    /// Add buttons step back to an outline.
+    pub first_run: bool,
+    /// The job under way.
+    pub busy: Option<Busy>,
+    pub note: Option<Note>,
+    /// What Check all found, by app, for as long as it is news.
+    pub checks: HashMap<String, CheckResult>,
+    pub newer: Option<Newer>,
+}
+
+impl Now {
+    fn of(shared: &Mutex<Shared>) -> Now {
+        let mut shared = lock(shared);
+        shared.checks.retain(|_, check| check.at.elapsed() < Duration::from_secs(90));
+        let (rows, clients) = (shared.rows.clone(), shared.clients.clone());
+        let new_apps = rows.iter().filter(|row| model::present(row) && row.state.kind == StateKind::New).count();
+        Now {
+            overview: model::overview(&rows, &clients),
+            loaded: shared.loaded,
+            has_apps: rows.iter().any(model::present),
+            new_apps,
+            // Not even one added and uninstalled since.
+            first_run: shared.loaded && new_apps >= 2 && rows.iter().all(|row| !row.app.configured),
+            busy: shared.busy.clone(),
+            note: shared.note.clone(),
+            checks: shared.checks.clone(),
+            newer: shared.newer.clone(),
+            rows,
+            clients,
+        }
+    }
+
+    /// A job is under way: what starts another waits.
+    pub fn working(&self) -> bool {
+        self.busy.is_some()
+    }
+
+    /// The job under way, when it is on this app.
+    pub fn busy_with(&self, app: &str) -> Option<&Busy> {
+        self.busy.as_ref().filter(|busy| busy.app.as_deref() == Some(app))
+    }
 }
 
 /// The panel: what it shows, and what the person has open in it.
@@ -58,9 +113,6 @@ pub struct Panel {
     pub languages: Vec<lang::Language>,
     /// The new-version notice was put away until the panel is next opened.
     pub newer_dismissed: bool,
-    /// The first run: apps found, none added yet. One button then sets them all up, and the rows'
-    /// Add buttons step back to an outline.
-    pub first_run: bool,
     /// The apps that aren't installed are unfolded, and all of them are listed.
     pub absent_open: bool,
     pub absent_all: bool,
@@ -135,7 +187,6 @@ impl Panel {
             show_report: false,
             languages: lang::available(),
             newer_dismissed: false,
-            first_run: false,
             absent_open: false,
             absent_all: false,
             demo: scene.is_some(),
@@ -194,37 +245,26 @@ impl Panel {
     /// One frame of the panel.
     pub fn draw(&mut self, ctx: &egui::Context) {
         theme::follow(ctx);
-        let (rows, loaded, client_rows, note, busy, checks) = {
-            let mut shared = lock(&self.shared);
-            shared.checks.retain(|_, check| check.at.elapsed() < Duration::from_secs(90));
-            (shared.rows.clone(), shared.loaded, shared.clients.clone(), shared.note.clone(), shared.busy.clone(), shared.checks.clone())
-        };
-        let new_apps = rows.iter().filter(|r| model::present(r) && r.state.kind == StateKind::New).count();
-        // The first run: apps found, and none added yet (not even one uninstalled since).
-        self.first_run = loaded && new_apps >= 2 && rows.iter().all(|row| !row.app.configured);
-        let overview = model::overview(&rows, &client_rows);
-        let newer = if self.newer_dismissed { None } else { lock(&self.shared).newer.clone() };
-        let has_apps = rows.iter().any(model::present);
-
+        let now = Now::of(&self.shared);
         let small = ctx.screen_rect().width() < 600.0;
         let (side, top) = if small { (16, 14) } else { (24, 16) };
         let band = egui::Frame::new().fill(theme::JADE).inner_margin(Margin { left: side, right: side, top, bottom: if small { 18 } else { 24 } });
-        egui::TopBottomPanel::top("band").frame(band).show(ctx, |ui| self.band(ui, &overview, loaded, has_apps, new_apps, busy.as_ref(), &client_rows));
+        egui::TopBottomPanel::top("band").frame(band).show(ctx, |ui| self.band(ui, &now));
 
         let body = egui::Frame::new().fill(th().window).inner_margin(Margin { left: side, right: side, top: 20, bottom: 12 });
         egui::CentralPanel::default().frame(body).show(ctx, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 match self.tab {
-                    Tab::Details if loaded && has_apps => self.details_tab(ui, &rows, &overview, busy.as_ref()),
-                    _ => self.overview_tab(ui, &overview, loaded, has_apps, busy.as_ref(), &checks, newer.as_ref(), &client_rows),
+                    Tab::Details if now.loaded && now.has_apps => self.details_tab(ui, &now),
+                    _ => self.overview_tab(ui, &now),
                 }
                 ui.add_space(30.0);
             });
         });
 
-        self.note(ctx, note.as_ref());
-        self.windows(ctx, busy.is_some());
-        self.take_screenshot(ctx, self.demo || (loaded && busy.is_none()));
+        self.note(ctx, now.note.as_ref());
+        self.windows(ctx, now.working());
+        self.take_screenshot(ctx, self.demo || (now.loaded && !now.working()));
     }
 }
 
