@@ -147,9 +147,46 @@ impl Format {
         self.took(changed, key, app, |server| server.is_none())
     }
 
+    /// Whether the file has `key`, with servers under it or none.
+    pub(super) fn has(self, text: &str, key: &str) -> bool {
+        let text = files::without_bom(text);
+        match self {
+            Format::Json | Format::Jsonc => times(text, key) > 0,
+            Format::Toml => text.parse::<toml_edit::DocumentMut>().is_ok_and(|doc| doc.contains_key(key)),
+        }
+    }
+
+    /// The text without `key` and all that is under it; `None` when it can't be parsed.
+    pub(super) fn without(self, text: &str, key: &str) -> Option<String> {
+        let plain = files::without_bom(text);
+        match self {
+            Format::Json => {
+                let mut root: Value = serde_json::from_str(plain).ok()?;
+                root.as_object_mut()?.shift_remove(key);
+                write_json(plain, &root).ok()
+            }
+            Format::Jsonc => {
+                let root = jsonc_parser::cst::CstRootNode::parse(plain, &jsonc_options()).ok()?;
+                root.object_value()?.get(key)?.remove();
+                Some(root.to_string())
+            }
+            Format::Toml => {
+                let mut doc = plain.parse::<toml_edit::DocumentMut>().ok()?;
+                doc.remove(key);
+                Some(with_line_endings_of(plain, &doc.to_string()))
+            }
+        }
+    }
+
+    /// Whether there is nothing in the file, not even a comment.
+    pub(super) fn is_blank(self, text: &str) -> bool {
+        let text: String = files::without_bom(text).split_whitespace().collect();
+        text.is_empty() || (self != Format::Toml && text == "{}")
+    }
+
     fn change(self, text: &str, key: &str, change: impl FnOnce(&mut dyn Entries)) -> Result<String, String> {
         let plain = files::without_bom(text);
-        if self != Format::Toml && twice(plain, key) {
+        if self != Format::Toml && times(plain, key) > 1 {
             return Err(format!("has `{key}` in it twice"));
         }
         match self {
@@ -222,7 +259,11 @@ fn change_json(text: &str, key: &str, change: impl FnOnce(&mut dyn Entries)) -> 
         .as_object_mut()
         .ok_or_else(|| format!("has a `{key}` that is not an object"))?;
     change(servers);
+    write_json(text, &root)
+}
 
+/// The value as JSON, written the way `text` is.
+fn write_json(text: &str, root: &Value) -> Result<String, String> {
     let mut out = Vec::new();
     let formatter = serde_json::ser::PrettyFormatter::with_indent(indent_of(text).as_bytes());
     root.serialize(&mut serde_json::Serializer::with_formatter(&mut out, formatter)).map_err(|e| e.to_string())?;
@@ -274,13 +315,13 @@ fn read_jsonc(text: &str, key: &str) -> Option<Servers> {
     }
 }
 
-/// Whether a JSON file has `key` twice, as a merge or a paste may leave it. A client goes by the last
-/// one, and a change could go to the other or drop it.
-fn twice(text: &str, key: &str) -> bool {
+/// How many times a JSON file has `key`: twice, when a merge or a paste left it so. A client goes by
+/// the last one, and a change could go to the other or drop it.
+fn times(text: &str, key: &str) -> usize {
     let root = jsonc_parser::cst::CstRootNode::parse(text, &jsonc_options()).ok();
     let properties = root.and_then(|root| root.object_value()).map(|object| object.properties()).unwrap_or_default();
     let named = |property: &jsonc_parser::cst::CstObjectProp| property.name().and_then(|name| name.decoded_value().ok()).is_some_and(|name| name == key);
-    properties.iter().filter(|property| named(property)).count() > 1
+    properties.iter().filter(|property| named(property)).count()
 }
 
 /// Changes the servers under `key` in the file's syntax tree, so that only the entry it touches is
@@ -537,6 +578,27 @@ pub(super) mod tests {
                 assert_eq!(format.remove(&with_ours, "servers", "figcraft").unwrap(), before, "{format}");
             }
         }
+    }
+
+    /// A file that had no servers gets the key for them with the first one, and is the same as before
+    /// without it.
+    #[test]
+    fn the_key_added_for_the_servers_can_be_taken_out() {
+        let json = "{\n  \"model\": \"x\"\n}\n";
+        let jsonc = "// mine\n{\n  \"model\": \"x\" // the model\n}\n";
+        let toml = "# mine\nmodel = \"x\"  # the model\n";
+        for (format, text) in [(Format::Json, json), (Format::Jsonc, jsonc), (Format::Toml, toml), (Format::Json, ""), (Format::Jsonc, ""), (Format::Toml, "")]
+        {
+            for before in [text.to_string(), text.replace('\n', "\r\n")] {
+                let with_it = format.set(&before, "servers", &bridge("figcraft"), Shape::Plain).unwrap();
+                assert!(!format.has(&before, "servers") && format.has(&with_it, "servers"), "{format}: {with_it}");
+                let emptied = format.remove(&with_it, "servers", "figcraft").unwrap();
+                let without = format.without(&emptied, "servers").unwrap();
+                assert_eq!(format.is_blank(&without), text.is_empty(), "{format}: {without:?}");
+                assert!(text.is_empty() || without == before, "{format}: {without:?}");
+            }
+        }
+        assert!(!Format::Jsonc.is_blank("{} // mine") && !Format::Toml.is_blank("# mine"));
     }
 
     /// A merge or a paste left the servers' key, or a server, in the file twice: the client goes by

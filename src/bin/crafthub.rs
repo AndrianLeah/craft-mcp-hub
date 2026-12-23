@@ -652,12 +652,14 @@ fn set_client(id: &str, on: bool) -> bool {
     if !on {
         return done(hub::disable_client(id), &format!("{name}: disabled, the hub's servers were taken out of it."));
     }
+    let found = clients::get(id).is_none_or(|client| client.detected());
     report(hub::enable_client(id).map(|apps| {
         let restart = if clients::get(id).is_some_and(|client| client.needs_restart) { format!(" Restart {name} to load them.") } else { String::new() };
+        let absent = if found { String::new() } else { format!("\n{name} was not found on this computer: it is ready for when it is installed.") };
         if apps.is_empty() {
-            format!("{name}: enabled. No app is on yet: `crafthub on <app>` registers one.")
+            format!("{name}: enabled. No app is on yet: `crafthub on <app>` registers one.{absent}")
         } else {
-            format!("{name}: enabled, registered {}.{restart}", apps.join(", "))
+            format!("{name}: enabled, registered {}.{restart}{absent}", apps.join(", "))
         }
     }))
 }

@@ -29,6 +29,13 @@ pub fn keep(dir: &Path, client: &str, when: &str, name: &str, text: &str) -> io:
     Ok(path)
 }
 
+/// The newest copy of this file of the client's from before the hub was in it.
+pub fn before_the_hub(dir: &Path, client: &str, name: &str, from_before: impl Fn(&str) -> bool) -> Option<String> {
+    let mut copies = copies(dir, client, name);
+    copies.sort_by(|a, b| b.cmp(a));
+    copies.iter().filter_map(|(_, copy)| fs::read_to_string(copy).ok()).find(|text| from_before(text))
+}
+
 /// Deletes the older copies of this file of the client's: all but the newest ones, and the newest
 /// from before the hub was in it (`from_before` tells one by its text).
 pub fn prune(dir: &Path, client: &str, name: &str, from_before: impl Fn(&str) -> bool) {

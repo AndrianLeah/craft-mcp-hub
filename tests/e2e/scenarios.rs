@@ -815,12 +815,6 @@ fn a_tool_that_hangs_on_its_help_is_started_as_before() {
     assert_eq!(hub.engine_args(), ["mcp", "--headless"]);
 }
 
-/// The app's entry in the test client's settings file.
-fn registered(file: &std::path::Path) -> Value {
-    let text = fs::read_to_string(file).unwrap_or_default();
-    serde_json::from_str::<Value>(&text).unwrap_or_else(|e| panic!("not JSON ({e}): {text}"))["mcpServers"]["fake"].clone()
-}
-
 fn turning_an_app_off_stops_its_server() {
     let hub = TestHub::new("turning_an_app_off_stops_its_server");
     // An AI client of the test's own, instead of the real ones.
@@ -833,7 +827,7 @@ fn turning_an_app_off_stops_its_server() {
 
     // On: registered with the client, and its server running.
     hub.run(&["on", "fake"]);
-    let entry = registered(&client_file);
+    let entry = servers_in(&client_file)["fake"].clone();
     assert_eq!(entry["args"], json!(["connect", "fake"]), "{entry}");
     // The same program, though perhaps by another path (macOS's temporary folder is behind a link).
     let command = entry["command"].as_str().unwrap_or_else(|| panic!("no command in {entry}"));
@@ -846,7 +840,7 @@ fn turning_an_app_off_stops_its_server() {
 
     // Off: out of the client, and nothing listens on the port any more.
     hub.run(&["off", "fake"]);
-    assert_eq!(registered(&client_file), Value::Null);
+    assert_eq!(servers_in(&client_file), json!({}));
     assert!(!port_in_use(port), "the server still runs");
     let listed: Value = serde_json::from_str(&hub.run(&["list", "fake", "--json"])).unwrap();
     assert_eq!(listed[0]["state"], "Off", "{listed}");

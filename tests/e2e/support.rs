@@ -842,8 +842,8 @@ pub fn use_test_client(hub: &TestHub) -> PathBuf {
     client_file
 }
 
-/// The servers in a JSON client's settings file.
+/// The servers in a JSON client's settings file: none when there is no file.
 pub fn servers_in(file: &Path) -> Value {
-    let text = fs::read_to_string(file).unwrap_or_default();
+    let Ok(text) = fs::read_to_string(file) else { return json!({}) };
     serde_json::from_str::<Value>(&text).unwrap_or_else(|e| panic!("not JSON ({e}): {text}"))["mcpServers"].clone()
 }

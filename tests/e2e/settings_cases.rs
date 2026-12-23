@@ -32,6 +32,7 @@ pub const ALL: &[Test] = &[
     ("claude_code_gets_the_apps_through_its_own_program", claude_code_gets_the_apps_through_its_own_program),
     ("a_server_claude_code_refuses_takes_nothing_away", a_server_claude_code_refuses_takes_nothing_away),
     ("an_app_registered_by_the_hub_from_elsewhere_is_on", an_app_registered_by_the_hub_from_elsewhere_is_on),
+    ("a_client_turned_off_is_left_as_it_was_found", a_client_turned_off_is_left_as_it_was_found),
     ("a_toml_client_gets_a_table_of_its_own", a_toml_client_gets_a_table_of_its_own),
     ("a_described_client_keeps_its_comments_and_an_unknown_format_is_said", a_described_client_keeps_its_comments_and_an_unknown_format_is_said),
     ("an_app_started_like_another_is_given_its_folders_the_same_way", an_app_started_like_another_is_given_its_folders_the_same_way),
@@ -624,7 +625,7 @@ fn a_client_described_again_takes_its_servers_along() {
     // The same file, under another key and with another shape.
     hub.run(&["clients", "add", "cline", "--file", arg(&second), "--key", "servers", "--typed"]);
     let now: Value = serde_json::from_str(&fs::read_to_string(&second).unwrap()).unwrap();
-    assert_eq!(now["mcpServers"], json!({}), "{now}");
+    assert_eq!(now.get("mcpServers"), None, "{now}");
     assert_eq!((&now["servers"]["one"]["type"], &now["servers"]["one"]["args"]), (&json!("stdio"), &json!(["connect", "one"])), "{now}");
 
     // Only its name changes: its file isn't touched.
@@ -732,6 +733,45 @@ fn a_described_client_keeps_its_comments_and_an_unknown_format_is_said() {
     let said = hub.run_failing(&["on", "fake"]);
     assert!(said.contains(why), "{said}");
     assert_eq!(fs::read_to_string(&file).unwrap(), before);
+}
+
+/// What the hub made for a client goes with its last server: the whole file, for one that isn't on
+/// this computer; the servers' key, in a file that had none. What was there before stays, and so does
+/// what came after.
+fn a_client_turned_off_is_left_as_it_was_found() {
+    let hub = TestHub::new("a_client_turned_off_is_left_as_it_was_found");
+    hub.run(&["clients", "off", "claude-code"]);
+    hub.add_app("fake");
+    let gemini = hub.user.join(".gemini").join("settings.json");
+    let said = hub.run(&["clients", "on", "gemini-cli"]);
+    assert!(said.contains("Gemini CLI was not found on this computer"), "{said}");
+    let theme = "{\n  \"theme\": \"dark\"\n}\n";
+    let none = "{\n  \"mcpServers\": {}\n}\n";
+    for before in [None, Some(theme), Some(none)] {
+        let _ = fs::remove_file(&gemini);
+        if let Some(before) = before {
+            fs::create_dir_all(gemini.parent().unwrap()).unwrap();
+            fs::write(&gemini, before).unwrap();
+        }
+        hub.run(&["on", "fake"]);
+        assert_eq!(servers_in(&gemini)["fake"]["args"], json!(["connect", "fake"]));
+        hub.run(&["off", "fake"]);
+        assert_eq!(fs::read_to_string(&gemini).ok().as_deref(), before);
+        let _ = fs::remove_dir_all(hub.home.join("backup"));
+    }
+
+    // The client wrote its own settings meanwhile, in a file the hub had made.
+    fs::remove_file(&gemini).unwrap();
+    hub.run(&["on", "fake"]);
+    let mut settings: Value = serde_json::from_str(&fs::read_to_string(&gemini).unwrap()).unwrap();
+    settings["theme"] = json!("light");
+    fs::write(&gemini, settings.to_string()).unwrap();
+    hub.run(&["clients", "off", "gemini-cli"]);
+    let left: Value = serde_json::from_str(&fs::read_to_string(&gemini).unwrap()).unwrap();
+    assert_eq!(left, json!({ "theme": "light", "mcpServers": {} }));
+    // It is found here now, and it isn't said again.
+    let said = hub.run(&["clients", "on", "gemini-cli"]);
+    assert!(!said.contains("not found"), "{said}");
 }
 
 /// A client described as TOML, with its servers under a key of its own, gets one table per app,

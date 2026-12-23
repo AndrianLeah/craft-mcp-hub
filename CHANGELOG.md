@@ -39,6 +39,7 @@
 - **`crafthub off` no longer fails for a file that isn't its business.** An AI client you never enabled, whose settings file the hub can't read (one with a comment in it, say), made every `off`, `remove` and uninstall end with an error. It is one only when the file may have the app in it.
 - **A client you described can be forgotten when its file is broken.** `crafthub clients remove` failed each time until the file was mended. It forgets the client and says what it couldn't do.
 - **A chat is shown under the right AI client.** One that calls itself "customized-agent" appeared in the panel as Zed's, for the three letters in its name. The chats of a client you described to the hub appear under its name now.
+- **An AI client that isn't here is left as it was found.** `crafthub clients on` for one that isn't on this computer made its settings file without a word, and turning it off left the file there: from then on the client counted as found. It says so now, and what the hub made goes with its last server.
 - **Decimal numbers keep their last digit.** A number with 16 or 17 digits, in an app's answer or in an AI client's settings file, could come out one unit off at the end.
 
 ## 1.2.2

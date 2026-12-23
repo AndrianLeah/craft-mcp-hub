@@ -294,7 +294,10 @@ impl Client {
         let command = paths::hub_exe().to_string_lossy().into_owned();
         match &self.kind {
             Kind::ClaudeCode => one_by_one(&missing, |app| claude_code::register(self, &Bridge { app, command: &command })),
-            Kind::File { format, key, shape } => self.edit(&missing, |text, app| format.set(text, key, &Bridge { app, command: &command }, *shape)),
+            Kind::File { format, key, shape } => self.edit(|text| {
+                let add = |text: String, app: &&str| format.set(&text, key, &Bridge { app, command: &command }, *shape);
+                missing.iter().try_fold(text.to_string(), add).map(Some)
+            }),
             Kind::Unknown(_) => Err(self.problem().unwrap_or_default()),
         }
     }
@@ -315,7 +318,10 @@ impl Client {
         }
         match &self.kind {
             Kind::ClaudeCode => one_by_one(&ours, claude_code::remove),
-            Kind::File { format, key, .. } => self.edit(&ours, |text, app| format.remove(text, key, app)),
+            Kind::File { format, key, .. } => self.edit(|text| {
+                let left = ours.iter().try_fold(text.to_string(), |text, app| format.remove(&text, key, app))?;
+                Ok(self.as_it_was(*format, key, left))
+            }),
             Kind::Unknown(_) => Ok(()),
         }
     }
@@ -329,25 +335,48 @@ impl Client {
         })
     }
 
-    /// Changes the client's settings file, once for all the apps: makes `change` to its text for each
-    /// app, and keeps a copy of the file as it was.
-    fn edit(&self, apps: &[&str], change: impl Fn(&str, &str) -> Result<String, String>) -> Result<(), String> {
+    /// Its settings without what the hub had made to put servers in, once none is left: the servers'
+    /// key, when the file had none, and the file itself (`None`), when there was none and nothing else
+    /// has come into it.
+    fn as_it_was(&self, format: Format, key: &str, text: String) -> Option<String> {
+        if format.read(&text, key).is_none_or(|servers| !servers.is_empty()) {
+            return Some(text);
+        }
+        let (dir, name) = self.copies();
+        let without = format.without(&text, key);
+        match backup::before_the_hub(&dir, self.id, &name, |copy| self.is_from_before(copy)) {
+            Some(before) if format.has(&before, key) => Some(text),
+            Some(_) => without.or(Some(text)),
+            None => (!without.is_some_and(|rest| format.is_blank(&rest))).then_some(text),
+        }
+    }
+
+    /// Changes the client's settings file, keeping a copy of it as it was.
+    fn edit(&self, change: impl Fn(&str) -> Result<Option<String>, String>) -> Result<(), String> {
         let file = self.settings_file();
         let keep = |text: &str| {
             let left = |e| format!("could not keep a copy of {} in {} ({e}), so it was left as it is.", file.display(), paths::backup_dir().display());
-            self.back_up(&file, text).map_err(left)
+            self.back_up(text).map_err(left)
         };
-        edit::edit(&file, &paths::clients_lock(), keep, |text| apps.iter().try_fold(text.to_string(), |text, app| change(&text, app)))
+        edit::edit(&file, &paths::clients_lock(), keep, change)
     }
 
     /// Keeps a copy of the settings as they are, before they are changed.
-    fn back_up(&self, file: &Path, text: &str) -> std::io::Result<()> {
-        let dir = paths::backup_dir();
-        let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    fn back_up(&self, text: &str) -> std::io::Result<()> {
+        let (dir, name) = self.copies();
         backup::keep(&dir, self.id, &timefmt::file_stamp(), &name, text)?;
-        let servers_in = |copy: &str| self.written().and_then(|(format, key)| format.read(copy, key));
-        backup::prune(&dir, self.id, &name, |copy| servers_in(copy).is_some_and(|servers| from_before(&servers)));
+        backup::prune(&dir, self.id, &name, |copy| self.is_from_before(copy));
         Ok(())
+    }
+
+    /// Where the copies of its settings file are, and the file's name, which theirs end with.
+    fn copies(&self) -> (PathBuf, String) {
+        (paths::backup_dir(), self.settings_file().file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default())
+    }
+
+    /// Whether a copy of its settings is from before the hub was in it.
+    fn is_from_before(&self, copy: &str) -> bool {
+        self.written().and_then(|(format, key)| format.read(copy, key)).is_some_and(|servers| from_before(&servers))
     }
 }
 
