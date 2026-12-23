@@ -312,7 +312,8 @@ workspace in use has its engine, and one left with no session runs on until it e
   window, so it has no private engines.
 - **If the server restarts**, a session goes back into its workspace, which starts again empty;
   its next tool call says so, as it does for a session that had worked in the shared engine. One
-  whose connection alone was lost finds its documents where they were.
+  whose connection alone was lost finds its documents where they were, or hears what became of
+  them meanwhile.
 - The panel's Details and `crafthub list` show the private engines (*2 sessions · 1 private engine*),
   and `crafthub doctor` lists them.
 

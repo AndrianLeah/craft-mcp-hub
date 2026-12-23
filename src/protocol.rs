@@ -18,8 +18,8 @@ pub enum HubMethod {
     /// Closes the library the engine has open.
     CloseLibrary,
     /// From the bridge: puts its session back in a private workspace after a restart. From the
-    /// server: the workspace a session is in now. Both name the server's `instance`, for the bridge
-    /// to say, after a restart, which one had the session.
+    /// server: the workspace a session is in now. Both name the `instance` that has what the session
+    /// did there: the bridge keeps it as it came, and gives it back once its connection was lost.
     Workspace,
 }
 

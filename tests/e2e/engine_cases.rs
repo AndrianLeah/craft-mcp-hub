@@ -26,6 +26,7 @@ pub const ALL: &[Test] = &[
     ("an_updated_engine_is_started_once_no_session_is_connected", an_updated_engine_is_started_once_no_session_is_connected),
     ("an_engine_started_since_the_update_is_left_running", an_engine_started_since_the_update_is_left_running),
     ("a_session_back_on_the_same_server_has_lost_nothing", a_session_back_on_the_same_server_has_lost_nothing),
+    ("a_session_back_on_the_same_server_hears_what_became_of_its_engine", a_session_back_on_the_same_server_hears_what_became_of_its_engine),
     ("a_session_from_another_server_is_told_what_it_lost_with_it", a_session_from_another_server_is_told_what_it_lost_with_it),
     ("a_bridge_knows_which_server_has_its_sessions_documents", a_bridge_knows_which_server_has_its_sessions_documents),
     ("a_private_engine_that_starts_slowly_is_waited_for", a_private_engine_that_starts_slowly_is_waited_for),
@@ -445,25 +446,26 @@ fn a_session_back_on_the_same_server_has_lost_nothing() {
     let port = hub.add_app("fake");
     hub.run(&["restart", "fake"]);
     let mut before = Connected::to(&hub, port);
+    let on_shared = before.place_after("echo");
     let shared = content(&before.echo())["pid"].clone();
-    let place = before.place_after("workspace_open");
+    before.tool("workspace_open", json!({}));
+    let on_private = before.place_after("echo");
     let apart = content(&before.echo())["pid"].clone();
     drop(before);
 
     let mut back = Connected::to(&hub, port);
-    assert_eq!(back.call("hub/workspace", place.clone()), json!({ "workspace": "w1", "instance": place["instance"] }));
+    assert_eq!(back.call("hub/workspace", on_private.clone()), json!({ "workspace": "w1", "instance": on_private["instance"] }));
     assert_eq!(content(&back.echo())["pid"], apart);
     drop(back);
 
     let mut back = Connected::to(&hub, port);
-    let on_shared = json!({ "name": "shared", "instance": place["instance"] });
-    assert_eq!(back.call("hub/workspace", on_shared), json!({ "workspace": "shared", "instance": place["instance"] }));
+    assert_eq!(back.call("hub/workspace", on_shared.clone()), json!({ "workspace": "shared", "instance": on_shared["instance"] }));
     assert_eq!(content(&back.echo())["pid"], shared);
     drop(back);
 
     // What becomes of that engine from now on, it hears.
     let mut back = Connected::to(&hub, port);
-    back.call("hub/workspace", json!({ "name": "shared", "instance": place["instance"] }));
+    back.call("hub/workspace", on_shared);
     let mut other = Connected::to(&hub, port);
     hub.wait_for_server(port, "the sessions before to have left", |status| status["sessions"] == 2);
     other.tool("leave", json!({}));
@@ -473,6 +475,43 @@ fn a_session_back_on_the_same_server_has_lost_nothing() {
     assert_eq!(told["isError"], true, "{told}");
     assert!(told["content"][0]["text"].as_str().is_some_and(|text| text.contains("documents that were open in it are gone")), "{told}");
     assert_eq!(back.echo()["isError"], false);
+}
+
+/// The server went on, but not the engine the session had worked in: another one is running by the
+/// time the session is back.
+fn a_session_back_on_the_same_server_hears_what_became_of_its_engine() {
+    let hub = TestHub::new("a_session_back_on_the_same_server_hears_what_became_of_its_engine");
+    let port = hub.add_app("fake");
+    hub.run(&["restart", "fake"]);
+    let mut on_shared = Connected::to(&hub, port);
+    let shared = on_shared.place_after("echo");
+    drop(on_shared);
+    let mut apart = Connected::to(&hub, port);
+    let mut stays = Connected::to(&hub, port);
+    apart.tool("workspace_open", json!({}));
+    stays.tool("workspace_open", json!({ "name": "w1" }));
+    let private = apart.place_after("echo");
+    drop(apart);
+
+    let ends = |session: &mut Connected, engine: &dyn Fn(&Value) -> Value| {
+        session.tool("leave", json!({}));
+        hub.wait_for_server(port, "the engine to go", |status| engine(status) == "idle");
+    };
+    ends(&mut stays, &|status| status["workspaces"][0]["state"].clone());
+    let mut other = Connected::to(&hub, port);
+    ends(&mut other, &|status| status["engine"]["state"].clone());
+    drop(other);
+    hub.wait_for_server(port, "all but one to have left", |status| status["sessions"] == 1);
+
+    for place in [shared, private] {
+        // Connecting starts the shared engine again, and coming back to it a private one.
+        let mut back = Connected::to(&hub, port);
+        assert_eq!(back.call("hub/workspace", place.clone()), json!({ "workspace": place["name"], "instance": place["instance"] }));
+        let told = back.echo();
+        assert_eq!(told["isError"], true, "{place}: {told}");
+        assert!(told["content"][0]["text"].as_str().is_some_and(|text| text.starts_with("The fake engine exited on its own")), "{told}");
+        assert_eq!(back.echo()["isError"], false);
+    }
 }
 
 /// After a restart: every session that worked on the server before hears once that its documents
@@ -503,7 +542,7 @@ fn a_session_from_another_server_is_told_what_it_lost_with_it() {
 }
 
 /// It is told whenever that changes: the shared engine counts once its session has worked there,
-/// until it lets the app go.
+/// until it lets the app go. The start of the engine it worked on is told with the server.
 fn a_bridge_knows_which_server_has_its_sessions_documents() {
     let hub = TestHub::new("a_bridge_knows_which_server_has_its_sessions_documents");
     let port = hub.add_app("fake");
@@ -512,9 +551,11 @@ fn a_bridge_knows_which_server_has_its_sessions_documents() {
     session.call("tools/list", json!({}));
     let instance = session.call("hub/workspace", json!({}))["instance"].clone();
     assert!(instance.as_str().is_some_and(|instance| !instance.is_empty()), "{instance}");
-    assert_eq!(session.place_after("echo"), json!({ "name": "shared", "instance": instance }));
+    let on_its_engine = format!("{}.1", instance.as_str().unwrap_or_default());
+    assert_eq!(session.place_after("echo"), json!({ "name": "shared", "instance": on_its_engine }));
     assert_eq!(session.place_after("workspace_open"), json!({ "name": "w1", "instance": instance }));
-    assert_eq!(session.place_after("workspace_leave"), json!({ "name": "shared", "instance": instance }));
+    assert_eq!(session.place_after("echo"), json!({ "name": "w1", "instance": on_its_engine }));
+    assert_eq!(session.place_after("workspace_leave"), json!({ "name": "shared", "instance": on_its_engine }));
     assert_eq!(session.place_after("app_release"), json!({ "name": "shared" }));
 }
 

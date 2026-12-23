@@ -472,7 +472,7 @@ pub fn run(spec: ServerSpec) -> i32 {
 
 impl Workspace {
     fn new(common: Arc<Common>, name: &str, first_state: EngineState) -> Workspace {
-        Workspace {
+        let workspace = Workspace {
             common,
             name: name.to_string(),
             retired: AtomicBool::new(false),
@@ -501,7 +501,10 @@ impl Workspace {
             switch_gate: Mutex::new(()),
             wake: Mutex::new(false),
             wake_changed: Condvar::new(),
-        }
+        };
+        // For a session back in a private one that had ended, and that another has opened again.
+        lock(&workspace.engine).gone = workspace.gone("was started again");
+        workspace
     }
 
     fn is_private(&self) -> bool {
@@ -510,13 +513,13 @@ impl Workspace {
 
     /// Where a session of this workspace is, for its bridge to keep: with this server's instance
     /// when it has something here that would go with the server. (It moved to a private one to
-    /// have.)
+    /// have.) The start of the engine it works on follows after a dot: that may go before.
     fn place(&self, client: &Client) -> Value {
-        let instance = self.common.instance.as_ref().filter(|_| self.is_private() || client.has_worked_in(&self.name));
-        match instance {
-            Some(instance) => json!({ "name": self.name, "instance": instance }),
-            None => json!({ "name": self.name }),
+        let mut place = json!({ "name": self.name });
+        if let Some(ours) = self.common.instance.as_ref().filter(|_| self.is_private() || client.has_worked_in(&self.name)) {
+            place["instance"] = json!(client.worked_on(&self.name).map_or(ours.clone(), |start| format!("{ours}.{start}")));
         }
+        place
     }
 
     /// Tells the bridge of a session that is here where it is.
@@ -528,10 +531,9 @@ impl Workspace {
         }
     }
 
-    /// The session has something to lose here now, or no longer: in the shared engine its place
-    /// says so.
+    /// The session has something to lose here now, or no longer: its place says so.
     fn standing_changed(&self, client: &Client) {
-        if self.common.instance.is_some() && !self.is_private() {
+        if self.common.instance.is_some() {
             self.tell_place(client);
         }
     }

@@ -236,6 +236,14 @@ impl Client {
         lock(&self.standings).contains_key(workspace)
     }
 
+    /// The start of a workspace's engine that the session has something on.
+    pub(super) fn worked_on(&self, workspace: &str) -> Option<u64> {
+        match lock(&self.standings).get(workspace)? {
+            Standing::Worked(generation) => Some(*generation),
+            Standing::Lost(_) => None,
+        }
+    }
+
     /// What the session had in a workspace went with the server before this one: `told` says so.
     pub(super) fn lost(&self, workspace: &str, told: String) {
         lock(&self.standings).insert(workspace.to_string(), Standing::Lost(told));

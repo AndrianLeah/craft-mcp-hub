@@ -131,42 +131,47 @@ impl Server {
 
     /// After its connection was lost, the bridge puts its session back where it was: in its private
     /// workspace, so it can't fall onto the shared engine unnoticed, or on the shared engine it had
-    /// worked in. On another server than the one that had its documents, which `instance` names, the
-    /// workspace starts again empty, and the session's next tool call says so. (A bridge from before
-    /// it named one says so in every case.) Answers with the workspace the session is in now.
+    /// worked in. On another server than the one that had its documents, which `instance` names (see
+    /// [`Workspace::place`]), the workspace starts again empty, and the session's next tool call says
+    /// so. (A bridge from before it named one says so in every case.) On the same one it stands where
+    /// it stood, on the engine it worked on. Answers with the workspace the session is in now.
     pub(super) fn rejoin(&self, client: &Arc<Client>, params: Option<&Value>) -> Value {
         let said = |key: &str| params.and_then(|params| params.get(key)).and_then(Value::as_str);
         let name = said("name").unwrap_or(SHARED);
         let known = name.len() <= 32 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
-        let instance = said("instance");
+        let instance = said("instance").map(|said| said.split_once('.').unwrap_or((said, "")));
         if let Some(ours) = self.common.instance.as_deref().filter(|_| known) {
+            let same_server = instance.is_some_and(|(server, _)| server == ours);
+            let start = instance.filter(|_| same_server).and_then(|(_, start)| start.parse().ok());
             if name != SHARED {
-                self.rejoin_private(client, name, instance == Some(ours));
-            } else if instance == Some(ours) {
-                let generation = lock(&self.shared.engine).generation;
-                client.works_in(SHARED, generation);
-            } else if instance.is_some() {
+                self.rejoin_private(client, name, same_server, start);
+            } else if let Some(start) = start {
+                client.works_in(SHARED, start);
+            } else if instance.is_some() && !same_server {
                 let app = &self.common.spec.app;
                 client.lost(SHARED, format!("The {app} server restarted: the documents that were open in its engine are gone. Send the call again to go on."));
             }
         }
-        let mut place = json!({ "workspace": lock(&client.workspace).clone() });
-        if let Some(instance) = &self.common.instance {
-            place["instance"] = json!(instance);
+        let workspace = self.workspace_of(client);
+        let mut now = json!({ "workspace": workspace.name });
+        if let Some(ours) = &self.common.instance {
+            now["instance"] = workspace.place(client).get("instance").cloned().unwrap_or_else(|| json!(ours));
         }
-        place
+        now
     }
 
-    /// `same_server`: the session was in the workspace on this server.
-    fn rejoin_private(&self, client: &Arc<Client>, name: &str, same_server: bool) {
+    /// `same_server`: the session was in the workspace on this server, with something on this
+    /// `start` of its engine.
+    fn rejoin_private(&self, client: &Arc<Client>, name: &str, same_server: bool, start: Option<u64>) {
         let app = &self.common.spec.app;
         match self.start_workspace(Some(name), client) {
             Ok((workspace, started)) => {
                 let _ = self.move_to(client, &workspace);
                 let happened = match (same_server, started) {
                     (true, false) => {
-                        let generation = lock(&workspace.engine).generation;
-                        client.works_in(name, generation);
+                        if let Some(start) = start {
+                            client.works_in(name, start);
+                        }
                         return;
                     }
                     (true, true) => format!("Workspace `{name}` had ended, as no session was in it, and"),
