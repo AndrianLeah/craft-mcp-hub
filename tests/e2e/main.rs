@@ -11,6 +11,7 @@
 //! `cargo test --test e2e` runs them; a name, or part of one, runs only those tests.
 
 mod bridge_cases;
+mod claude;
 #[path = "../common/mod.rs"]
 mod common;
 mod doctor_cases;

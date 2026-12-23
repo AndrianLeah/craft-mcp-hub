@@ -5,7 +5,7 @@
 
 use crate::common::install_dir;
 use crate::scenarios::Test;
-use crate::support::{arg, free_port, port_in_use, servers_in, use_test_client, wait_for, wait_gone, Process, Program, TestHub};
+use crate::support::{arg, free_port, library_at, listed, port_in_use, servers_in, text, use_test_client, wait_for, wait_gone, Process, Program, TestHub};
 use serde_json::{json, Value};
 use std::fs;
 use std::io::Write;
@@ -33,9 +33,17 @@ pub const ALL: &[Test] = &[
     ("turning_off_leaves_someone_elses_entry_alone", turning_off_leaves_someone_elses_entry_alone),
     ("a_client_keeps_its_five_newest_copies", a_client_keeps_its_five_newest_copies),
     ("enabling_a_client_keeps_its_file_from_before_the_hub", enabling_a_client_keeps_its_file_from_before_the_hub),
+    ("a_client_described_again_takes_its_servers_along", a_client_described_again_takes_its_servers_along),
+    ("claude_code_gets_the_apps_through_its_own_program", claude_code_gets_the_apps_through_its_own_program),
+    ("a_server_claude_code_refuses_takes_nothing_away", a_server_claude_code_refuses_takes_nothing_away),
+    ("an_app_registered_by_the_hub_from_elsewhere_is_on", an_app_registered_by_the_hub_from_elsewhere_is_on),
+    ("a_client_turned_off_is_left_as_it_was_found", a_client_turned_off_is_left_as_it_was_found),
     ("a_toml_client_gets_a_table_of_its_own", a_toml_client_gets_a_table_of_its_own),
+    ("a_described_client_keeps_its_comments_and_an_unknown_format_is_said", a_described_client_keeps_its_comments_and_an_unknown_format_is_said),
     ("an_app_started_like_another_is_given_its_folders_the_same_way", an_app_started_like_another_is_given_its_folders_the_same_way),
     ("removing_an_app_finishes_when_a_clients_file_cant_be_read", removing_an_app_finishes_when_a_clients_file_cant_be_read),
+    ("a_broken_file_that_cant_have_the_app_fails_nothing", a_broken_file_that_cant_have_the_app_fails_nothing),
+    ("a_described_client_with_a_broken_file_can_be_forgotten", a_described_client_with_a_broken_file_can_be_forgotten),
     ("the_live_server_of_an_app_uninstalled_since_can_still_be_taken_out", the_live_server_of_an_app_uninstalled_since_can_still_be_taken_out),
     ("ports_already_given_or_taken_are_refused", ports_already_given_or_taken_are_refused),
     ("a_server_on_an_apps_port_is_asked_only_if_it_is_the_apps", a_server_on_an_apps_port_is_asked_only_if_it_is_the_apps),
@@ -58,12 +66,14 @@ pub const ALL: &[Test] = &[
     ("a_library_outside_the_apps_folders_is_refused", a_library_outside_the_apps_folders_is_refused),
     ("a_hub_folder_given_from_the_current_one_is_the_servers_too", a_hub_folder_given_from_the_current_one_is_the_servers_too),
     ("apps_in_a_folder_named_for_them_are_found_and_run_from_there", apps_in_a_folder_named_for_them_are_found_and_run_from_there),
+    ("setup_turns_on_what_is_installed_and_says_where", setup_turns_on_what_is_installed_and_says_where),
+    ("all_stands_for_every_app_added", all_stands_for_every_app_added),
+    ("a_snippet_is_what_on_writes", a_snippet_is_what_on_writes),
+    ("an_app_the_hub_does_not_know_is_refused_everywhere", an_app_the_hub_does_not_know_is_refused_everywhere),
 ];
 
 // ---------------------------------------------------------------- helpers
 
-/// Has the hub register its apps with an AI client of the test's own, `e2e`, instead of the real
-/// ones. Returns that client's settings file (not made yet).
 /// The stand-in engine's program at `to` too: a hard link, so that it is never a file just written.
 /// On Linux a program can't start while a file it was copied to is still open for writing, and
 /// with every test running at once, another test's new process may hold it open a moment.
@@ -133,17 +143,6 @@ fn same_folder(a: &Path, b: &Path) -> bool {
     a.is_some() && a == fs::canonicalize(b).ok()
 }
 
-/// What `crafthub list <app> --json` says of the app.
-fn listed(hub: &TestHub, id: &str) -> Value {
-    let listed: Value = serde_json::from_str(&hub.run(&["list", id, "--json"])).expect("list --json prints JSON");
-    listed[0].clone()
-}
-
-/// The text of a tool's answer.
-fn text(result: &Value) -> &str {
-    result["content"][0]["text"].as_str().unwrap_or_else(|| panic!("no text in {result}"))
-}
-
 /// The stand-in engine's program name on this system.
 fn engine_name(hub: &TestHub) -> String {
     hub.engine().file_name().expect("a program has a name").to_string_lossy().into_owned()
@@ -204,17 +203,30 @@ fn settings_that_cant_be_read_are_never_changed() {
     let why = format!("{} can't be read: ", file.display());
     let what_to_do = ". Fix it, or move it away to start afresh: nothing was saved, so what it holds isn't lost.";
 
-    // `list` shows no settings, and says why.
-    let said = hub.run_failing(&["list", "fake"]);
-    assert!(said.contains(&format!("Warning: {why}")) && said.contains("Until it is fixed the hub shows no settings, and saves none."), "{said}");
+    // What only shows them says why there are none.
+    let warns = |said: String| {
+        assert!(said.contains(&format!("Warning: {why}")) && said.contains("Until it is fixed the hub shows no settings, and saves none."), "{said}");
+    };
+    warns(hub.run_failing(&["list", "fake"]));
+    warns(hub.run_failing(&["root", "fake"]));
+    for shows in [&["clients"][..], &["clients", "--json"], &["guide"], &["app-folders"]] {
+        warns(hub.said(shows));
+    }
 
     let docs = hub.user.join("Docs");
     fs::create_dir_all(&docs).unwrap();
     let other = hub.user.join("other-client").join("mcp.json");
     fs::create_dir_all(other.parent().unwrap()).unwrap();
     let (moved, added) = (free_port().to_string(), free_port().to_string());
-    let commands: [&[&str]; 12] = [
+    let commands: [&[&str]; 18] = [
         &["on", "fake"],
+        // Which apps they are for isn't known: there is no "nothing to do".
+        &["on", "all"],
+        &["off", "all"],
+        &["restart", "all"],
+        &["check"],
+        &["setup"],
+        &["snippet"],
         &["port", "fake", &moved],
         &["remove", "fake"],
         &["clients", "on", "e2e"],
@@ -550,6 +562,38 @@ fn someone_elses_entry_is_replaced_once_with_a_copy_kept() {
     assert_eq!(backups(&hub, "e2e"), copies);
 }
 
+/// The apps were registered by the hub from another folder, as before it was reinstalled: they are on
+/// while that copy is there, the diagnosis says which one a client starts, and turning one on again
+/// moves it to this hub, with what the person added to it.
+fn an_app_registered_by_the_hub_from_elsewhere_is_on() {
+    let hub = TestHub::new("an_app_registered_by_the_hub_from_elsewhere_is_on");
+    let client = use_test_client(&hub);
+    hub.add_app("fake");
+    let old = hub.user.join("Old place").join(hub.program().file_name().unwrap());
+    fs::create_dir_all(old.parent().unwrap()).unwrap();
+    fs::write(&old, "").unwrap();
+    let from_old = json!({ "command": arg(&old), "args": ["connect", "fake"], "autoApprove": ["echo"] });
+    fs::write(&client, json!({ "mcpServers": { "fake": from_old } }).to_string()).unwrap();
+
+    assert_eq!(listed(&hub, "fake")["state"], "Ready");
+    assert!(hub.run(&["doctor", "fake"]).contains(&format!("e2e: registered, but it starts the crafthub at {}", old.display())));
+    // It counts as one that is on, for another client too.
+    let other = hub.user.join("other-client").join("mcp.json");
+    add_client(&hub, "other", &other, true);
+    assert_eq!(servers_in(&other)["fake"]["command"], arg(hub.program()));
+
+    // With that copy gone, this client can't start it.
+    fs::remove_file(&old).unwrap();
+    assert_eq!(listed(&hub, "fake")["missingIn"], "not in e2e", "{}", listed(&hub, "fake"));
+    hub.run(&["on", "fake"]);
+    assert_eq!(servers_in(&client), json!({ "fake": { "command": arg(hub.program()), "args": ["connect", "fake"], "autoApprove": ["echo"] } }));
+
+    // Taken out from there too.
+    fs::write(&client, json!({ "mcpServers": { "fake": from_old } }).to_string()).unwrap();
+    hub.run(&["off", "fake"]);
+    assert_eq!(servers_in(&client), json!({}));
+}
+
 /// Turning an app off takes out only the hub's own entry: a server of someone else's under the
 /// same name stays, in a client that isn't enabled and in one that is.
 fn turning_off_leaves_someone_elses_entry_alone() {
@@ -656,6 +700,177 @@ fn an_app_started_like_another_is_given_its_folders_the_same_way() {
     assert_eq!(app_settings(&hub, "fork")["settings"].as_array().unwrap()[0].as_str(), Some("MyFork"));
 }
 
+/// The file or the key a client was described with was wrong, and it is described again: what the
+/// hub had put in the old place is taken out, and the apps that are on are in the new one.
+fn a_client_described_again_takes_its_servers_along() {
+    let hub = TestHub::new("a_client_described_again_takes_its_servers_along");
+    hub.run(&["clients", "off", "claude-code"]);
+    let (first, second) = (hub.user.join("cline").join("settings.json"), hub.user.join("cline").join("mcp.json"));
+    add_client(&hub, "cline", &first, true);
+    hub.add_app("one");
+    hub.add_app("two");
+    // On, without starting a server. The other server is the person's own.
+    let own = json!({ "command": "npx", "args": ["keep"] });
+    let ours = |app: &str| json!({ "command": arg(hub.program()), "args": ["connect", app] });
+    fs::write(&first, json!({ "mcpServers": { "one": ours("one"), "keep": own } }).to_string()).unwrap();
+
+    let said = hub.run(&["clients", "add", "cline", "--file", arg(&second)]);
+    assert_eq!(said.trim(), "cline: described anew, registered one in it.");
+    assert_eq!(servers_in(&first), json!({ "keep": own }));
+    assert_eq!(servers_in(&second), json!({ "one": ours("one") }));
+
+    // The same file, under another key and with another shape.
+    hub.run(&["clients", "add", "cline", "--file", arg(&second), "--key", "servers", "--typed"]);
+    let now: Value = serde_json::from_str(&fs::read_to_string(&second).unwrap()).unwrap();
+    assert_eq!(now.get("mcpServers"), None, "{now}");
+    assert_eq!((&now["servers"]["one"]["type"], &now["servers"]["one"]["args"]), (&json!("stdio"), &json!(["connect", "one"])), "{now}");
+
+    // Only its name changes: its file isn't touched.
+    let before = fs::read(&second).unwrap();
+    hub.run(&["clients", "add", "cline", "--file", arg(&second), "--key", "servers", "--typed", "--name", "Cline"]);
+    assert_eq!(fs::read(&second).unwrap(), before);
+
+    // Turned off meanwhile, it is only described: nothing is registered in it.
+    hub.run(&["clients", "off", "cline"]);
+    hub.run(&["clients", "add", "cline", "--file", arg(&first)]);
+    assert_eq!(servers_in(&first), json!({ "keep": own }));
+}
+
+/// Claude Code changes its settings itself, through its `claude` program: the client that is on when
+/// none has been chosen. An app is added to it, takes the place of someone else's server of its name
+/// (kept in the backup folder), and is taken out again; the rest stays as it was.
+fn claude_code_gets_the_apps_through_its_own_program() {
+    let hub = TestHub::new("claude_code_gets_the_apps_through_its_own_program");
+    let file = hub.user.join(".claude").join(".claude.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let own = json!({ "type": "http", "url": "https://example.com/mcp" });
+    let theirs = json!({ "type": "stdio", "command": "node", "args": ["two.js"], "env": { "KEY": "secret" } });
+    let before = json!({ "theme": "dark", "mcpServers": { "own": own, "two": theirs }, "projects": { "/work": { "mcpServers": {} } } });
+    fs::write(&file, before.to_string()).unwrap();
+    let now = || serde_json::from_str::<Value>(&fs::read_to_string(&file).unwrap()).unwrap();
+    let ours = |app: &str| json!({ "type": "stdio", "command": arg(hub.program()), "args": ["connect", app], "env": {} });
+
+    // Its settings are there but the program isn't: nothing is on, and what can be done is said.
+    let one = hub.add_app("one");
+    let said = hub.run_failing(&["on", "one"]);
+    assert!(said.contains("Claude Code's `claude` program was not found on this computer") && said.contains("CRAFTHUB_CLAUDE"), "{said}");
+    assert!(hub.run(&["list"]).contains("set CRAFTHUB_CLAUDE to the program's path."));
+    assert!(!hub.server_started_on(one) && now() == before, "{}", now());
+
+    hub.has_claude_code();
+    hub.run(&["on", "one"]);
+    hub.add_app("two");
+    assert_eq!(listed(&hub, "two")["detail"], "registered by node");
+    hub.run(&["on", "two"]);
+    let mut on = before.clone();
+    on["mcpServers"] = json!({ "own": own, "one": ours("one"), "two": ours("two") });
+    assert_eq!(now(), on);
+    let copies = backups(&hub, "claude-code");
+    assert!(matches!(copies.as_slice(), [copy] if copy.ends_with("-two.json")), "{copies:?}");
+    let kept: Value = serde_json::from_str(&fs::read_to_string(hub.home.join("backup").join(&copies[0])).unwrap()).unwrap();
+    assert_eq!(kept, json!({ "two": theirs }));
+
+    hub.run(&["off", "all"]);
+    let mut off = before.clone();
+    off["mcpServers"] = json!({ "own": own });
+    assert_eq!(now(), off);
+}
+
+/// Claude Code refuses the hub's server: the one that had its name, which had to go first, is put
+/// back; when it refuses that one too, where its copy is is said.
+fn a_server_claude_code_refuses_takes_nothing_away() {
+    let hub = TestHub::new("a_server_claude_code_refuses_takes_nothing_away");
+    let file = hub.user.join(".claude").join(".claude.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let theirs = json!({ "type": "stdio", "command": "node", "args": ["fake.js"], "env": { "KEY": "secret" } });
+    fs::write(&file, json!({ "mcpServers": { "fake": theirs } }).to_string()).unwrap();
+    hub.has_claude_code();
+    let port = hub.add_app("fake");
+
+    hub.claude_code_refuses("connect");
+    let said = hub.run_failing(&["on", "fake"]);
+    assert!(said.contains("Claude Code did not accept the server: Cannot add MCP server \"fake\": not allowed by enterprise policy"), "{said}");
+    assert!(said.contains("The fake server it had is as it was."), "{said}");
+    assert_eq!(servers_in(&file), json!({ "fake": theirs }));
+
+    hub.claude_code_refuses("connect node");
+    let said = hub.run_failing(&["on", "fake"]);
+    let copies = backups(&hub, "claude-code");
+    let copy = hub.home.join("backup").join(copies.last().unwrap());
+    assert!(said.contains(&format!("The fake server it had could not be put back: it is in {}.", copy.display())), "{said}");
+    assert_eq!(serde_json::from_str::<Value>(&fs::read_to_string(copy).unwrap()).unwrap(), json!({ "fake": theirs }));
+    assert!(!hub.server_started_on(port), "a server was started");
+}
+
+/// A client whose file has comments is described as such, and keeps them. Its format then changed by
+/// hand in the hub's settings to one the hub doesn't know, it is left alone and that is said.
+fn a_described_client_keeps_its_comments_and_an_unknown_format_is_said() {
+    let hub = TestHub::new("a_described_client_keeps_its_comments_and_an_unknown_format_is_said");
+    let file = hub.user.join("editor").join("mcp.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let before = "{\n  // my servers\n  \"mcpServers\": {\n    \"mine\": { \"command\": \"npx\" } // the first\n  }\n}\n";
+    fs::write(&file, before).unwrap();
+    let said = hub.run_failing(&["clients", "add", "editor", "--file", arg(&file)]);
+    assert!(said.contains("could not be read as json"), "{said}");
+    hub.run(&["clients", "add", "editor", "--file", arg(&file), "--format", "JSONC"]);
+    hub.run(&["clients", "on", "editor"]);
+    hub.add_app("fake");
+    hub.run(&["on", "fake"]);
+    let with_it = fs::read_to_string(&file).unwrap();
+    assert!(with_it.contains("// my servers") && with_it.contains("\"fake\": {") && with_it.contains("// the first"), "{with_it}");
+    hub.run(&["off", "fake"]);
+    assert_eq!(fs::read_to_string(&file).unwrap(), before);
+
+    let config = hub.home.join("config.toml");
+    let settings = fs::read_to_string(&config).unwrap();
+    assert_eq!(settings.matches("format = \"jsonc\"").count(), 1, "{settings}");
+    fs::write(&config, settings.replace("format = \"jsonc\"", "format = \"json5\"")).unwrap();
+    let why = "`json5` is not a format the hub knows (json, jsonc or toml): describe editor again with `crafthub clients add`.";
+    assert!(hub.run(&["clients"]).contains(why));
+    let said = hub.run_failing(&["on", "fake"]);
+    assert!(said.contains(why), "{said}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), before);
+}
+
+/// What the hub made for a client goes with its last server: the whole file, for one that isn't on
+/// this computer; the servers' key, in a file that had none. What was there before stays, and so does
+/// what came after.
+fn a_client_turned_off_is_left_as_it_was_found() {
+    let hub = TestHub::new("a_client_turned_off_is_left_as_it_was_found");
+    hub.run(&["clients", "off", "claude-code"]);
+    hub.add_app("fake");
+    let gemini = hub.user.join(".gemini").join("settings.json");
+    let said = hub.run(&["clients", "on", "gemini-cli"]);
+    assert!(said.contains("Gemini CLI was not found on this computer"), "{said}");
+    let theme = "{\n  \"theme\": \"dark\"\n}\n";
+    let none = "{\n  \"mcpServers\": {}\n}\n";
+    for before in [None, Some(theme), Some(none)] {
+        let _ = fs::remove_file(&gemini);
+        if let Some(before) = before {
+            fs::create_dir_all(gemini.parent().unwrap()).unwrap();
+            fs::write(&gemini, before).unwrap();
+        }
+        hub.run(&["on", "fake"]);
+        assert_eq!(servers_in(&gemini)["fake"]["args"], json!(["connect", "fake"]));
+        hub.run(&["off", "fake"]);
+        assert_eq!(fs::read_to_string(&gemini).ok().as_deref(), before);
+        let _ = fs::remove_dir_all(hub.home.join("backup"));
+    }
+
+    // The client wrote its own settings meanwhile, in a file the hub had made.
+    fs::remove_file(&gemini).unwrap();
+    hub.run(&["on", "fake"]);
+    let mut settings: Value = serde_json::from_str(&fs::read_to_string(&gemini).unwrap()).unwrap();
+    settings["theme"] = json!("light");
+    fs::write(&gemini, settings.to_string()).unwrap();
+    hub.run(&["clients", "off", "gemini-cli"]);
+    let left: Value = serde_json::from_str(&fs::read_to_string(&gemini).unwrap()).unwrap();
+    assert_eq!(left, json!({ "theme": "light", "mcpServers": {} }));
+    // It is found here now, and it isn't said again.
+    let said = hub.run(&["clients", "on", "gemini-cli"]);
+    assert!(!said.contains("not found"), "{said}");
+}
+
 /// A client described as TOML, with its servers under a key of its own, gets one table per app,
 /// and the rest of its file is kept; turning the app off gives back the file as it was.
 fn a_toml_client_gets_a_table_of_its_own() {
@@ -698,10 +913,11 @@ fn removing_an_app_finishes_when_a_clients_file_cant_be_read() {
     for name in ["fake.token", "fake.json"] {
         fs::write(live.join(name), "kept").unwrap();
     }
-    // Cursor, never enabled, with a settings file that isn't JSON.
+    // Cursor, never enabled, with a settings file that isn't JSON and has the hub's program in it.
     let cursor = hub.user.join(".cursor").join("mcp.json");
     fs::create_dir_all(cursor.parent().unwrap()).unwrap();
-    fs::write(&cursor, "{ not json").unwrap();
+    let broken = r#"{ "mcpServers": { "fake": { "command": "/opt/crafthub", "args": ["connect", "fake"] }, } }"#;
+    fs::write(&cursor, broken).unwrap();
 
     let said = hub.run_failing(&["remove", "fake"]);
     assert_eq!(
@@ -718,9 +934,49 @@ fn removing_an_app_finishes_when_a_clients_file_cant_be_read() {
     for name in ["fake.token", "fake.json"] {
         assert!(!live.join(name).exists(), "{name} is still there");
     }
-    assert_eq!(fs::read_to_string(&cursor).unwrap(), "{ not json");
+    assert_eq!(fs::read_to_string(&cursor).unwrap(), broken);
     let said = hub.run_failing(&["list", "fake"]);
     assert!(said.contains("No such app"), "{said}");
+}
+
+/// Someone else's file that can't be read and says nothing of the hub or of the app, as Cursor's with
+/// a comment in it, is no reason for `off` to fail.
+fn a_broken_file_that_cant_have_the_app_fails_nothing() {
+    let hub = TestHub::new("a_broken_file_that_cant_have_the_app_fails_nothing");
+    let client = use_test_client(&hub);
+    hub.add_app("fake");
+    hub.run(&["on", "fake"]);
+    let cursor = hub.user.join(".cursor").join("mcp.json");
+    fs::create_dir_all(cursor.parent().unwrap()).unwrap();
+    let broken = "{\n  // mine\n  \"mcpServers\": { \"other\": { \"command\": \"npx\" } }\n}\n";
+    fs::write(&cursor, broken).unwrap();
+    assert_eq!(hub.run(&["off", "fake"]).split_whitespace().collect::<Vec<_>>(), ["fake", "off"]);
+    assert_eq!(servers_in(&client), json!({}));
+    // The app's name alone may be the hub's entry.
+    fs::write(&cursor, broken.replace("other", "fake")).unwrap();
+    let said = hub.run_failing(&["off", "fake"]);
+    assert!(said.contains("the fake entry may still be in it"), "{said}");
+}
+
+/// A client described to the hub is forgotten also when its file can't be read any more: that is said
+/// once, whatever the number of apps.
+fn a_described_client_with_a_broken_file_can_be_forgotten() {
+    let hub = TestHub::new("a_described_client_with_a_broken_file_can_be_forgotten");
+    let client = use_test_client(&hub);
+    hub.add_app("one");
+    hub.add_app("two");
+    fs::write(&client, "{ crafthub").unwrap();
+    let said = hub.run_failing(&["clients", "remove", "e2e"]);
+    assert_eq!(
+        said.trim(),
+        format!(
+            "e2e is forgotten, but the hub's servers could not be taken out of it:\ncould not read {}: the hub's entries may still be in it",
+            client.display()
+        )
+    );
+    assert!(settings(&hub).get("custom_clients").is_none(), "{:?}", settings(&hub));
+    let left: Vec<Value> = serde_json::from_str(&hub.run(&["clients", "--json"])).unwrap();
+    assert!(left.iter().all(|client| client["id"] != "e2e"), "{left:?}");
 }
 
 // ---------------------------------------------------------------- ports
@@ -773,9 +1029,7 @@ fn a_server_on_an_apps_port_is_asked_only_if_it_is_the_apps() {
         settings = settings.replace(&format!("port = {own}"), &format!("port = {now}"));
     }
     fs::write(&file, settings).unwrap();
-    let library = hub.user.join("Photos").join("Spain");
-    fs::create_dir_all(&library).unwrap();
-    fs::write(library.join("catalog.snap"), "").unwrap();
+    let library = library_at(hub.user.join("Photos").join("Spain"));
     let mut session = hub.connect("a");
     session.initialize("client-a");
     assert_eq!(session.tool("library_open", json!({ "path": arg(&library) }))["isError"], false);
@@ -1248,9 +1502,7 @@ fn paths_with_spaces_and_accents_reach_the_engine_whole() {
     not_stale(&hub, "spaced");
 
     // A library in such a folder, opened by a session: one argument too.
-    let library = docs.join("Photos é").join("Holiday 2026");
-    fs::create_dir_all(&library).unwrap();
-    fs::write(library.join("catalog.snap"), "").unwrap();
+    let library = library_at(docs.join("Photos é").join("Holiday 2026"));
     let library = arg(&library);
     let mut session = hub.connect("spaced");
     session.initialize("client-a");
@@ -1314,6 +1566,104 @@ fn apps_in_a_folder_named_for_them_are_found_and_run_from_there() {
     assert!(settings(&hub).get("app_folders").is_none());
     let said = hub.run_failing(&["app-folders", "remove", arg(&portable)]);
     assert!(said.contains("doesn't look for apps in"), "{said}");
+}
+
+/// `setup` adds and turns on the apps that are installed, and says in which clients they are now and
+/// what to do there; not in one that didn't take them.
+fn setup_turns_on_what_is_installed_and_says_where() {
+    let hub = TestHub::new("setup_turns_on_what_is_installed_and_says_where");
+    let broken = use_test_client(&hub);
+    fs::write(&broken, "{ \"mcpServers\": ").unwrap();
+    assert!(hub.run(&["setup"]).starts_with("Nothing new"));
+    let folder = hub.user.join("Portable");
+    fs::create_dir_all(&folder).unwrap();
+    place_engine(&hub, &folder.join(crafthub::paths::exe_name("gridcraft-cli")));
+    hub.run(&["app-folders", "add", arg(&folder)]);
+
+    let said = hub.set_up().unwrap_err();
+    assert!(said.contains("gridcraft        FAILED: e2e: ") && !said.contains("Registered in"), "{said}");
+    hub.run(&["remove", "gridcraft"]);
+
+    // Codex, which reads its servers when it starts, and one that doesn't.
+    fs::create_dir_all(hub.user.join(".codex")).unwrap();
+    hub.run(&["clients", "on", "codex"]);
+    let editor = hub.user.join("editor").join("mcp.json");
+    add_client(&hub, "editor", &editor, true);
+    fs::remove_file(&broken).unwrap();
+    fs::write(&broken, "{ \"mcpServers\": ").unwrap();
+    let said = hub.set_up().unwrap_err();
+    assert!(said.contains("could not be registered everywhere") && said.contains("e2e: "), "{said}");
+    assert!(said.trim_end().ends_with("Registered in Codex and editor. Open a new session there to use them; restart Codex first."), "{said}");
+    assert_eq!(servers_in(&editor)["gridcraft"]["args"], json!(["connect", "gridcraft"]));
+    assert_eq!(listed(&hub, "gridcraft")["state"], "On");
+    assert!(hub.run(&["setup"]).starts_with("Nothing new"));
+}
+
+/// `all` turns on, checks, restarts and turns off every app that was added.
+fn all_stands_for_every_app_added() {
+    let hub = TestHub::new("all_stands_for_every_app_added");
+    let client = use_test_client(&hub);
+    for command in [&["on", "all"][..], &["off", "all"]] {
+        assert_eq!(hub.run(command).trim(), "No apps have been added yet: `crafthub setup` adds every installed one.");
+    }
+    assert_eq!(hub.run(&["check"]).trim(), "No app is on.");
+    assert_eq!(hub.run(&["restart", "all"]).trim(), "No server is running.");
+
+    let ports = [hub.add_app("one"), hub.add_app("two")];
+    let each = |args: &[&str]| -> Vec<String> {
+        let said = hub.run(args);
+        said.lines().map(|line| line.split_whitespace().take(2).collect::<Vec<_>>().join(" ")).collect()
+    };
+    assert_eq!(each(&["on", "all"]), ["one on", "two on"]);
+    assert_eq!(servers_in(&client).as_object().unwrap().len(), 2);
+    assert_eq!(each(&["check"]), ["one OK", "two OK"]);
+    let pids = |status: &str| ports.map(|port| hub.wait_for_server(port, status, |status| status["engine"]["state"] == "ready")["pid"].clone());
+    let before = pids("the server");
+    assert_eq!(each(&["restart", "all"]), ["one restarted", "two restarted"]);
+    let after = pids("the new server");
+    assert!(before[0] != after[0] && before[1] != after[1], "{before:?} {after:?}");
+    assert_eq!(each(&["off", "all"]), ["one off", "two off"]);
+    assert_eq!(servers_in(&client), json!({}));
+    for port in ports {
+        wait_for("the server to stop", || (!port_in_use(port)).then_some(()));
+    }
+}
+
+/// What `snippet` prints to be pasted is what `on` writes in a client of each kind.
+fn a_snippet_is_what_on_writes() {
+    let hub = TestHub::new("a_snippet_is_what_on_writes");
+    hub.run(&["clients", "off", "claude-code"]);
+    let (json_file, toml_file) = (hub.user.join("json").join("mcp.json"), hub.user.join("toml").join("mcp.toml"));
+    for (id, file, options) in [("json", &json_file, &["--typed"][..]), ("toml", &toml_file, &["--format", "toml"])] {
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        hub.run(&[&["clients", "add", id, "--file", arg(file)], options].concat());
+        hub.run(&["clients", "on", id]);
+    }
+    let said = hub.run_failing(&["snippet"]);
+    assert!(said.contains("No apps have been added yet"), "{said}");
+    hub.add_app("one");
+    hub.add_app("two");
+    // None is on yet: every one that was added.
+    assert_eq!(serde_json::from_str::<Value>(&hub.run(&["snippet"])).unwrap()["mcpServers"].as_object().unwrap().len(), 2);
+    hub.run(&["on", "one"]);
+    assert_eq!(hub.run(&["snippet"]), fs::read_to_string(&json_file).unwrap());
+    assert_eq!(hub.run(&["snippet", "--format", "toml"]), fs::read_to_string(&toml_file).unwrap());
+    let jsonc = hub.run(&["snippet", "--format", "JSONC"]);
+    assert_eq!(serde_json::from_str::<Value>(&jsonc).unwrap()["mcpServers"], servers_in(&json_file));
+    let two: Value = serde_json::from_str(&hub.run(&["snippet", "two"])).unwrap();
+    assert_eq!(two, json!({ "mcpServers": { "two": { "type": "stdio", "command": arg(hub.program()), "args": ["connect", "two"] } } }));
+}
+
+/// A name that is no app's, mistyped say, is refused by every command that takes one: with a failure.
+fn an_app_the_hub_does_not_know_is_refused_everywhere() {
+    let hub = TestHub::new("an_app_the_hub_does_not_know_is_refused_everywhere");
+    use_test_client(&hub);
+    hub.add_app("fake");
+    for command in ["on", "off", "remove", "check", "doctor", "restart", "close-library", "root", "snippet"] {
+        let said = hub.run_failing(&[command, "fkae"]);
+        assert!(said.contains("`fkae` is not an app the hub knows"), "{command}: {said}");
+    }
+    assert!(settings(&hub)["apps"].as_table().unwrap().len() == 1);
 }
 
 /// `crafthub list` shows the app on, and doesn't ask for a restart to apply its settings.

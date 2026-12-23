@@ -39,8 +39,9 @@ panel = ["dep:eframe", "dep:png", "dep:rfd", "dep:sys-locale"]
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
-# preserve_order: a client's settings file is written back with its keys in the order they were in.
-serde_json = { version = "1", features = ["preserve_order"] }
+# A client's settings file is written back with its keys in the order they were in (preserve_order) and
+# its decimals as they were (float_roundtrip, which the engines' answers need too).
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 toml = "0.8"
 # Edits Codex's settings in place, keeping its comments and layout.
 toml_edit = "0.22"

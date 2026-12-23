@@ -1,9 +1,8 @@
 //! `crafthub`: the command-line tool, the shared server, and the bridge AI clients launch.
 
 use clap::{Parser, Subcommand};
-use crafthub::clients::Snapshot;
+use crafthub::clients::{Client, Format, Snapshot};
 use crafthub::config::{self, Config};
-use crafthub::control::{self, Occupant};
 use crafthub::hub::{self, AddOptions, App, Hub, Origin, StateKind};
 use crafthub::{catalog, clients, doctor, guide, linuxapp, macapp, paths, shim, token, uninstall, update_check};
 use serde_json::json;
@@ -70,7 +69,8 @@ enum Command {
     /// Move an app's server to another port
     Port { id: String, port: u16 },
     /// Set the control port the live server opens the desktop app with (`<app> --control PORT`) and
-    /// attaches to: give the app the same one when you open it yourself
+    /// attaches to: give the app the same one when you open it yourself. An app whose window lets AI
+    /// agents use it (its Preferences › AI agents) needs none
     Control {
         /// The app, or its live server
         id: String,
@@ -124,8 +124,8 @@ enum Command {
         /// One app (default: every app that is on)
         app: Option<String>,
         /// `json` for an mcpServers object, `toml` for [mcp_servers.<app>] tables
-        #[arg(long, default_value = "json")]
-        format: String,
+        #[arg(long, value_enum, ignore_case = true, default_value_t = Format::Json)]
+        format: Format,
     },
     /// Open the control panel window
     Panel,
@@ -182,9 +182,9 @@ enum ClientAction {
         /// Display name
         #[arg(long)]
         name: Option<String>,
-        /// The file's format: json or toml
-        #[arg(long, default_value = "json")]
-        format: String,
+        /// The file's format. For any other, paste into it what `crafthub snippet` prints
+        #[arg(long, value_enum, ignore_case = true, default_value_t = Format::Json)]
+        format: Format,
         /// The object or table holding the servers (default: mcpServers for json, mcp_servers for toml)
         #[arg(long)]
         key: Option<String>,
@@ -205,16 +205,16 @@ fn main() -> ExitCode {
         Command::Setup => setup(),
         Command::Add { id, cli, desktop, name, like, port, settings, off } => add(&id, AddOptions { cli, desktop, name, like, port, settings }, off),
         Command::Remove { id } => done(hub::remove(&id), &format!("{id}: removed")),
-        Command::On { app } => each(&app, "on", hub::turn_on),
-        Command::Off { app } => each(&app, "off", hub::turn_off),
+        Command::On { app } => turn_on(&app),
+        Command::Off { app } => turn_off(&app),
         Command::Port { id, port } => done(hub::set_port(&id, port), &format!("{id}: port {port}")),
         Command::Control { id, port } => control_port(&id, port),
         Command::Root { id, dirs, anywhere, save } => root(&id, dirs, anywhere, save),
         Command::AppFolders { action } => app_folders(action),
         Command::Check { app } => check(app.as_deref().unwrap_or("all")),
         Command::Doctor { id } => {
-            println!("{}", doctor::report(&id));
-            true
+            warn_unreadable(&Config::load());
+            report(hub::known(&id).map(|app| doctor::report(&app.id)))
         }
         Command::Restart { id } if id == "all" => restart_running(),
         Command::Restart { id } => done(hub::restart(&id), &format!("{id}: restarted")),
@@ -224,15 +224,20 @@ fn main() -> ExitCode {
         Command::Clients { action: Some(ClientAction::On { client }), .. } => set_client(&client, true),
         Command::Clients { action: Some(ClientAction::Off { client }), .. } => set_client(&client, false),
         Command::Clients { action: Some(ClientAction::Add { id, file, name, format, key, typed, restart }), .. } => {
-            let options = hub::ClientOptions { name, file, format: Some(format), key, typed, restart };
-            done(hub::add_client(&id, options), &format!("{id}: added. `crafthub clients on {id}` registers the apps that are on with it."))
+            let options = hub::ClientOptions { name, file, format, key, typed, restart };
+            report(hub::add_client(&id, options).map(|registered| match registered.as_deref() {
+                None => format!("{id}: added. `crafthub clients on {id}` registers the apps that are on with it."),
+                Some([]) => format!("{id}: described anew."),
+                Some(apps) => format!("{id}: described anew, registered {} in it.", apps.join(", ")),
+            }))
         }
         Command::Clients { action: Some(ClientAction::Remove { id }), .. } => done(hub::remove_client(&id), &format!("{id}: removed.")),
         Command::Guide => {
+            warn_unreadable(&Config::load());
             print!("{}", guide::text());
             true
         }
-        Command::Snippet { app, format } => snippet(app, &format),
+        Command::Snippet { app, format } => snippet(app, format),
         Command::Panel => panel(),
         Command::Tools { app } => tools(app.as_deref()),
         Command::Uninstall { yes } => uninstall_hub(yes),
@@ -273,36 +278,51 @@ fn report(outcome: Result<String, impl Display>) -> bool {
     }
 }
 
-/// The ids `which` stands for: one app, or with `all` every app that has been added (that can
-/// still be started, unless `even_gone`: turning off reaches an app whose tool is gone too).
-fn targets(which: &str, even_gone: bool) -> Vec<String> {
-    if which == "all" {
-        Hub::load().apps().into_iter().filter(|a| a.configured && (even_gone || a.available())).map(|a| a.id).collect()
-    } else {
-        vec![which.to_string()]
+/// Says why there are no settings to show, for the commands that only show them, when their file
+/// can't be read.
+fn warn_unreadable(config: &Config) {
+    if let Some(why) = &config.unreadable {
+        eprintln!("Warning: {why}. Until it is fixed the hub shows no settings, and saves none.");
     }
 }
 
-fn each(which: &str, word: &str, action: fn(&str) -> Result<(), hub::ActionError>) -> bool {
-    let ids = targets(which, word == "off");
-    if ids.is_empty() {
-        println!("No apps have been added yet: `crafthub setup` adds every installed one.");
+/// The apps `which` names: one, by its id, or with `all` those that `all` finds.
+fn targets(which: &str, all: fn() -> Result<Vec<App>, String>) -> Result<Vec<String>, String> {
+    if which == "all" {
+        Ok(all()?.into_iter().map(|app| app.id).collect())
+    } else {
+        Ok(vec![which.to_string()])
     }
-    each_of(ids, word, action)
 }
+
+fn turn_on(which: &str) -> bool {
+    each(targets(which, hub::all_added), NONE_ADDED, "on", hub::turn_on)
+}
+
+fn turn_off(which: &str) -> bool {
+    each(targets(which, hub::all_added_even_gone), NONE_ADDED, "off", hub::turn_off)
+}
+
+const NONE_ADDED: &str = "No apps have been added yet: `crafthub setup` adds every installed one.";
 
 /// Restarts every server that is running. After an update they are still the previous version;
 /// an app that is on with no server running needs nothing, its next session starts the new one.
 fn restart_running() -> bool {
-    let running = |app: &App| app.configured && matches!(control::occupant(&app.id, app.port), Occupant::Ours(_));
-    let ids: Vec<String> = Hub::load().apps().into_iter().filter(running).map(|app| app.id).collect();
-    if ids.is_empty() {
-        println!("No server is running.");
-    }
-    each_of(ids, "restarted", hub::restart)
+    each(targets("all", hub::all_running), "No server is running.", "restarted", hub::restart)
 }
 
-fn each_of(ids: Vec<String>, word: &str, action: fn(&str) -> Result<(), hub::ActionError>) -> bool {
+/// Does the same to each of these apps, and says how each went, or `none` when there are none.
+fn each(ids: Result<Vec<String>, String>, none: &str, word: &str, action: fn(&str) -> Result<(), hub::ActionError>) -> bool {
+    let ids = match ids {
+        Ok(ids) => ids,
+        Err(why) => {
+            eprintln!("{why}");
+            return false;
+        }
+    };
+    if ids.is_empty() {
+        println!("{none}");
+    }
     let mut ok = true;
     for id in ids {
         match action(&id) {
@@ -346,7 +366,9 @@ fn app_folders(action: Option<FolderAction>) -> bool {
         })),
         Some(FolderAction::Remove { folder }) => done(hub::remove_app_folder(&folder), &format!("{folder}: no longer looked in for apps")),
         None => {
-            let folders = Hub::load().config.app_folders;
+            let config = Config::load();
+            warn_unreadable(&config);
+            let folders = config.app_folders;
             if folders.is_empty() {
                 println!("The hub looks for apps where they are installed. For portable apps, or apps somewhere unusual:");
                 println!("  crafthub app-folders add <folder>    (it looks in the folders inside it too)");
@@ -376,9 +398,7 @@ fn origin(app: &App) -> &'static str {
 
 fn list(only: Option<&str>, as_json: bool) -> bool {
     let hub = Hub::load();
-    if let Some(why) = &hub.config.unreadable {
-        eprintln!("Warning: {why}. Until it is fixed the hub shows no settings, and saves none.");
-    }
+    warn_unreadable(&hub.config);
     let unknown = hub.config.unknown(None);
     if !unknown.is_empty() {
         eprintln!("Warning: config.toml has settings this version doesn't know, which do nothing: {}.", unknown.join(", "));
@@ -479,6 +499,10 @@ fn update_check_now() -> bool {
 }
 
 fn setup() -> bool {
+    if let Err(why) = config::ensure_writable() {
+        eprintln!("{why}");
+        return false;
+    }
     let enabled = clients::enabled(&Config::load());
     if enabled.is_empty() {
         eprintln!("{}", hub::no_client_hint());
@@ -500,9 +524,36 @@ fn setup() -> bool {
             }
         }
     }
-    let names: Vec<&str> = enabled.iter().map(|client| client.name).collect();
-    println!("\nRegistered in {}. Open a new session there to use them.", names.join(", "));
+    let ids: Vec<&str> = results.iter().map(|(app, _)| app.id.as_str()).collect();
+    if let Some(said) = where_to_use(&ids, "them") {
+        println!("\n{said}");
+    }
     ok
+}
+
+/// The enabled clients that have at least one of these apps, and what to do there to use them; `None`
+/// when no client has.
+fn where_to_use(ids: &[&str], them: &str) -> Option<String> {
+    let registered = Snapshot::take(&Config::load());
+    let have: Vec<&str> = ids.iter().flat_map(|id| registered.of(id).ours).map(|client| client.id).collect();
+    let clients: Vec<&Client> = registered.clients().filter(|client| have.contains(&client.id)).collect();
+    (!clients.is_empty()).then(|| format!("Registered in {}. {}", client_names(&clients), to_use(&clients, them)))
+}
+
+fn client_names(clients: &[&Client]) -> String {
+    in_words(&clients.iter().map(|client| client.name.to_string()).collect::<Vec<_>>())
+}
+
+/// What to do in the clients where apps were just registered: some read their servers only when they
+/// start.
+fn to_use(clients: &[&Client], them: &str) -> String {
+    let (restart, open): (Vec<&Client>, Vec<&Client>) = clients.iter().partition(|client| client.needs_restart);
+    let restart_them = client_names(&restart);
+    match (open.is_empty(), restart.is_empty()) {
+        (true, _) => format!("Restart {restart_them} to load {them}."),
+        (false, true) => format!("Open a new session there to use {them}."),
+        (false, false) => format!("Open a new session there to use {them}; restart {restart_them} first."),
+    }
 }
 
 /// `crafthub root`: show or set the folders an app's engine may read and write, and for one that
@@ -519,9 +570,13 @@ fn root(id: &str, dirs: Vec<String>, anywhere: bool, save: Option<String>) -> bo
             return false;
         }
     }
-    let Some(app) = Hub::load().app(id) else {
-        eprintln!("`{id}` is not an app the hub knows.");
-        return false;
+    warn_unreadable(&Config::load());
+    let app = match hub::known(id) {
+        Ok(app) => app,
+        Err(why) => {
+            eprintln!("{why}");
+            return false;
+        }
     };
     let shown = |app: &App| match app.files() {
         None => format!("{id}: this engine can't be restricted to a folder (its command-line tool has no option for it)."),
@@ -557,22 +612,8 @@ fn control_port(id: &str, port: u16) -> bool {
 }
 
 /// `crafthub snippet`: the servers as text, for a client whose settings the hub can't edit.
-fn snippet(app: Option<String>, format: &str) -> bool {
-    let apps: Vec<String> = match app {
-        Some(app) => vec![app],
-        None => {
-            let hub = Hub::load();
-            let registered = Snapshot::take(&hub.config);
-            let on: Vec<String> = hub.apps().iter().filter(|app| hub::is_on(app, &registered)).map(|app| app.id.clone()).collect();
-            // Nothing is on yet: every app that has been added, so there is something to paste.
-            if on.is_empty() {
-                hub.apps().into_iter().filter(|app| app.configured && app.available()).map(|app| app.id).collect()
-            } else {
-                on
-            }
-        }
-    };
-    match clients::snippet(&apps, format) {
+fn snippet(app: Option<String>, format: Format) -> bool {
+    match servers_to_paste(app, format) {
         Ok(text) => {
             print!("{text}");
             true
@@ -584,9 +625,29 @@ fn snippet(app: Option<String>, format: &str) -> bool {
     }
 }
 
+fn servers_to_paste(app: Option<String>, format: Format) -> Result<String, String> {
+    let apps: Vec<String> = match app {
+        Some(app) => {
+            warn_unreadable(&Config::load());
+            vec![hub::known(&app)?.id]
+        }
+        None => {
+            let on = hub::all_on()?;
+            // Nothing is on yet: every app that has been added, so there is something to paste.
+            let apps = if on.is_empty() { hub::all_added()? } else { on };
+            apps.into_iter().map(|app| app.id).collect()
+        }
+    };
+    if apps.is_empty() {
+        return Err(NONE_ADDED.to_string());
+    }
+    clients::snippet(&apps, format)
+}
+
 /// `crafthub clients`: the AI clients the hub knows, which are on this computer, which are enabled.
 fn list_clients(as_json: bool) -> bool {
     let config = Config::load();
+    warn_unreadable(&config);
     let enabled = clients::enabled(&config);
     let is_enabled = |id: &str| enabled.iter().any(|e| e.id == id);
     if as_json {
@@ -617,6 +678,9 @@ fn list_clients(as_json: bool) -> bool {
     if is_enabled(clients::CLAUDE_CODE) && !clients::claude_found() {
         println!("\n{}.", clients::NO_CLAUDE);
     }
+    for problem in clients::all_in(&config).iter().filter_map(|client| client.problem()) {
+        println!("\n{problem}");
+    }
     println!("\n`crafthub clients on <client>` registers the apps that are on with it; `off` takes them out again.");
     println!("A client that isn't listed: `crafthub clients add <id> --file <its MCP settings file>` (see `crafthub guide`).");
     true
@@ -627,12 +691,14 @@ fn set_client(id: &str, on: bool) -> bool {
     if !on {
         return done(hub::disable_client(id), &format!("{name}: disabled, the hub's servers were taken out of it."));
     }
+    let found = clients::get(id).is_none_or(|client| client.detected());
     report(hub::enable_client(id).map(|apps| {
-        let restart = if clients::get(id).is_some_and(|client| client.needs_restart) { format!(" Restart {name} to load them.") } else { String::new() };
+        let absent = if found { String::new() } else { format!("\n{name} was not found on this computer: it is ready for when it is installed.") };
         if apps.is_empty() {
-            format!("{name}: enabled. No app is on yet: `crafthub on <app>` registers one.")
+            format!("{name}: enabled. No app is on yet: `crafthub on <app>` registers one.{absent}")
         } else {
-            format!("{name}: enabled, registered {}.{restart}", apps.join(", "))
+            let to_use = clients::get(id).map(|client| to_use(&[client], "them")).unwrap_or_default();
+            format!("{name}: enabled, registered {}. {to_use}{absent}", apps.join(", "))
         }
     }))
 }
@@ -653,16 +719,16 @@ fn add(id: &str, options: AddOptions, stay_off: bool) -> bool {
     if stay_off {
         return true;
     }
-    done(hub::turn_on(id), &format!("{id}: on. Open a new AI client session to use it."))
+    report(hub::turn_on(id).map(|()| format!("{id}: on. {}", where_to_use(&[&app.id], "it").unwrap_or_default())))
 }
 
 fn check(which: &str) -> bool {
-    let ids: Vec<String> = if which == "all" {
-        let hub = Hub::load();
-        let registered = Snapshot::take(&hub.config);
-        hub.apps().into_iter().filter(|app| hub::is_on(app, &registered)).map(|a| a.id).collect()
-    } else {
-        vec![which.to_string()]
+    let ids = match targets(which, hub::all_on) {
+        Ok(ids) => ids,
+        Err(why) => {
+            eprintln!("{why}");
+            return false;
+        }
     };
     if ids.is_empty() {
         println!("No app is on.");
@@ -804,5 +870,76 @@ fn panel() -> bool {
             eprintln!("Could not open the control panel: {e}");
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::error::ErrorKind;
+    use clap::CommandFactory;
+
+    const TECHNICAL: &str = include_str!("../../TECHNICAL.md");
+
+    /// A command line as the documents write it, with something in place of what is in angle brackets.
+    fn filled_in(line: &str) -> Vec<String> {
+        let mut words = String::new();
+        let mut rest = line;
+        while let Some((before, after)) = rest.split_once('<') {
+            let (name, after) = after.split_once('>').unwrap_or_else(|| panic!("{line}"));
+            words.push_str(before);
+            words.push_str(match name {
+                "port" => "7801",
+                "command" => "list",
+                _ => "something",
+            });
+            rest = after.trim_start_matches('…');
+        }
+        words.push_str(rest);
+        // What is in quotes is one word.
+        let parts = words.split('"').enumerate();
+        parts.flat_map(|(n, part)| if n % 2 == 1 { vec![part.to_string()] } else { part.split_whitespace().map(str::to_string).collect() }).collect()
+    }
+
+    fn accepts(line: &str) {
+        match Cli::try_parse_from(filled_in(line)).map(|_| ()) {
+            Ok(()) => {}
+            Err(e) if e.kind() == ErrorKind::DisplayHelp => {}
+            Err(e) => panic!("`{line}`: {e}"),
+        }
+    }
+
+    /// The lines of a text that are commands to run as they are, without what is said after them.
+    fn commands(text: &str) -> Vec<&str> {
+        let lines = text.lines().map(str::trim_start).filter(|line| line.starts_with("crafthub "));
+        lines.map(|line| line.split("  ").next().unwrap_or(line)).map(|line| line.split(" #").next().unwrap_or(line).trim()).collect()
+    }
+
+    /// An AI agent runs the guide's commands as they are written, and a person the documents'.
+    #[test]
+    fn every_command_the_guide_and_the_documents_give_is_accepted() {
+        let guide = guide::text_for(&guide::Here::default());
+        let guided = commands(&guide);
+        assert!(guided.len() > 10, "{guided:?}");
+        // Also the ones in a sentence.
+        let said: Vec<&str> = guide.split('`').skip(1).step_by(2).filter(|said| said.starts_with("crafthub ")).collect();
+        assert!(said.len() > 10, "{said:?}");
+        let documented = [commands(TECHNICAL), commands(include_str!("../../README.md"))].concat();
+        assert!(documented.len() > 10, "{documented:?}");
+        guided.into_iter().chain(said).chain(documented).for_each(accepts);
+    }
+
+    /// Each is told of in TECHNICAL.md, in the table of commands or where it belongs.
+    #[test]
+    fn every_command_is_in_the_documents() {
+        Cli::command().debug_assert();
+        let cli = Cli::command();
+        let missing: Vec<&str> = cli
+            .get_subcommands()
+            .filter(|command| !command.is_hide_set())
+            .map(|command| command.get_name())
+            .filter(|name| !TECHNICAL.contains(&format!("`crafthub {name}")))
+            .collect();
+        assert_eq!(missing, Vec::<&str>::new(), "not in TECHNICAL.md");
     }
 }

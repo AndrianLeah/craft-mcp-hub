@@ -12,15 +12,31 @@ use std::path::Path;
 /// by more people than before.
 /// A symbolic link is written through, not replaced: settings kept in a dotfiles folder stay linked.
 pub fn write_atomic(path: &Path, content: &[u8]) -> io::Result<()> {
-    replace(path, content, true)
+    replace(path, content, Readers::AsBefore)
 }
 
 /// As [`write_atomic`], for a secret: the file is this user's alone, whatever the old one was.
 pub fn write_private(path: &Path, content: &[u8]) -> io::Result<()> {
-    replace(path, content, false)
+    replace(path, content, Readers::OnlyMe)
 }
 
-fn replace(path: &Path, content: &[u8], keep_permissions: bool) -> io::Result<()> {
+/// As [`write_atomic`], for a file that is there for other programs to read, such as an app menu
+/// entry: like any new file, also in place of one that was private or read-only.
+pub fn write_shared(path: &Path, content: &[u8]) -> io::Result<()> {
+    replace(path, content, Readers::Anyone)
+}
+
+/// Who may read a file that is written.
+#[derive(Clone, Copy, PartialEq)]
+enum Readers {
+    /// Who could read the old one; only the user when there was none.
+    AsBefore,
+    OnlyMe,
+    /// Whoever may read the files the user makes.
+    Anyone,
+}
+
+fn replace(path: &Path, content: &[u8], readers: Readers) -> io::Result<()> {
     let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     if let Some(dir) = target.parent() {
         // The hub's folder, when this is the first thing in it, is for this user only.
@@ -31,7 +47,7 @@ fn replace(path: &Path, content: &[u8], keep_permissions: bool) -> io::Result<()
         }
     }
     // A file made read-only is left alone, as on Windows, where it couldn't be replaced anyway.
-    if fs::metadata(&target).is_ok_and(|meta| meta.permissions().readonly()) {
+    if readers != Readers::Anyone && fs::metadata(&target).is_ok_and(|meta| meta.permissions().readonly()) {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("{} is read-only", target.display())));
     }
     // A name of its own, so that two programs writing the same file at once don't share it.
@@ -40,8 +56,9 @@ fn replace(path: &Path, content: &[u8], keep_permissions: bool) -> io::Result<()
     let mut name = target.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".crafthub-tmp-{}-{n}", std::process::id()));
     let temp = target.with_file_name(name);
-    let existing = fs::metadata(&target).ok().filter(|_| keep_permissions);
-    let written = private_options().write(true).create(true).truncate(true).open(&temp).and_then(|mut file| {
+    let existing = fs::metadata(&target).ok().filter(|_| readers == Readers::AsBefore);
+    let mut options = if readers == Readers::Anyone { OpenOptions::new() } else { private_options() };
+    let written = options.write(true).create(true).truncate(true).open(&temp).and_then(|mut file| {
         // Before anything is in it.
         #[cfg(windows)]
         if existing.is_some() {
@@ -215,6 +232,22 @@ mod tests {
         }
         // The entry given above, the only one, and the line that says how many files were looked at.
         assert_eq!(icacls(&limited, &[]).lines().filter(|line| line.contains(":(")).count(), 1);
+    }
+
+    /// Whatever the old one was: the desktop's programs, which may run as others, read it.
+    #[cfg(unix)]
+    #[test]
+    fn a_shared_file_is_like_any_new_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = Folder::new("files-shared");
+        let (file, plain) = (dir.join("app.desktop"), dir.join("plain"));
+        fs::write(&plain, "").unwrap();
+        let mode = |file: &Path| fs::metadata(file).unwrap().permissions().mode() & 0o777;
+        write_shared(&file, b"one").unwrap();
+        assert_eq!(mode(&file), mode(&plain));
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o400)).unwrap();
+        write_shared(&file, b"two").unwrap();
+        assert_eq!((mode(&file), fs::read_to_string(&file).unwrap().as_str()), (mode(&plain), "two"));
     }
 
     #[cfg(unix)]

@@ -17,14 +17,6 @@ use std::time::Duration;
 /// The file in a fetched tool's folder that says which version it is.
 const VERSION_FILE: &str = "VERSION";
 
-fn binary(app: &CatalogApp) -> &str {
-    if app.binary.is_empty() {
-        &app.id
-    } else {
-        &app.binary
-    }
-}
-
 /// The version of the desktop app installed on this computer.
 pub fn desktop_version(app: &CatalogApp) -> Option<String> {
     let plist = discover::mac_bundle(app)?.join("Contents/Info.plist");
@@ -91,7 +83,7 @@ pub fn fetch_cli(app: &CatalogApp) -> Result<PathBuf, String> {
         return Err(format!("The catalog doesn't say where {} is published, so its command-line tool can't be fetched.", app.name));
     }
     let version = desktop_version(app).ok_or_else(|| format!("Could not read which version of {} is installed.", app.name))?;
-    let program = format!("{}-cli", binary(app));
+    let program = format!("{}-cli", app.binary_name());
     let asset = format!("{program}-{version}-macos-universal.zip");
     let base = format!("https://github.com/{}/releases/download/v{version}", app.repo);
 

@@ -214,10 +214,6 @@ pub fn wait_gone(what: &str, processes: &[Process]) {
 
 /// Ends a process at once, giving it no chance to clean up: the way a crash ends it.
 pub fn kill_hard(pid: u64) {
-    kill(pid);
-}
-
-fn kill(pid: u64) {
     let pid = pid.to_string();
     let mut command = if cfg!(windows) {
         let mut taskkill = Command::new("taskkill");
@@ -245,6 +241,8 @@ pub struct TestHub {
     ports: Mutex<Vec<u16>>,
     /// Engines attached to a desktop app keep running when the app goes away.
     outlives_app: AtomicBool,
+    /// The hub is told where a `claude` program is, the stand-in.
+    claude_code: AtomicBool,
     /// How long the servers give an engine to get ready, when not the usual minute.
     start_deadline_ms: Mutex<Option<u64>>,
     bridges: AtomicUsize,
@@ -266,6 +264,7 @@ impl TestHub {
             user,
             ports: Mutex::new(Vec::new()),
             outlives_app: AtomicBool::new(false),
+            claude_code: AtomicBool::new(false),
             start_deadline_ms: Mutex::new(None),
             bridges: AtomicUsize::new(0),
         }
@@ -293,10 +292,24 @@ impl TestHub {
         if self.outlives_app.load(Ordering::Relaxed) {
             command.env(engine::OUTLIVES_APP_VAR, "1");
         }
+        if self.claude_code.load(Ordering::Relaxed) {
+            command.env("CRAFTHUB_CLAUDE", self.engine());
+        }
         if let Some(ms) = *lock(&self.start_deadline_ms) {
             command.env("CRAFTHUB_START_DEADLINE_MS", ms.to_string());
         }
         command
+    }
+
+    /// Installs the stand-in for Claude Code's `claude` program (`claude.rs`), which changes
+    /// `.claude/.claude.json` in the test's home folder.
+    pub fn has_claude_code(&self) {
+        self.claude_code.store(true, Ordering::Relaxed);
+    }
+
+    /// Has Claude Code refuse from now on the servers that hold one of these words.
+    pub fn claude_code_refuses(&self, words: &str) {
+        fs::write(self.record.with_extension("claude-refuses"), words).expect("the stand-in claude can be told to refuse");
     }
 
     /// Has the engines started from now on start a program of their own, which sleeps until it is
@@ -412,10 +425,23 @@ impl TestHub {
 
     /// Runs `crafthub` with these arguments, which must fail, and returns what it said.
     pub fn run_failing(&self, args: &[&str]) -> String {
-        let output = self.command().args(args).output().expect("crafthub runs");
-        let said = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-        assert!(!output.status.success(), "`crafthub {}` should have failed: {said}", args.join(" "));
+        let (worked, said) = self.ask(args);
+        assert!(!worked, "`crafthub {}` should have failed: {said}", args.join(" "));
         said
+    }
+
+    /// Runs `crafthub` with these arguments, which must do well, and returns all it said, its
+    /// warnings too.
+    pub fn said(&self, args: &[&str]) -> String {
+        let (worked, said) = self.ask(args);
+        assert!(worked, "`crafthub {}` failed: {said}", args.join(" "));
+        said
+    }
+
+    /// Runs `crafthub`: whether it did well, and what it said, on its two outputs.
+    fn ask(&self, args: &[&str]) -> (bool, String) {
+        let output = self.command().args(args).output().expect("crafthub runs");
+        (output.status.success(), format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)))
     }
 
     /// Adds the stand-in engine as a custom app, the way a person adds one, on a free port. It is
@@ -464,6 +490,17 @@ impl TestHub {
         let port = self.on_free_port(|port| ["add", id, "--port", port, "--off"].map(String::from).to_vec());
         lock(&self.ports).push(port);
         port
+    }
+
+    /// `crafthub setup`, which gives the apps it adds their usual ports: their servers are stopped at
+    /// the end like the others. Returns what it said.
+    pub fn set_up(&self) -> Result<String, String> {
+        let outcome = self.try_run(&["setup"]);
+        let settings: toml::Table = fs::read_to_string(self.home.join("config.toml")).unwrap_or_default().parse().unwrap_or_default();
+        let apps = settings.get("apps").and_then(toml::Value::as_table).cloned().unwrap_or_default();
+        let ports = apps.values().filter_map(|app| app.get("port")?.as_integer()).filter_map(|port| u16::try_from(port).ok());
+        lock(&self.ports).extend(ports);
+        outcome
     }
 
     pub fn add_app_at(&self, id: &str, port: u16) {
@@ -605,7 +642,7 @@ impl TestHub {
     /// port to be free.
     pub fn close_app(&self, control: u16) {
         let pid = self.app_starts().last().and_then(|start| start["pid"].as_u64()).expect("the app was opened");
-        kill(pid);
+        kill_hard(pid);
         wait_for("the app to close", || (!port_in_use(control)).then_some(()));
     }
 
@@ -643,7 +680,7 @@ impl TestHub {
         // test's token with the same process id. The port may be another test's by now, and the
         // process id another program's, as Windows gives them out again quickly.
         if let Some(pid) = self.status(port).filter(|now| port_in_use(port) && now["pid"] == status["pid"]).and_then(|now| now["pid"].as_u64()) {
-            kill(pid);
+            kill_hard(pid);
         }
     }
 
@@ -670,7 +707,7 @@ impl Drop for TestHub {
         for start in self.app_starts() {
             if let (Some(pid), Some(started_at)) = (start["pid"].as_u64(), start["startedAt"].as_u64()) {
                 if crafthub::proc::running(pid as u32).is_some_and(|now| now.started_at == started_at && started_at != 0) {
-                    kill(pid);
+                    kill_hard(pid);
                 }
             }
         }
@@ -832,8 +869,42 @@ pub fn use_test_client(hub: &TestHub) -> PathBuf {
     client_file
 }
 
-/// The servers in a JSON client's settings file.
+/// The servers in a JSON client's settings file: none when there is no file.
 pub fn servers_in(file: &Path) -> Value {
-    let text = fs::read_to_string(file).unwrap_or_default();
+    let Ok(text) = fs::read_to_string(file) else { return json!({}) };
     serde_json::from_str::<Value>(&text).unwrap_or_else(|e| panic!("not JSON ({e}): {text}"))["mcpServers"].clone()
+}
+
+/// What `crafthub list <app> --json` says of the app.
+pub fn listed(hub: &TestHub, id: &str) -> Value {
+    let listed: Value = serde_json::from_str(&hub.run(&["list", id, "--json"])).expect("list --json prints JSON");
+    listed[0].clone()
+}
+
+/// An app's log (`fake`: its server's; `fake-client`: its bridges').
+pub fn log(hub: &TestHub, name: &str) -> String {
+    fs::read_to_string(hub.home.join("logs").join(format!("{name}.log"))).unwrap_or_default()
+}
+
+/// What the stand-in engine put in a tool's answer.
+pub fn content(result: &Value) -> &Value {
+    &result["structuredContent"]
+}
+
+/// The text of a tool's answer.
+pub fn text(result: &Value) -> &str {
+    result["content"][0]["text"].as_str().unwrap_or_else(|| panic!("no text in {result}"))
+}
+
+pub fn initialize_request(id: Value, client: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": client, "version": "1.0" }
+    } })
+}
+
+/// A photo library's folder: the hub knows one by its catalog.
+pub fn library_at(dir: PathBuf) -> PathBuf {
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("catalog.snap"), "").unwrap();
+    dir
 }

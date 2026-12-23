@@ -1,36 +1,45 @@
 //! The copies of a client's settings that the hub keeps before it changes them, in its backup
-//! folder: `<client>-<when>-<file>`, the five newest of each client, and always the newest one
-//! from before the hub was in it, which is the way back.
+//! folder: `<client>-<when>-<file>`, the five newest of each file, and always the newest one from
+//! before the hub was in it, which is the way back.
 
 use crate::files;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-/// How many copies of a client's settings are kept.
+/// How many copies of a file of a client's are kept.
 const KEPT: usize = 5;
 
 /// Keeps `text`, the settings of `client` as they are before a change, under the settings file's
 /// `name`. A copy never takes another's place: of those made in the same second, each is numbered
-/// after the last (also when an earlier one has been deleted since).
-pub fn keep(dir: &Path, client: &str, when: &str, name: &str, text: &str) -> io::Result<()> {
+/// after the last (also when an earlier one has been deleted since). Returns the copy's path.
+pub fn keep(dir: &Path, client: &str, when: &str, name: &str, text: &str) -> io::Result<PathBuf> {
     files::create_private_dir(dir)?;
-    let mut nth = copies(dir, client).into_iter().filter(|((made, _), _)| made == when).map(|((_, nth), _)| nth).max().unwrap_or(0) + 1;
-    let mut copy = loop {
+    let mut nth = copies(dir, client, name).into_iter().filter(|((made, _), _)| made == when).map(|((_, nth), _)| nth).max().unwrap_or(0) + 1;
+    let (mut copy, path) = loop {
         let same_second = if nth == 1 { String::new() } else { format!(".{nth}") };
-        match files::private_options().write(true).create_new(true).open(dir.join(format!("{client}-{when}{same_second}-{name}"))) {
+        let path = dir.join(format!("{client}-{when}{same_second}-{name}"));
+        match files::private_options().write(true).create_new(true).open(&path) {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => nth += 1,
-            opened => break opened?,
+            opened => break (opened?, path),
         }
     };
     copy.write_all(text.as_bytes())?;
-    copy.sync_all()
+    copy.sync_all()?;
+    Ok(path)
 }
 
-/// Deletes the client's older copies: all but the newest ones, and the newest from before the hub
-/// was in the client (`from_before` tells one by its text).
-pub fn prune(dir: &Path, client: &str, from_before: impl Fn(&str) -> bool) {
-    let mut copies = copies(dir, client);
+/// The newest copy of this file of the client's from before the hub was in it.
+pub fn before_the_hub(dir: &Path, client: &str, name: &str, from_before: impl Fn(&str) -> bool) -> Option<String> {
+    let mut copies = copies(dir, client, name);
+    copies.sort_by(|a, b| b.cmp(a));
+    copies.iter().filter_map(|(_, copy)| fs::read_to_string(copy).ok()).find(|text| from_before(text))
+}
+
+/// Deletes the older copies of this file of the client's: all but the newest ones, and the newest
+/// from before the hub was in it (`from_before` tells one by its text).
+pub fn prune(dir: &Path, client: &str, name: &str, from_before: impl Fn(&str) -> bool) {
+    let mut copies = copies(dir, client, name);
     copies.sort_by(|a, b| b.cmp(a));
     let is_from_before = |copy: &PathBuf| fs::read_to_string(copy).is_ok_and(|text| from_before(&text));
     let mut way_back = copies.iter().take(KEPT).any(|(_, copy)| is_from_before(copy));
@@ -43,19 +52,18 @@ pub fn prune(dir: &Path, client: &str, from_before: impl Fn(&str) -> bool) {
     }
 }
 
-/// The client's copies, each with when it was made (see [`made`]).
-fn copies(dir: &Path, client: &str) -> Vec<((String, u32), PathBuf)> {
+/// The copies of this file of the client's, each with when it was made (see [`made`]).
+fn copies(dir: &Path, client: &str, name: &str) -> Vec<((String, u32), PathBuf)> {
     let files = fs::read_dir(dir).into_iter().flatten().flatten();
-    files.filter_map(|entry| Some((made(&entry.file_name().to_string_lossy(), client)?, entry.path()))).collect()
+    files.filter_map(|entry| Some((made(&entry.file_name().to_string_lossy(), client, name)?, entry.path()))).collect()
 }
 
 /// When a file of the backup folder was made, and which of that second it is, if it is a copy of
-/// this client's settings: `<client>-20261223-101500-<file>`, or `<client>-20261223-101500.2-<file>`.
+/// this client's file `name`: `<client>-20261223-101500-<name>`, or `<client>-20261223-101500.2-<name>`.
 /// Another client's id may start with this one's (`editor` and `editor-2`): the time tells them apart.
-fn made(file: &str, client: &str) -> Option<(String, u32)> {
-    let rest = file.strip_prefix(client)?.strip_prefix('-')?;
-    let (day, rest) = rest.split_once('-')?;
-    let (time, _) = rest.split_once('-')?;
+fn made(file: &str, client: &str, name: &str) -> Option<(String, u32)> {
+    let rest = file.strip_prefix(client)?.strip_prefix('-')?.strip_suffix(name)?.strip_suffix('-')?;
+    let (day, time) = rest.split_once('-')?;
     let (time, nth) = match time.split_once('.') {
         Some((time, nth)) => (time, nth.parse().ok()?),
         None => (time, 1),
@@ -102,7 +110,7 @@ mod tests {
         keep(&folder, "cursor", "20261223-101500", "mcp.json", "the original").unwrap();
         for n in 0..12 {
             keep(&folder, "cursor", "20261223-101501", "mcp.json", &format!("crafthub {n}")).unwrap();
-            prune(&folder, "cursor", no_hub);
+            prune(&folder, "cursor", "mcp.json", no_hub);
         }
         let mut texts: Vec<String> = texts(&folder).into_iter().map(|(_, text)| text).collect();
         texts.sort();
@@ -110,16 +118,31 @@ mod tests {
         assert_eq!(texts, ["crafthub 10", "crafthub 11", "crafthub 7", "crafthub 8", "crafthub 9", "the original"]);
     }
 
+    /// Claude Code's servers are kept one by one, a file each: one's copies don't push out another's.
+    #[test]
+    fn each_file_has_its_own_copies() {
+        let folder = Folder::new("backup-files");
+        for n in 0..8 {
+            let name = format!("app{n}.json");
+            let kept = keep(&folder, "claude-code", "20261223-101500", &name, "theirs").unwrap();
+            prune(&folder, "claude-code", &name, no_hub);
+            assert_eq!(kept, folder.join(format!("claude-code-20261223-101500-app{n}.json")));
+        }
+        assert_eq!(texts(&folder).len(), 8);
+    }
+
     #[test]
     fn a_clients_copies_are_its_own_only() {
-        let when = |file, client| made(file, client).map(|(when, nth)| format!("{when} {nth}"));
-        assert_eq!(when("claude-code-20261206-101500-figcraft.json", "claude-code").as_deref(), Some("20261206-101500 1"));
-        assert_eq!(when("claude-20261206-101500.12-settings.json", "claude").as_deref(), Some("20261206-101500 12"));
+        let when = |file, client, name| made(file, client, name).map(|(when, nth)| format!("{when} {nth}"));
+        assert_eq!(when("claude-code-20261206-101500-figcraft.json", "claude-code", "figcraft.json").as_deref(), Some("20261206-101500 1"));
+        assert_eq!(when("claude-20261206-101500.12-settings.json", "claude", "settings.json").as_deref(), Some("20261206-101500 12"));
         // A custom client called `claude` doesn't prune Claude Code's or Claude Desktop's copies,
         // nor `editor` those of `editor-2`.
-        assert_eq!(when("claude-code-20261206-101500-figcraft.json", "claude"), None);
-        assert_eq!(when("claude-desktop-20261206-101500-claude_desktop_config.json", "claude"), None);
-        assert_eq!(when("editor-2-20261206-101500-mcp.json", "editor"), None);
-        assert_eq!(when("editor-notes.txt", "editor"), None);
+        assert_eq!(when("claude-code-20261206-101500-figcraft.json", "claude", "figcraft.json"), None);
+        assert_eq!(when("claude-desktop-20261206-101500-claude_desktop_config.json", "claude", "claude_desktop_config.json"), None);
+        assert_eq!(when("editor-2-20261206-101500-mcp.json", "editor", "mcp.json"), None);
+        assert_eq!(when("editor-notes.txt", "editor", "notes.txt"), None);
+        // Nor is a file whose name only ends like this one's a copy of it.
+        assert_eq!(when("editor-20261206-101500-my-mcp.json", "editor", "mcp.json"), None);
     }
 }

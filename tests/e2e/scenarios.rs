@@ -1,7 +1,10 @@
 //! The tests: what an AI client and the person using the hub see, through `crafthub serve` and
 //! `crafthub connect` as clients use them.
 
-use crate::support::{arg, kill_hard, latest_child, port_in_use, servers_in, skip, use_test_client, wait_for, wait_gone, Process, Raw, Session, TestHub};
+use crate::support::{
+    arg, content, initialize_request, kill_hard, latest_child, library_at, listed, log, port_in_use, servers_in, skip, text, use_test_client, wait_for,
+    wait_gone, Process, Raw, Session, TestHub,
+};
 use serde_json::{json, Value};
 use std::fs;
 use std::thread;
@@ -92,11 +95,7 @@ fn a_tool_that_outlives_its_app_does_not_reopen_it_for_lists() {
 
 fn a_live_server_is_turned_on_and_off_on_its_own() {
     let hub = TestHub::new("a_live_server_is_turned_on_and_off_on_its_own");
-    let client_file = hub.user.join("e2e-client").join("mcp.json");
-    fs::create_dir_all(client_file.parent().unwrap()).unwrap();
-    hub.run(&["clients", "off", "claude-code"]);
-    hub.run(&["clients", "add", "e2e", "--file", arg(&client_file)]);
-    hub.run(&["clients", "on", "e2e"]);
+    let client_file = use_test_client(&hub);
     let (_, live_port, control) = hub.add_live_app("fake");
 
     // On: registered under its own name, next to (not instead of) the app's windowless server.
@@ -109,10 +108,10 @@ fn a_live_server_is_turned_on_and_off_on_its_own() {
     let checked = hub.run(&["check", "fake-live"]);
     assert!(checked.contains("OK") && checked.contains("2 tools"), "{checked}");
     assert!(hub.app_starts().is_empty());
-    let listed: Value = serde_json::from_str(&hub.run(&["list", "fake-live", "--json"])).unwrap();
-    assert_eq!(listed[0]["state"], "Ready", "{listed}");
-    assert_eq!(listed[0]["liveOf"], "fake", "{listed}");
-    assert_eq!(listed[0]["control"], control, "{listed}");
+    let shown = listed(&hub, "fake-live");
+    assert_eq!(shown["state"], "Ready", "{shown}");
+    assert_eq!(shown["liveOf"], "fake", "{shown}");
+    assert_eq!(shown["control"], control, "{shown}");
 
     // Both at once, each turned off on its own.
     hub.run(&["on", "fake"]);
@@ -207,11 +206,6 @@ fn a_live_server_opens_the_app_when_a_command_needs_it() {
     let mut c = hub.connect("fake");
     let init_c = c.initialize("client-c");
     assert!(init_c["instructions"].as_str().is_some_and(|text| text.contains("`fake-live`")), "{init_c}");
-}
-
-/// What the stand-in engine put in a tool's answer.
-fn content(result: &Value) -> &Value {
-    &result["structuredContent"]
 }
 
 /// The text of a tool's answer, read as JSON (the hub's library tools answer that way).
@@ -399,7 +393,7 @@ fn a_second_server_for_the_same_app_ends_at_once() {
     // here. It ends at once: it doesn't wait for the port and take it over when the first one
     // stops, even after the app was turned off.
     hub.run(&["serve", "fake"]);
-    let log = fs::read_to_string(hub.home.join("logs").join("fake.log")).unwrap_or_default();
+    let log = log(&hub, "fake");
     assert!(log.contains("already serves fake"), "{log}");
     // The first server and its engine carry on.
     assert_eq!(hub.status(port).expect("the server answers")["pid"], first);
@@ -461,10 +455,6 @@ fn notifications_reach_every_session() {
     assert_eq!(c.unclaimed(), Vec::<Value>::new());
 }
 
-fn initialize_request() -> Value {
-    json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "raw", "version": "1.0" } } })
-}
-
 fn the_token_is_required() {
     let hub = TestHub::new("the_token_is_required");
     let port = hub.add_app("fake");
@@ -483,14 +473,14 @@ fn the_token_is_required() {
 
     // MCP straight away, without the token: the same.
     let mut none = Raw::open(port).expect("the server takes connections");
-    none.send(&initialize_request());
+    none.send(&initialize_request(json!(1), "raw"));
     assert_eq!(none.read(), Some(json!({ "hub": "denied" })));
     assert_eq!(none.read(), None);
 
     // The token is all it takes.
     let mut right = Raw::open(port).expect("the server takes connections");
     right.send(&json!({ "hub": "hello", "token": hub.token().expect("the hub has a token"), "v": 1 }));
-    right.send(&initialize_request());
+    right.send(&initialize_request(json!(1), "raw"));
     let answer = right.answer(&json!(1)).expect("an answer");
     assert_eq!(answer["result"]["serverInfo"]["name"], "fake-engine", "{answer}");
 
@@ -587,9 +577,7 @@ fn library_open_restarts_the_engine_on_the_library() {
     let hub = TestHub::new("library_open_restarts_the_engine_on_the_library");
     let port = hub.add_app("fake");
     // A library, and one the app's settings remember that is gone.
-    let library = hub.user.join("Photos").join("Spain");
-    fs::create_dir_all(&library).unwrap();
-    fs::write(library.join("catalog.snap"), "").unwrap();
+    let library = library_at(hub.user.join("Photos").join("Spain"));
     let gone = hub.user.join("Photos").join("Gone");
     let settings = hub.app_settings("fake");
     fs::create_dir_all(&settings).unwrap();
@@ -663,9 +651,6 @@ fn the_engine_gets_the_folders_it_may_use() {
     assert_eq!(hub.engine_starts().len(), 3);
 }
 
-/// Plain `mcp` of a tool with the agent link sends the calls to the app's open window, or opens
-/// it, once the person lets agents use the app: the windowless server keeps its engine without a
-/// window. A known app's profile doesn't say so; the tool's help does.
 fn a_live_server_with_the_agent_link_works_in_the_window() {
     let hub = TestHub::new("a_live_server_with_the_agent_link_works_in_the_window");
     let live_port = hub.add_window_app("fake");
@@ -791,6 +776,9 @@ fn a_live_engine_started_without_a_window_starts_again_in_it() {
     assert_eq!(hub.app_starts().len(), 1);
 }
 
+/// Plain `mcp` of a tool with the agent link sends the calls to the app's open window, or opens
+/// it, once the person lets agents use the app: the windowless server keeps its engine without a
+/// window. A known app's profile doesn't say so; the tool's help does.
 fn a_tool_with_the_agent_link_stays_windowless() {
     let hub = TestHub::new("a_tool_with_the_agent_link_stays_windowless");
     hub.tools_have_the_agent_link();
@@ -815,41 +803,30 @@ fn a_tool_that_hangs_on_its_help_is_started_as_before() {
     assert_eq!(hub.engine_args(), ["mcp", "--headless"]);
 }
 
-/// The app's entry in the test client's settings file.
-fn registered(file: &std::path::Path) -> Value {
-    let text = fs::read_to_string(file).unwrap_or_default();
-    serde_json::from_str::<Value>(&text).unwrap_or_else(|e| panic!("not JSON ({e}): {text}"))["mcpServers"]["fake"].clone()
-}
-
 fn turning_an_app_off_stops_its_server() {
     let hub = TestHub::new("turning_an_app_off_stops_its_server");
-    // An AI client of the test's own, instead of the real ones.
-    let client_file = hub.user.join("e2e-client").join("mcp.json");
-    fs::create_dir_all(client_file.parent().unwrap()).unwrap();
-    hub.run(&["clients", "off", "claude-code"]);
-    hub.run(&["clients", "add", "e2e", "--file", arg(&client_file)]);
-    hub.run(&["clients", "on", "e2e"]);
+    let client_file = use_test_client(&hub);
     let port = hub.add_app("fake");
 
     // On: registered with the client, and its server running.
     hub.run(&["on", "fake"]);
-    let entry = registered(&client_file);
+    let entry = servers_in(&client_file)["fake"].clone();
     assert_eq!(entry["args"], json!(["connect", "fake"]), "{entry}");
     // The same program, though perhaps by another path (macOS's temporary folder is behind a link).
     let command = entry["command"].as_str().unwrap_or_else(|| panic!("no command in {entry}"));
     assert_eq!(fs::canonicalize(command).ok(), fs::canonicalize(hub.program()).ok(), "{entry}");
     hub.wait_for_server(port, "the server", |status| status["app"] == "fake" && status["engine"]["state"] == "ready");
-    let listed: Value = serde_json::from_str(&hub.run(&["list", "fake", "--json"])).unwrap();
-    assert_eq!(listed[0]["state"], "On", "{listed}");
+    let shown = listed(&hub, "fake");
+    assert_eq!(shown["state"], "On", "{shown}");
     let mut a = hub.connect("fake");
     a.initialize("client-a");
 
     // Off: out of the client, and nothing listens on the port any more.
     hub.run(&["off", "fake"]);
-    assert_eq!(registered(&client_file), Value::Null);
+    assert_eq!(servers_in(&client_file), json!({}));
     assert!(!port_in_use(port), "the server still runs");
-    let listed: Value = serde_json::from_str(&hub.run(&["list", "fake", "--json"])).unwrap();
-    assert_eq!(listed[0]["state"], "Off", "{listed}");
+    let shown = listed(&hub, "fake");
+    assert_eq!(shown["state"], "Off", "{shown}");
     // A session that was open is told the server is gone, instead of waiting on it.
     let answer = a.call("tools/call", json!({ "name": "echo", "arguments": { "text": "still there?" } }));
     assert!(answer.get("error").is_some(), "{answer}");
@@ -882,8 +859,8 @@ fn zed_settings_keep_their_comments() {
     assert_eq!(entry["args"], json!(["connect", "fake"]), "{after}");
     let command = entry["command"].as_str().unwrap_or_else(|| panic!("no command in {after}"));
     assert_eq!(fs::canonicalize(command).ok(), fs::canonicalize(hub.program()).ok(), "{after}");
-    let listed: Value = serde_json::from_str(&hub.run(&["list", "fake", "--json"])).unwrap();
-    assert_eq!(listed[0]["state"], "On", "{listed}");
+    let shown = listed(&hub, "fake");
+    assert_eq!(shown["state"], "On", "{shown}");
 
     hub.run(&["off", "fake"]);
     let off = fs::read_to_string(&file).unwrap();
@@ -897,11 +874,6 @@ fn raw_request(port: u16, token: &str, request: Value) -> Value {
     raw.send(&json!({ "hub": "hello", "token": token, "v": 1 }));
     raw.send(&request);
     raw.answer(&request["id"]).expect("an answer")
-}
-
-/// The text of a tool's answer.
-fn text(result: &Value) -> &str {
-    result["content"][0]["text"].as_str().unwrap_or_else(|| panic!("no text in {result}"))
 }
 
 fn a_session_can_work_apart_on_a_private_engine() {
@@ -1015,12 +987,7 @@ fn an_empty_private_workspace_ends() {
 fn a_library_is_open_in_one_engine_at_a_time() {
     let hub = TestHub::new("a_library_is_open_in_one_engine_at_a_time");
     let port = hub.add_app("fake");
-    let library = |name: &str| {
-        let dir = hub.user.join("Photos").join(name);
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("catalog.snap"), "").unwrap();
-        arg(&dir).to_string()
-    };
+    let library = |name: &str| arg(&library_at(hub.user.join("Photos").join(name))).to_string();
     let (spain, vienna) = (library("Spain"), library("Vienna"));
     let mut a = hub.connect("fake");
     a.initialize("client-a");
@@ -1176,12 +1143,12 @@ fn a_server_nothing_uses_stops_and_the_next_session_starts_it() {
     wait_for("the server to exit", || hub.status(port).is_none().then_some(()));
     wait_gone("the server and its engine", &[server, first_engine]);
     assert!(!port_in_use(port));
-    let log = fs::read_to_string(hub.home.join("logs").join("fake.log")).unwrap_or_default();
+    let log = log(&hub, "fake");
     assert!(log.contains("Nothing has used this server for 1 second: it stops."), "{log}");
     // `crafthub list` says it plainly; the app is as ready for the next session as ever.
-    let listed: Value = serde_json::from_str(&hub.run(&["list", "fake", "--json"])).unwrap();
-    assert_eq!(listed[0]["state"], "Ready", "{listed}");
-    assert_eq!(listed[0]["detail"], "starts with the next session", "{listed}");
+    let shown = listed(&hub, "fake");
+    assert_eq!(shown["state"], "Ready", "{shown}");
+    assert_eq!(shown["detail"], "starts with the next session", "{shown}");
 
     // The next session starts a new server, and its engine.
     let mut b = hub.connect("fake");
@@ -1215,8 +1182,8 @@ fn a_quiet_session_does_not_keep_the_engine_running() {
     assert_eq!(idle["sessions"], 1, "{idle}");
     assert_eq!(idle["engine"]["quietStop"], 1, "{idle}");
     wait_gone("the quiet engine", &[first_engine]);
-    let listed: Value = serde_json::from_str(&hub.run(&["list", "fake", "--json"])).unwrap();
-    assert_eq!(listed[0]["detail"], "idle: starts on the next request", "{listed}");
+    let shown = listed(&hub, "fake");
+    assert_eq!(shown["detail"], "idle: starts on the next request", "{shown}");
 
     // The session's next tool call is told, once, that its documents are gone; the one after
     // starts a new engine.
@@ -1237,9 +1204,7 @@ fn requests_wake_a_quiet_engine_on_its_library() {
     let hub = TestHub::new("requests_wake_a_quiet_engine_on_its_library");
     let port = hub.add_app("fake");
     hub.stop_quiet_engines_after(0.02);
-    let library = hub.user.join("Photos").join("Spain");
-    fs::create_dir_all(&library).unwrap();
-    fs::write(library.join("catalog.snap"), "").unwrap();
+    let library = library_at(hub.user.join("Photos").join("Spain"));
     let library = arg(&library).to_string();
 
     // A session opens a library, then sends nothing: the engine is stopped, the library kept.
@@ -1282,8 +1247,6 @@ fn requests_wake_a_quiet_engine_on_its_library() {
     assert_eq!(idle["library"], library, "{idle}");
 }
 
-/// Every way an engine stops ends the programs it started too: a library change, a private
-/// workspace ending, a crash, the server stopping.
 /// The child of an engine is the one it wrote down since it started, also when an engine that
 /// ended earlier had the same process id: Windows gives ids out again. These are the records of a
 /// CI run where the private engine got the first engine's id.
@@ -1328,14 +1291,14 @@ fn a_process_is_told_from_a_later_one_with_its_id() {
     wait_gone("the sleeper", &[it]);
 }
 
+/// Every way an engine stops ends the programs it started too: a library change, a private
+/// workspace ending, a crash, the server stopping.
 fn everything_an_engine_started_ends_with_it() {
     let hub = TestHub::new("everything_an_engine_started_ends_with_it");
     let port = hub.add_app("fake");
     hub.stop_idle_engines_after(0.02);
     hub.engines_start_a_child();
-    let library = hub.user.join("Photos").join("Spain");
-    fs::create_dir_all(&library).unwrap();
-    fs::write(library.join("catalog.snap"), "").unwrap();
+    let library = library_at(hub.user.join("Photos").join("Spain"));
     let mut a = hub.connect("fake");
     a.initialize("client-a");
     let (server, engine) = pids(&hub, port);
@@ -1396,7 +1359,7 @@ fn an_engine_that_ignores_its_closed_input_is_ended() {
     // Its input closed, it would stay for good: it is ended after a moment, with its child.
     drop(a);
     wait_gone("the engine that stays, its child and the server", &[engine, child, server]);
-    let log = fs::read_to_string(hub.home.join("logs").join("fake.log")).unwrap_or_default();
+    let log = log(&hub, "fake");
     assert!(log.contains("input closed, staying anyway"), "{log}");
 }
 
@@ -1448,7 +1411,7 @@ fn a_signal_stops_the_server_and_its_engines() {
 
     let _ = std::process::Command::new("kill").args(["-TERM", &server.id.to_string()]).status();
     wait_gone("the server, its engine and the engine's child", &[server, engine, child]);
-    let log = fs::read_to_string(hub.home.join("logs").join("fake.log")).unwrap_or_default();
+    let log = log(&hub, "fake");
     assert!(log.contains("stopping the engines, then the server"), "{log}");
     drop(a);
 }
@@ -1501,7 +1464,7 @@ fn an_engine_that_never_gets_ready_is_ended() {
     assert!(status["lastError"].as_str().is_some_and(|why| why.contains("did not get ready within 1 second")), "{status}");
     // The engine's process, as the server's log names it: on a slow machine the engine may be
     // ended before it has even written down that it started.
-    let log = fs::read_to_string(hub.home.join("logs").join("fake.log")).unwrap_or_default();
+    let log = log(&hub, "fake");
     let started: u64 = log
         .split("Engine started (pid ")
         .nth(1)
@@ -1526,7 +1489,7 @@ fn a_quiet_live_server_keeps_the_apps_documents() {
     let again = a.tool("echo", json!({ "text": "still there?" }));
     assert_eq!(again["isError"], false, "{again}");
     assert_eq!(content(&again)["text"], "still there?");
-    let log = fs::read_to_string(hub.home.join("logs").join("fake-live.log")).unwrap_or_default();
+    let log = log(&hub, "fake-live");
     assert!(log.contains("which stays open"), "{log}");
 }
 

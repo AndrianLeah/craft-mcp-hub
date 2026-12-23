@@ -129,6 +129,8 @@ pub enum Found {
     /// The client has the app.
     Added,
     NotAdded,
+    /// The client has the app, started by another copy of the hub: this one.
+    HubElsewhere(String),
     /// The client has another server by the app's name: this one.
     OtherServer(String),
     /// The client's settings can't be read.
@@ -166,6 +168,7 @@ impl fmt::Display for Found {
             Found::NoClient => f.write_str("none is on"),
             Found::Added => f.write_str("has it"),
             Found::NotAdded => f.write_str("doesn't have it"),
+            Found::HubElsewhere(hub) => write!(f, "starts the hub at {hub}"),
             Found::OtherServer(what) => write!(f, "has another server by this name ({what})"),
             Found::Unread => f.write_str("its settings can't be read"),
         }
@@ -350,7 +353,7 @@ pub fn diagnose(id: &str, mut progress: impl FnMut(&[Check])) -> Diagnosis {
     progress(&checklist(&found));
     // The report has the clients before the server; the checklist has them last, once they all are.
     let clients = client(&app);
-    let registered = checklist(&clients).iter().any(|check| check.found == Found::Added);
+    let registered = checklist(&clients).iter().any(|check| matches!(check.found, Found::Added | Found::HubElsewhere(_)));
     let clients_at = found.len();
     let mut tail = Vec::new();
     match control::occupant(&app.id, app.port) {
@@ -565,6 +568,10 @@ fn client(app: &App) -> Vec<Finding> {
             Some(Registration::Ours) => {
                 line(Mark::Ok, format!("registered, sessions connect to port {}", app.port)).listed(Topic::Client, client.name, Found::Added)
             }
+            Some(Registration::OursElsewhere(hub)) => line(Mark::Warn, format!("registered, but it starts the crafthub at {hub}"))
+                .advice(turn_on.as_str())
+                .listed(Topic::Client, client.name, Found::HubElsewhere(hub))
+                .fix(Fix::TurnOn),
             Some(Registration::Missing) => {
                 line(Mark::Off, "not registered".to_string()).advice(turn_on.as_str()).listed(Topic::Client, client.name, Found::NotAdded).fix(Fix::TurnOn)
             }

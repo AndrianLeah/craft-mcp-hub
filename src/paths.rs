@@ -69,9 +69,10 @@ pub fn hub_home() -> PathBuf {
 /// The name of everything the hub keeps in its folder: what uninstalling deletes there. Each has
 /// its path from a function below; the ones beside another (a lock, a signature, a file being
 /// written) are listed too. The languages people add (`lang`) are theirs.
-pub const HUB_FILES: [&str; 14] = [
+pub const HUB_FILES: [&str; 15] = [
     "config.toml",
     "config.toml.lock",
+    "clients.lock",
     "token",
     "token.lock",
     "logs",
@@ -99,6 +100,11 @@ pub fn config_file() -> PathBuf {
 /// The settings' lock (see `config::update`).
 pub fn config_lock() -> PathBuf {
     own("config.toml.lock")
+}
+
+/// The lock on the AI clients' settings files, held while the hub changes one.
+pub fn clients_lock() -> PathBuf {
+    own("clients.lock")
 }
 
 pub fn token_file() -> PathBuf {
@@ -160,7 +166,8 @@ pub fn lang_dir() -> PathBuf {
     hub_home().join("lang")
 }
 
-fn env_dir(var: &str) -> Option<PathBuf> {
+/// The folder a variable names; `None` when it isn't set, or is empty.
+pub(crate) fn env_dir(var: &str) -> Option<PathBuf> {
     std::env::var_os(var).filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
@@ -212,6 +219,11 @@ pub type FileStamp = (std::time::SystemTime, u64);
 pub fn file_stamp(file: &std::path::Path) -> Option<FileStamp> {
     let meta = std::fs::metadata(file).ok()?;
     Some((meta.modified().ok()?, meta.len()))
+}
+
+/// The name of a file or folder, to be read: the whole path when it has none, as a disk's root.
+pub fn file_name(path: &Path) -> String {
+    path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned())
 }
 
 pub fn exe_name(stem: &str) -> String {

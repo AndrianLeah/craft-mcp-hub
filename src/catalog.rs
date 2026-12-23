@@ -90,6 +90,15 @@ impl CatalogApp {
             former_names: names("former_names"),
         })
     }
+
+    /// The name its programs start with: the catalog's, or its id when that says none.
+    pub fn binary_name(&self) -> &str {
+        if self.binary.is_empty() {
+            &self.id
+        } else {
+            &self.binary
+        }
+    }
 }
 
 #[derive(Deserialize)]

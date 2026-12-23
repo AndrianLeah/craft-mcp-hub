@@ -2,7 +2,7 @@
 //! another port, check.
 
 use crate::catalog::{self, Catalog, CatalogApp};
-use crate::clients::{self, Snapshot};
+use crate::clients::{self, Format, Snapshot};
 use crate::config::{self, AppConfig, Config, CustomClient, LiveConfig, PortOwner, ServerId, LIVE_SUFFIX};
 use crate::control::{self, CheckError, CheckOk, EngineState, Occupant, Status, Stranger};
 use crate::profiles::{self, LiveProfile, Profile, Start};
@@ -13,6 +13,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 mod actions;
+mod all;
 mod app;
 mod assistants;
 mod folders;
@@ -24,6 +25,7 @@ mod servers;
 mod state;
 mod tools;
 pub use actions::*;
+pub use all::*;
 pub use app::*;
 pub use assistants::*;
 pub use folders::*;

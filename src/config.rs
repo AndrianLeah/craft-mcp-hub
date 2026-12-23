@@ -112,7 +112,7 @@ pub struct CustomClient {
     pub name: String,
     /// The settings file.
     pub file: String,
-    /// `json` (the default) or `toml`.
+    /// `json` (the default), `jsonc` (JSON with comments, which are kept) or `toml`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub format: String,
     /// The object (JSON) or table (TOML) holding the servers. Default: `mcpServers`, `mcp_servers`.

@@ -13,11 +13,20 @@ pub fn no_client_hint() -> String {
     format!("No AI client is enabled, so there is nowhere to register the app. Enable one with `crafthub clients on <client>` ({found}).")
 }
 
+/// The ids of the apps registered with some client, enabled or not.
+fn registered_apps() -> Vec<String> {
+    Hub::load().apps().into_iter().map(|app| app.id).filter(|id| clients::registered_anywhere(id)).collect()
+}
+
+fn as_strs(ids: &[String]) -> Vec<&str> {
+    ids.iter().map(String::as_str).collect()
+}
+
 /// Starts registering apps with a client, beginning with the ones that are on. Returns their ids.
 pub fn enable_client(id: &str) -> Result<Vec<String>, String> {
     config::ensure_writable()?;
     let client = clients::get(id).ok_or_else(|| unknown_client(id))?;
-    let on: Vec<String> = Hub::load().apps().into_iter().filter(|app| clients::registered_anywhere(&app.id)).map(|app| app.id).collect();
+    let on = registered_apps();
     config::update(|config| {
         let mut ids: Vec<String> = clients::enabled(config).iter().map(|c| c.id.to_string()).collect();
         if !ids.iter().any(|enabled| enabled == id) {
@@ -26,7 +35,7 @@ pub fn enable_client(id: &str) -> Result<Vec<String>, String> {
         config.clients = Some(ids);
         Ok(())
     })?;
-    client.register(&on.iter().map(String::as_str).collect::<Vec<_>>())?;
+    client.register(&as_strs(&on))?;
     Ok(on)
 }
 
@@ -49,22 +58,22 @@ pub fn disable_client(id: &str) -> Result<(), String> {
 }
 
 /// How an AI client the hub doesn't know keeps its MCP servers.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Clone)]
 pub struct ClientOptions {
     pub name: Option<String>,
     /// The client's settings file, as a full path (`~/` is the home folder).
     pub file: String,
-    /// `json` (the default) or `toml`.
-    pub format: Option<String>,
+    pub format: Format,
     /// The object or table holding the servers.
     pub key: Option<String>,
     pub typed: bool,
     pub restart: bool,
 }
 
-/// Describes an AI client to the hub, so it can register apps with it like the built-in ones.
-/// The client is not enabled yet.
-pub fn add_client(id: &str, options: ClientOptions) -> Result<(), String> {
+/// Describes an AI client to the hub, so it can register apps with it like the built-in ones. A new
+/// one is not enabled yet: `None`. One described before may be: the hub's servers go from where they
+/// were to where it says now, and the ids of the apps registered there are returned.
+pub fn add_client(id: &str, options: ClientOptions) -> Result<Option<Vec<String>>, String> {
     config::ensure_writable()?;
     if !valid_id(id) {
         return Err(format!("`{id}` can't be a client id: use lowercase letters, digits and dashes."));
@@ -72,10 +81,7 @@ pub fn add_client(id: &str, options: ClientOptions) -> Result<(), String> {
     if clients::is_built_in(id) {
         return Err(format!("The hub already knows `{id}`: enable it with `crafthub clients on {id}`."));
     }
-    let format = options.format.unwrap_or_else(|| "json".to_string()).to_lowercase();
-    if !matches!(format.as_str(), "json" | "toml") {
-        return Err(format!("`{format}` is not a format the hub can edit: use json or toml, or add the servers by hand from `crafthub snippet`."));
-    }
+    let format = options.format;
     let file = match options.file.strip_prefix("~/").or_else(|| options.file.strip_prefix("~\\")) {
         Some(rest) => paths::home_dir().join(rest),
         None => PathBuf::from(&options.file),
@@ -89,12 +95,16 @@ pub fn add_client(id: &str, options: ClientOptions) -> Result<(), String> {
     let described = CustomClient {
         name: options.name.unwrap_or_default(),
         file: file.to_string_lossy().into_owned(),
-        format: format.clone(),
+        format: format.to_string(),
         key: options.key.unwrap_or_default(),
         typed: options.typed,
         restart: options.restart,
     };
-    config::update(|config| {
+    let before = clients::get(id);
+    let on = registered_apps();
+    let (moved, enabled) = config::update(|config| {
+        let place = |client: &CustomClient| (client.file.clone(), client.format.clone(), client.key.clone(), client.typed);
+        let moved = config.custom_clients.get(id).is_some_and(|old| place(old) != place(&described));
         config.custom_clients.insert(id.to_string(), described);
         // It must be a file the hub can read, or registering the first app would fail later.
         let readable = clients::all_in(config).into_iter().find(|client| client.id == id).is_some_and(|client| client.registered().is_some());
@@ -104,8 +114,18 @@ pub fn add_client(id: &str, options: ClientOptions) -> Result<(), String> {
                 file.display()
             ));
         }
-        Ok(())
-    })
+        Ok((moved, clients::enabled(config).iter().any(|client| client.id == id)))
+    })?;
+    // Taken out through the old description: only it says where they are.
+    let left =
+        before.filter(|_| moved).and_then(|before| before.unregister(&as_strs(&Hub::load().apps().into_iter().map(|app| app.id).collect::<Vec<_>>())).err());
+    if enabled {
+        clients::get(id).ok_or_else(|| unknown_client(id))?.register(&as_strs(&on))?;
+    }
+    match left {
+        Some(why) => Err(format!("{id} is described anew, but the hub's servers may still be where they were:\n{why}")),
+        None => Ok(enabled.then_some(on)),
+    }
 }
 
 /// Forgets a client that was described to the hub, taking the hub's servers out of it first.
@@ -117,11 +137,13 @@ pub fn remove_client(id: &str) -> Result<(), String> {
     if !Config::load().custom_clients.contains_key(id) {
         return Err(unknown_client(id));
     }
-    disable_client(id)?;
+    // A client whose file can't be read is forgotten all the same: it is said afterwards.
+    let left = disable_client(id);
     config::update(|config| {
         config.custom_clients.remove(id);
         Ok(())
-    })
+    })?;
+    left.map_err(|why| format!("{id} is forgotten, but the hub's servers could not be taken out of it:\n{why}"))
 }
 
 pub(super) fn unknown_client(id: &str) -> String {
