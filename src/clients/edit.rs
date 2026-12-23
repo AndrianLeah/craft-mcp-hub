@@ -77,7 +77,17 @@ mod tests {
         thread::scope(|scope| {
             for who in ["panel", "command"] {
                 let (file, lock) = (&file, &lock);
-                scope.spawn(move || (0..50).for_each(|n| edit(file, lock, false, |_| Ok(()), line(format!("{who} {n}"))).unwrap()));
+                scope.spawn(move || {
+                    for n in 0..50 {
+                        // On a slow disk one may wait for the lock longer than it is given: it says so, and tries again.
+                        let done = (0..6).any(|_| match edit(file, lock, false, |_| Ok(()), line(format!("{who} {n}"))) {
+                            Ok(()) => true,
+                            Err(why) if why.contains("is being changed by another program") => false,
+                            Err(why) => panic!("{why}"),
+                        });
+                        assert!(done);
+                    }
+                });
             }
         });
         assert_eq!(fs::read_to_string(&file).unwrap().lines().count(), 100);

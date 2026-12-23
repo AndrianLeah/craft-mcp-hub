@@ -5,7 +5,7 @@
 
 use crate::common::install_dir;
 use crate::scenarios::Test;
-use crate::support::{arg, free_port, library_at, listed, port_in_use, servers_in, text, use_test_client, wait_for, Program, TestHub};
+use crate::support::{arg, free_port, library_at, listed, log, port_in_use, servers_in, text, use_test_client, wait_for, Program, TestHub};
 use serde_json::{json, Value};
 use std::fs;
 use std::io::Write;
@@ -1464,11 +1464,11 @@ fn all_stands_for_every_app_added() {
     assert_eq!(each(&["on", "all"]), ["one on", "two on"]);
     assert_eq!(servers_in(&client).as_object().unwrap().len(), 2);
     assert_eq!(each(&["check"]), ["one OK", "two OK"]);
-    let pids = |status: &str| ports.map(|port| hub.wait_for_server(port, status, |status| status["engine"]["state"] == "ready")["pid"].clone());
-    let before = pids("the server");
+    // How many servers each has had, as its log says: a new one may have the process id of the old.
+    let starts = || ["one", "two"].map(|app| log(&hub, app).lines().filter(|line| line.contains(" started on 127.0.0.1:")).count());
+    assert_eq!(starts(), [1, 1]);
     assert_eq!(each(&["restart", "all"]), ["one restarted", "two restarted"]);
-    let after = pids("the new server");
-    assert!(before[0] != after[0] && before[1] != after[1], "{before:?} {after:?}");
+    assert_eq!(starts(), [2, 2]);
     assert_eq!(each(&["off", "all"]), ["one off", "two off"]);
     assert_eq!(servers_in(&client), json!({}));
     for port in ports {
