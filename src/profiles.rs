@@ -14,6 +14,7 @@ const BUILTIN: &str = include_str!("../assets/profiles.toml");
 pub const FIRST_FREE_PORT: u16 = 7830;
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Profile {
     #[serde(default)]
     pub port: Option<u16>,
@@ -413,6 +414,19 @@ mod tests {
             vec!["sh".into(), "-c".into(), "echo usage: tool --verbose".into()]
         };
         assert!(probe(&cli).is_none());
+    }
+
+    /// A key written wrong in assets/profiles.toml would leave the app without what it says, such as
+    /// the flags that keep its engine to its folders.
+    #[test]
+    fn every_key_of_a_built_in_profile_is_one_the_hub_knows() {
+        assert!(toml::from_str::<Profile>("port = 7801\nmulti_rot = true").is_err());
+        let written: BTreeMap<String, toml::Table> = toml::from_str(BUILTIN).unwrap();
+        for (id, profile) in &written {
+            // `live` is read from people's settings too, where a key of a newer hub stops nothing.
+            let Some(live) = &builtin(id).unwrap().live else { continue };
+            assert_eq!(toml::Value::try_from(live).unwrap(), profile["live"], "{id}");
+        }
     }
 
     #[test]

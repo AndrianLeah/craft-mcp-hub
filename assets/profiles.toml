@@ -24,6 +24,8 @@
 #                                with the app's folders
 #                    token_file  the flag that takes a file holding the control token, given to
 #                                both the desktop app and the tool
+#                    token_env   the environment variable that holds the control token, given to
+#                                both (an app whose control server starts only with it)
 #                  The hub opens the desktop app with `--control PORT`. A tool whose help names the
 #                  agent link (`--when-closed` and `--headless`) works in the app's open window
 #                  instead, whatever `live` says: see src/agent_link.rs.
