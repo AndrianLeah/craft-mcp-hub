@@ -75,7 +75,7 @@ fn window_icon() -> Option<egui::IconData> {
     Some(egui::IconData { rgba, width, height })
 }
 
-fn main() -> eframe::Result {
+fn main() {
     // `CRAFTHUB_PANEL_SIZE=800x500` opens the window at that size, to take a picture of it small.
     let size = std::env::var("CRAFTHUB_PANEL_SIZE").ok().and_then(|size| {
         let (width, height) = size.split_once('x')?;
@@ -93,5 +93,10 @@ fn main() -> eframe::Result {
         viewport = viewport.with_icon(icon);
     }
     let options = eframe::NativeOptions { viewport, ..Default::default() };
-    eframe::run_native(crafthub::linuxapp::APP_ID, options, Box::new(|cc| Ok(Box::new(Panel::new(cc)))))
+    let shown = eframe::run_native(crafthub::linuxapp::APP_ID, options, Box::new(|cc| Ok(Box::new(Panel::new(cc)))));
+    if let Err(why) = &shown {
+        eprintln!("The panel could not be shown: {why}");
+    }
+    // Its threads may be asking an app's tool what it can do.
+    crafthub::proc::exit(i32::from(shown.is_err()))
 }

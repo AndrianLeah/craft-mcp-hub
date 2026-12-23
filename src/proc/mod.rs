@@ -6,7 +6,7 @@ use std::ffi::c_void;
 use std::io::{self, Read};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -129,6 +129,18 @@ pub struct Owned {
     job: Option<job::Job>,
 }
 
+/// Held by each thread that starts an owned program, until the program is ours, and by [`exit`].
+static STARTING: RwLock<()> = RwLock::new(());
+
+/// Ends this program, once every program it is starting is its own and so ends with it, and starts
+/// no more. (On Windows one that isn't yet is paused, and nobody else would ever let it run: it would
+/// stay for good, with its file in use.)
+pub fn exit(code: i32) -> ! {
+    let _none_starting = sync::write(&STARTING);
+    #[allow(clippy::disallowed_methods, reason = "nothing is being started now")]
+    std::process::exit(code)
+}
+
 impl Owned {
     pub fn spawn(command: &mut Command) -> io::Result<Owned> {
         #[cfg(unix)]
@@ -150,6 +162,7 @@ impl Owned {
         // paused until it is in its job.
         #[cfg(windows)]
         std::os::windows::process::CommandExt::creation_flags(command, CREATE_NO_WINDOW | CREATE_SUSPENDED);
+        let _starting = sync::read(&STARTING);
         #[allow(unused_mut)]
         let mut child = command.spawn()?;
         #[cfg(windows)]
@@ -638,6 +651,39 @@ mod tests {
             start_mark(started).is_none()
         });
         assert!(gone, "the program {started} is still running");
+    }
+
+    /// A server told to stop as it starts its engine: the engine, paused until it is in its job, would
+    /// stay so for good, with its program's file in use. The test starts itself again to be the server.
+    #[cfg(windows)]
+    #[test]
+    fn a_program_being_started_as_we_end_ends_with_us() {
+        const ENDING: &str = "CRAFTHUB_TEST_ENDS_AS_IT_STARTS";
+        if std::env::var_os(ENDING).is_some() {
+            thread::spawn(|| {
+                let (program, args) = hanging(60);
+                PAUSE_BEFORE_JOB.with(|pause| pause.set(Duration::from_secs(3)));
+                let started = Owned::spawn(quiet(Command::new(program).args(args)));
+                thread::sleep(Duration::from_secs(60));
+                drop(started);
+            });
+            thread::sleep(Duration::from_secs(1));
+            exit(0);
+        }
+        let mut ending = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "proc::tests::a_program_being_started_as_we_end_ends_with_us"])
+            .env(ENDING, "1")
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        ending.wait().unwrap();
+        let mut left = Vec::new();
+        let gone = (0..10).any(|_| {
+            left = children_of(ending.id());
+            left.is_empty()
+        });
+        left.iter().filter_map(|pid| Seen::now(*pid)).for_each(|program| program.end());
+        assert!(gone, "left behind: {left:?}");
     }
 
     #[test]

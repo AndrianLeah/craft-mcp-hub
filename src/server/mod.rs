@@ -644,7 +644,7 @@ impl Server {
         while !lock(&self.common.clients).is_empty() && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(20));
         }
-        std::process::exit(0);
+        proc::exit(0);
     }
 
     /// Stops every engine for good, with everything each started: asked to exit (their input

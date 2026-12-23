@@ -13,6 +13,7 @@ use crate::connection::Connection;
 use crate::control::{self, Conn, Occupant};
 use crate::hub::{self, Hub};
 use crate::logger::Logger;
+use crate::proc;
 use crate::protocol::{self, HubMethod};
 use crate::rpc;
 use crate::sync::lock;
@@ -121,7 +122,7 @@ pub fn run(app_id: &str) -> i32 {
     let from_server = bridge.clone();
     thread::spawn(move || {
         from_server.relay(conn);
-        std::process::exit(0);
+        proc::exit(0);
     });
 
     let mut stdin = BufReader::new(io::stdin());

@@ -4,10 +4,9 @@ use clap::{Parser, Subcommand};
 use crafthub::clients::{Client, Format, Snapshot};
 use crafthub::config::{self, Config};
 use crafthub::hub::{self, AddOptions, App, Hub, Origin, StateKind};
-use crafthub::{catalog, clients, doctor, guide, linuxapp, macapp, paths, shim, token, uninstall, update_check};
+use crafthub::{catalog, clients, doctor, guide, linuxapp, macapp, paths, proc, shim, token, uninstall, update_check};
 use serde_json::json;
 use std::fmt::Display;
-use std::process::ExitCode;
 
 #[derive(Parser)]
 #[command(
@@ -199,7 +198,7 @@ enum ClientAction {
     Remove { id: String },
 }
 
-fn main() -> ExitCode {
+fn main() {
     let ok = match Cli::parse().command {
         Command::List { app, json } => list(app.as_deref(), json),
         Command::Setup => setup(),
@@ -247,17 +246,13 @@ fn main() -> ExitCode {
             // Without the token no server would take the session, and say why.
             if let Err(why) = token::load() {
                 eprintln!("crafthub {id}: {why}");
-                return ExitCode::FAILURE;
+                proc::exit(1);
             }
-            return ExitCode::from(shim::run(&id) as u8);
+            proc::exit(shim::run(&id));
         }
-        Command::Serve { id } => return ExitCode::from(hub::serve(&id) as u8),
+        Command::Serve { id } => proc::exit(hub::serve(&id)),
     };
-    if ok {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    }
+    proc::exit(if ok { 0 } else { 1 })
 }
 
 fn done(outcome: Result<(), impl Display>, message: &str) -> bool {
