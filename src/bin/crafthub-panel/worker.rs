@@ -860,14 +860,7 @@ mod tests {
                 "PhotoCraft is out of the hub, but some assistants may still have it",
                 codex_says,
             ),
-            (
-                Job::SetPort(app(), 7900),
-                "port photocraft 7900",
-                Done::Changed,
-                not_ready(),
-                "The change to PhotoCraft is kept, but it couldn't restart",
-                engine_says,
-            ),
+            (Job::SetPort(app(), 7900), "port photocraft 7900", Done::Changed, not_ready(), "The change is kept, but PhotoCraft couldn't restart", engine_says),
             (
                 Job::SetClient("codex", true),
                 "enable codex",

@@ -222,7 +222,7 @@ pub fn in_part(done: &Done, name: &str) -> String {
         Done::TurnedOn { .. } => tr!("{name} is on, but could not be registered everywhere.", name = name),
         Done::TurnedOff => tr!("{name} is off, but some assistants may still have it.", name = name),
         Done::Removed { .. } => tr!("{name} is out of the hub, but some assistants may still have it.", name = name),
-        Done::Changed => tr!("The change to {name} is kept, but it couldn't restart.", name = name),
+        Done::Changed => tr!("The change is kept, but {name} couldn't restart.", name = name),
         Done::ClientOn => tr!("{client} is on, but your apps couldn't be added to it.", client = name),
         Done::ClientOff => tr!("{client} is off, but it may still have your apps.", client = name),
     }
@@ -237,10 +237,7 @@ pub fn problems(error: &ActionError) -> String {
         }
         lines.push(problem(one));
     }
-    lines.join(
-        "
-",
-    )
+    lines.join("\n")
 }
 
 fn problem(problem: &Problem) -> String {
@@ -264,8 +261,7 @@ fn problem(problem: &Problem) -> String {
         Problem::NoPort { id } => tr!("{id} has no port: give it one in Details.", id = id),
         Problem::Port(conflict) | Problem::ControlPort(conflict) => port_conflict(conflict),
         Problem::NoClient => tr!("No AI assistant is on, so there is nowhere to add the app: add an assistant in the Overview first."),
-        Problem::Clients(clients) => clients.iter().map(|(client, why)| format!("{client}: {why}")).collect::<Vec<_>>().join("
-"),
+        Problem::Clients(clients) => clients.iter().map(|(client, why)| format!("{client}: {why}")).collect::<Vec<_>>().join("\n"),
         Problem::EngineFailed { app, why } => tr!("The server is up, but the {name} engine does not start: {why}", name = app, why = why),
         Problem::NoServer(why) => no_start(why),
         Problem::Settings(why) => settings_error(why),
