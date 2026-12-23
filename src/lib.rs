@@ -27,6 +27,9 @@ pub mod rpc;
 pub mod server;
 pub mod shim;
 pub mod sync;
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod testing;
 pub mod timefmt;
 pub mod token;
 pub mod uninstall;

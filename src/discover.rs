@@ -302,12 +302,12 @@ fn search(app: &CatalogApp, folders: &[String]) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Folder;
 
     /// A made-up folder of portable apps, with a tool at each depth, in a hidden folder and in the
     /// system's, and a file that isn't a tool.
-    fn portable_folder(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("crafthub-portable-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+    fn portable_folder(name: &str) -> Folder {
+        let dir = Folder::new(name);
         for (folder, tool) in [
             ("", "deckcraft-cli"),
             ("ArtCraft/PdfCraft", "pdfcraft-cli"),
@@ -340,7 +340,6 @@ mod tests {
         assert_eq!(apps_under(&folders, &apps), ["deckcraft", "pdfcraft", "gridcraft", "lightcraft"]);
         let found = search(&app("gridcraft"), &folders).expect("found");
         assert_eq!(Path::new(&found[0]), dir.join("ArtCraft/GridCraft/bin").join(paths::exe_name("gridcraft-cli")));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The tool nearest the top wins, and of two folders the first one's.
@@ -352,9 +351,6 @@ mod tests {
         let both = |a: &Path, b: &Path| vec![a.to_string_lossy().into_owned(), b.to_string_lossy().into_owned()];
         assert_eq!(tool_among(&app("pdfcraft"), &tools_under(&both(&second, &first))), Some(second.join(&tool)));
         assert_eq!(tool_among(&app("pdfcraft"), &tools_under(&both(&first, &second))), Some(first.join("ArtCraft/PdfCraft").join(&tool)));
-        for dir in [first, second] {
-            let _ = std::fs::remove_dir_all(dir);
-        }
     }
 
     /// Of several copies of a tool as deep in a folder, the newest file is used: the folders' names
@@ -364,8 +360,7 @@ mod tests {
         let tool = paths::exe_name("designcraft-cli");
         let now = std::time::SystemTime::now();
         for newest in 0..3 {
-            let dir = std::env::temp_dir().join(format!("crafthub-portable-copies-{newest}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
+            let dir = Folder::new("copies");
             let mut placed = Vec::new();
             for (index, name) in ["a", "m", "z"].iter().enumerate() {
                 let folder = dir.join(name);
@@ -377,7 +372,6 @@ mod tests {
             }
             let folders = vec![dir.to_string_lossy().into_owned()];
             assert_eq!(tool_among(&app("designcraft"), &tools_under(&folders)), Some(placed[newest].clone()), "the newest in {}", ["a", "m", "z"][newest]);
-            let _ = std::fs::remove_dir_all(&dir);
         }
     }
 
@@ -392,7 +386,6 @@ mod tests {
         assert_eq!(find_cli(&made_up, &[]), None);
         assert_eq!(find_cli(&made_up, &folders), Some(vec![dir.join(paths::exe_name("zz-portable-only-cli")).to_string_lossy().into_owned()]));
         assert_eq!(find_cli(&made_up, &[]), None);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -405,8 +398,7 @@ mod tests {
 
     #[test]
     fn the_desktop_app_is_next_to_its_tool() {
-        let dir = std::env::temp_dir().join(format!("crafthub-desktop-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = Folder::new("desktop");
         let tool = dir.join(paths::exe_name("figcraft-cli"));
         let app = dir.join(paths::exe_name("figcraft"));
         std::fs::write(&tool, b"").unwrap();
@@ -417,7 +409,6 @@ mod tests {
         assert_eq!(find_desktop(None, &cli), Some(vec![app.to_string_lossy().into_owned()]));
         // A tool that isn't called `<app>-cli` says nothing about its app.
         assert_eq!(find_desktop(None, &[app.to_string_lossy().into_owned()]), None);
-        let _ = std::fs::remove_dir_all(&dir);
 
         let flatpak: Vec<String> = ["/usr/bin/flatpak", "run", "--command=figcraft-cli", "com.example.FigCraft"].map(String::from).to_vec();
         assert_eq!(find_desktop(None, &flatpak).unwrap(), ["/usr/bin/flatpak", "run", "com.example.FigCraft"]);

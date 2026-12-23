@@ -403,6 +403,7 @@ pub(super) fn run(job: Job, shared: &Mutex<Shared>, ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Folder;
     use std::ffi::OsStr;
 
     /// Runs `check` in a test program of its own with a hub folder of its own, where no AI client
@@ -414,9 +415,7 @@ mod tests {
             check();
             return;
         }
-        let home = std::env::temp_dir().join(format!("crafthub-worker-test-{}-{test}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
-        std::fs::create_dir_all(&home).unwrap();
+        let home = Folder::new(test);
         std::fs::write(home.join("config.toml"), "clients = []\n").unwrap();
         let (claude, no_claude) = (home.join("claude"), home.join("no-claude"));
         let env: [(&str, &OsStr); 5] = [
@@ -427,7 +426,6 @@ mod tests {
             ("CRAFTHUB_LANG", OsStr::new("en")),
         ];
         crate::ui_tests::alone_with(&path, &env, || {});
-        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// Runs `job` as the panel's worker does, on `shared`.

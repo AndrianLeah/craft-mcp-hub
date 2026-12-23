@@ -60,14 +60,13 @@ pub fn consent_steps(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Folder;
     use std::net::{Ipv4Addr, TcpListener};
 
     #[test]
     fn finds_the_window_that_accepts_agents() {
-        let dir = std::env::temp_dir().join(format!("crafthub-agent-link-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let dirs = [dir.join("missing"), dir.clone()];
+        let dir = Folder::new("agent-link");
+        let dirs = [dir.join("missing"), dir.to_path_buf()];
         assert_eq!(window_port(&dirs), None, "no connection file");
 
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -84,7 +83,6 @@ mod tests {
             std::fs::write(&file, text).unwrap();
             assert_eq!(published_port(&dir), None, "{text}");
         }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

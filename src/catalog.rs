@@ -303,6 +303,7 @@ pub fn update() -> Result<usize, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Folder;
     use ed25519_dalek::{Signer, SigningKey};
 
     #[test]
@@ -349,29 +350,6 @@ binary = "../../bin/sh"
         saved.to_string()
     }
 
-    /// An empty folder of the test's own, deleted when the test is done with it.
-    struct Folder(PathBuf);
-
-    impl std::ops::Deref for Folder {
-        type Target = Path;
-        fn deref(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for Folder {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn folder(name: &str) -> Folder {
-        let dir = std::env::temp_dir().join(format!("crafthub-catalog-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        Folder(dir)
-    }
-
     #[test]
     fn snapshot_lists_the_suite() {
         let apps = parse(SNAPSHOT).expect("the built-in snapshot parses");
@@ -397,7 +375,7 @@ binary = "../../bin/sh"
         assert!(apps.iter().any(|a| a.id == "photocraft"));
 
         // The same in the launcher's file, whose signature has the website's line end.
-        let dir = folder("valid");
+        let dir = Folder::new("catalog-valid");
         let file = dir.join("launcher-catalog.json");
         fs::write(&file, launcher_copy(SNAPSHOT, Some(&sign(&key, SNAPSHOT)))).unwrap();
         assert!(from_launcher_copy(&file, &key.verifying_key()).is_ok());
@@ -424,7 +402,7 @@ binary = "../../bin/sh"
         assert_eq!(verified(SNAPSHOT, "", &key).unwrap_err(), NO_SIGNATURE);
         assert_eq!(verified(SNAPSHOT, " \n", &key).unwrap_err(), NO_SIGNATURE);
 
-        let dir = folder("unsigned");
+        let dir = Folder::new("catalog-unsigned");
         let file = dir.join("launcher-catalog.json");
         fs::write(&file, launcher_copy(SNAPSHOT, None)).unwrap();
         assert_eq!(from_launcher_copy(&file, &key).unwrap_err(), NO_SIGNATURE);
@@ -457,7 +435,7 @@ binary = "../../bin/sh"
     #[test]
     fn a_copy_that_fails_gives_way_to_the_next_one() {
         let key = test_key();
-        let dir = folder("order");
+        let dir = Folder::new("catalog-order");
         let missing = dir.join("no-launcher").join("launcher-catalog.json");
         let launcher = dir.join("launcher-catalog.json");
         let downloaded = dir.join("catalog.toml");

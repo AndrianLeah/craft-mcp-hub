@@ -67,33 +67,17 @@ fn made(file: &str, client: &str) -> Option<(String, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Folder;
 
-    /// A backup folder of the test's own, deleted when it ends.
-    struct Folder(PathBuf);
-
-    impl Folder {
-        fn new(name: &str) -> Folder {
-            let dir = std::env::temp_dir().join(format!("crafthub-backup-{name}-{}", std::process::id()));
-            let _ = fs::remove_dir_all(&dir);
-            Folder(dir)
-        }
-
-        /// The texts kept, by file name.
-        fn texts(&self) -> Vec<(String, String)> {
-            let mut texts: Vec<(String, String)> = fs::read_dir(&self.0)
-                .unwrap()
-                .flatten()
-                .map(|entry| (entry.file_name().to_string_lossy().into_owned(), fs::read_to_string(entry.path()).unwrap()))
-                .collect();
-            texts.sort();
-            texts
-        }
-    }
-
-    impl Drop for Folder {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
+    /// The texts kept, by file name.
+    fn texts(folder: &Path) -> Vec<(String, String)> {
+        let mut texts: Vec<(String, String)> = fs::read_dir(folder)
+            .unwrap()
+            .flatten()
+            .map(|entry| (entry.file_name().to_string_lossy().into_owned(), fs::read_to_string(entry.path()).unwrap()))
+            .collect();
+        texts.sort();
+        texts
     }
 
     fn no_hub(text: &str) -> bool {
@@ -102,25 +86,25 @@ mod tests {
 
     #[test]
     fn copies_made_in_the_same_second_are_all_kept() {
-        let folder = Folder::new("same-second");
+        let folder = Folder::new("backup-same-second");
         for text in ["the original", "crafthub 1", "crafthub 2"] {
-            keep(&folder.0, "cursor", "20261223-101500", "mcp.json", text).unwrap();
+            keep(&folder, "cursor", "20261223-101500", "mcp.json", text).unwrap();
         }
-        let texts = folder.texts();
+        let texts = texts(&folder);
         assert_eq!(texts.len(), 3, "{texts:?}");
         assert_eq!(texts[0], ("cursor-20261223-101500-mcp.json".to_string(), "the original".to_string()));
     }
 
     #[test]
     fn the_newest_copy_from_before_the_hub_is_never_deleted() {
-        let folder = Folder::new("original");
-        keep(&folder.0, "cursor", "20250101-000000", "mcp.json", "an older one").unwrap();
-        keep(&folder.0, "cursor", "20261223-101500", "mcp.json", "the original").unwrap();
+        let folder = Folder::new("backup-original");
+        keep(&folder, "cursor", "20250101-000000", "mcp.json", "an older one").unwrap();
+        keep(&folder, "cursor", "20261223-101500", "mcp.json", "the original").unwrap();
         for n in 0..12 {
-            keep(&folder.0, "cursor", "20261223-101501", "mcp.json", &format!("crafthub {n}")).unwrap();
-            prune(&folder.0, "cursor", no_hub);
+            keep(&folder, "cursor", "20261223-101501", "mcp.json", &format!("crafthub {n}")).unwrap();
+            prune(&folder, "cursor", no_hub);
         }
-        let mut texts: Vec<String> = folder.texts().into_iter().map(|(_, text)| text).collect();
+        let mut texts: Vec<String> = texts(&folder).into_iter().map(|(_, text)| text).collect();
         texts.sort();
         // The way back, and the five newest: the twelfth of a second is newer than its second.
         assert_eq!(texts, ["crafthub 10", "crafthub 11", "crafthub 7", "crafthub 8", "crafthub 9", "the original"]);

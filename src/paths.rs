@@ -319,6 +319,7 @@ pub fn same_path(a: &str, b: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Folder;
 
     /// A file written into the hub's folder without a function here would be missing from
     /// [`HUB_FILES`], and stay behind when the hub is uninstalled.
@@ -342,7 +343,7 @@ mod tests {
 
     #[test]
     fn a_library_is_inside_a_folder_only_when_it_is_in_it() {
-        let base = std::env::temp_dir().join(format!("crafthub-inside-test-{}", std::process::id()));
+        let base = Folder::new("inside");
         let photos = base.join("Photos");
         std::fs::create_dir_all(photos.join("Holidays")).unwrap();
         let text = |path: &Path| path.to_string_lossy().into_owned();
@@ -360,7 +361,6 @@ mod tests {
         if cfg!(windows) {
             assert!(inside(&text(&photos.join("Holidays")).to_uppercase(), &text(&photos)), "on Windows, whatever the case");
         }
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -385,15 +385,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_file_reached_through_a_link_is_the_same_place() {
-        let dir = std::env::temp_dir().join(format!("crafthub-same-place-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = Folder::new("same-place");
         let (file, link) = (dir.join("crafthub"), dir.join("on-path"));
         std::fs::write(&file, "").unwrap();
-        let _ = std::fs::remove_file(&link);
         std::os::unix::fs::symlink(&file, &link).unwrap();
         let text = |path: &Path| path.to_string_lossy().into_owned();
         assert!(same_place(&text(&link), &text(&file)));
         assert!(!same_path(&text(&link), &text(&file)), "as written they differ");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -393,6 +393,7 @@ fn live_from_help(help: &str) -> Option<LiveProfile> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Folder;
 
     #[test]
     fn a_program_without_an_mcp_command_is_refused() {
@@ -525,8 +526,8 @@ Options:
 
     #[test]
     fn a_tools_help_is_read_again_for_another_version() {
-        let file = std::env::temp_dir().join(format!("crafthub-tool-help-{}.json", std::process::id()));
-        let _ = std::fs::remove_file(&file);
+        let dir = Folder::new("tool-help");
+        let file = dir.join("tool-help.json");
         let then = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000);
         help_cache::put(&file, "figcraft-cli", (then, 100), true, false);
         assert_eq!(help_cache::get(&file, "figcraft-cli", (then, 100)), Some(true));
@@ -546,7 +547,6 @@ Options:
         entries.get_mut("hangs-cli").unwrap().checked -= 11 * 60;
         std::fs::write(&file, serde_json::to_string(&entries).unwrap()).unwrap();
         assert_eq!(help_cache::get(&file, "hangs-cli", (then, 7)), None);
-        let _ = std::fs::remove_file(&file);
     }
 
     #[test]

@@ -4,6 +4,9 @@
 
 #![cfg(unix)]
 
+mod common;
+
+use common::Folder;
 use crafthub::control::{self, Probe};
 use crafthub::server::{self, ServerSpec, ToolUpdate, UpdateTiming};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -34,9 +37,8 @@ fn wait_for(what: &str, port: u16, done: impl Fn(&control::Status) -> bool) -> c
 
 #[test]
 fn the_engine_restarts_on_an_updated_program_when_no_session_is_connected() {
-    let home = std::env::temp_dir().join(format!("crafthub-update-test-{}", std::process::id()));
-    std::fs::create_dir_all(&home).unwrap();
-    std::env::set_var("CRAFTHUB_HOME", &home);
+    let home = Folder::new("server-update");
+    std::env::set_var("CRAFTHUB_HOME", &*home);
     let engine = home.join("engine.sh");
     std::fs::write(&engine, FAKE_ENGINE).unwrap();
 
@@ -73,5 +75,4 @@ fn the_engine_restarts_on_an_updated_program_when_no_session_is_connected() {
 
     // Not shut down: a server's shutdown ends its process, which here is the test's. The server
     // ends with the test.
-    let _ = std::fs::remove_dir_all(&home);
 }

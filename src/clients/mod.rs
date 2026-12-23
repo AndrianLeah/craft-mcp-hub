@@ -626,6 +626,7 @@ pub fn registered_anywhere(app: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Folder;
 
     #[test]
     fn a_plain_json_file_keeps_everything_else_as_it_was() {
@@ -954,8 +955,7 @@ mod tests {
 
     #[test]
     fn a_client_is_found_by_its_folder_or_by_its_file() {
-        let dir = std::env::temp_dir().join(format!("crafthub-found-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
+        let dir = Folder::new("found");
         let file = dir.join("settings.json");
         let client = |found| Client {
             id: "test",
@@ -969,13 +969,11 @@ mod tests {
         assert!(!client(Found::File).detected());
         fs::write(&file, "{}").unwrap();
         assert!(client(Found::File).detected());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn finds_claude_in_the_vs_code_extension_newest_first() {
-        let home = std::env::temp_dir().join(format!("crafthub-claude-ext-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&home);
+        let home = Folder::new("claude-extension");
         let name = paths::exe_name("claude");
         assert_eq!(claude_in_editor_extensions(&home, &name), None);
         let place = |editor: &str, folder: &str, age_secs: u64| {
@@ -996,6 +994,5 @@ mod tests {
         // The editors built on VS Code keep their extensions in a folder of their own.
         let cursor = place(".cursor", "anthropic.claude-code-2.1.350-win32-x64", 50);
         assert_eq!(claude_in_editor_extensions(&home, &name), Some(cursor));
-        let _ = fs::remove_dir_all(&home);
     }
 }

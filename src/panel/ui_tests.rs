@@ -4,6 +4,7 @@
 //! the hub: what the panel asks for is a job, caught by the test.
 
 use super::*;
+use crate::testing::Folder;
 use egui::accesskit::{Action, Node, NodeId, Role, Toggled};
 use std::collections::HashMap;
 
@@ -342,9 +343,7 @@ const WIDTHS: [f32; 5] = [480.0, 640.0, 860.0, 1000.0, 1400.0];
 /// leaves the folder empty. (Asking an app's tool what it can do does both.)
 #[test]
 fn the_scenes_run_and_save_nothing() {
-    let home = std::env::temp_dir().join(format!("crafthub-scenes-test-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&home);
-    std::fs::create_dir_all(&home).unwrap();
+    let home = Folder::new("scenes");
     alone_with("ui_tests::the_scenes_run_and_save_nothing", &[("CRAFTHUB_HOME", home.as_os_str())], || {
         for scene in ["main", "details", "many-details", "uninstalled"] {
             Driver::new(scene, 860.0, 700.0).frames(3);
@@ -352,7 +351,6 @@ fn the_scenes_run_and_save_nothing() {
         let left: Vec<_> = std::fs::read_dir(crafthub::paths::hub_home()).unwrap().flatten().map(|entry| entry.file_name()).collect();
         assert!(left.is_empty(), "{left:?}");
     });
-    let _ = std::fs::remove_dir_all(&home);
 }
 
 // ---------------------------------------------------------------- how it looks, everywhere

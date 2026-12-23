@@ -63,11 +63,11 @@ pub fn server_log(app: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Folder;
 
     #[test]
     fn a_log_that_grows_too_big_is_set_aside_and_started_afresh() {
-        let dir = std::env::temp_dir().join(format!("crafthub-log-test-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
+        let dir = Folder::new("log");
         let (path, old) = (dir.join("fake.log"), dir.join("fake.old.log"));
         // A log from an earlier run, already past the limit.
         fs::write(&path, vec![b'x'; MAX_SIZE as usize + 10]).unwrap();
@@ -79,7 +79,5 @@ mod tests {
         assert!(fs::metadata(&old).unwrap().len() > MAX_SIZE);
         let fresh = fs::read_to_string(&path).unwrap();
         assert!(fresh.contains("second line") && fresh.len() < 1000, "{fresh}");
-        drop(log);
-        let _ = fs::remove_dir_all(&dir);
     }
 }

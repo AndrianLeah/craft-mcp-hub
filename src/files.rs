@@ -75,22 +75,21 @@ pub fn create_private_dir(dir: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Folder;
 
     #[cfg(unix)]
     #[test]
     fn a_file_opened_privately_is_the_user_s_alone() {
         use std::os::unix::fs::PermissionsExt;
-        let file = std::env::temp_dir().join(format!("crafthub-private-test-{}", std::process::id()));
-        let _ = fs::remove_file(&file);
+        let dir = Folder::new("private");
+        let file = dir.join("token");
         private_options().write(true).create_new(true).open(&file).unwrap();
         assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
-        let _ = fs::remove_file(&file);
     }
 
     #[test]
     fn a_read_only_file_is_left_alone() {
-        let dir = std::env::temp_dir().join(format!("crafthub-readonly-test-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
+        let dir = Folder::new("read-only");
         let file = dir.join("settings.json");
         fs::write(&file, "{}").unwrap();
         let mut permissions = fs::metadata(&file).unwrap().permissions();
@@ -102,33 +101,28 @@ mod tests {
         #[allow(clippy::permissions_set_readonly_false)]
         permissions.set_readonly(false);
         fs::set_permissions(&file, permissions).unwrap();
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn replaces_content_and_leaves_no_temporary_file() {
-        let dir = std::env::temp_dir().join(format!("crafthub-files-test-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
+        let dir = Folder::new("files");
         let file = dir.join("settings.json");
         write_atomic(&file, b"one").unwrap();
         write_atomic(&file, b"two").unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), "two");
-        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
-        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(fs::read_dir(&*dir).unwrap().count(), 1);
     }
 
     #[cfg(unix)]
     #[test]
     fn keeps_a_private_file_private() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("crafthub-files-mode-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
+        let dir = Folder::new("files-mode");
         let file = dir.join("settings.json");
         write_atomic(&file, b"one").unwrap();
         assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
         fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
         write_atomic(&file, b"two").unwrap();
         assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o640);
-        fs::remove_dir_all(&dir).unwrap();
     }
 }

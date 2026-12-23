@@ -745,3 +745,7 @@ mod ui_tests;
 #[cfg(test)]
 #[path = "../panel/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../../tests/common/mod.rs"]
+mod testing;
