@@ -20,10 +20,11 @@ use std::path::Path;
 use std::time::Duration;
 
 /// How an app is, at length: over its state in the Details, and on its card when it failed. One that
-/// runs with older settings is to be restarted, whatever else is said of it.
+/// runs with older settings is to be restarted, whatever else is said of it: on a line of its own, as
+/// that isn't always a sentence.
 pub fn tip(state: &AppState) -> String {
     let older = state.stale.then(|| tr!("Restart it to apply the current settings."));
-    state.tip.as_ref().map(state_tip).into_iter().chain(older).collect::<Vec<_>>().join(" ")
+    state.tip.as_ref().map(state_tip).into_iter().chain(older).collect::<Vec<_>>().join("\n")
 }
 
 fn state_tip(tip: &StateTip) -> String {
@@ -884,7 +885,7 @@ mod tests {
                 "Codex: D:/config.toml contiene due volte `mcp_servers`, quindi è stato lasciato com'è. Correggilo, poi riprova."
             );
             let older = AppState { stale: true, tip: Some(StateTip::AppClosed), ..demo_state() };
-            assert_eq!(tip(&older), "L'app è stata chiusa. La riapre il prossimo comando che ne ha bisogno. Riavviala per applicare le impostazioni attuali.");
+            assert_eq!(tip(&older), "L'app è stata chiusa. La riapre il prossimo comando che ne ha bisogno.\nRiavviala per applicare le impostazioni attuali.");
         });
     }
 
@@ -940,7 +941,7 @@ mod tests {
         assert_eq!(said(true, None), "Restart it to apply the current settings.");
         assert_eq!(
             said(true, Some(StateTip::InWindow { server: 41 })),
-            "Server pid 41 · working in the app's window, which lets agents use it Restart it to apply the current settings."
+            "Server pid 41 · working in the app's window, which lets agents use it\nRestart it to apply the current settings."
         );
     }
 
