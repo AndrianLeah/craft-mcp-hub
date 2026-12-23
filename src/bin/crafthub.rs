@@ -564,25 +564,28 @@ fn root(id: &str, dirs: Vec<String>, anywhere: bool, save: Option<String>) -> bo
         return false;
     }
     // Changing them: settings that can't be read are the reason, not a custom app missing from them.
-    if !dirs.is_empty() || anywhere || save.is_some() {
+    let changes = !dirs.is_empty() || anywhere || save.is_some();
+    if changes {
         if let Err(why) = config::ensure_writable() {
             eprintln!("{why}");
             return false;
         }
     }
     warn_unreadable(&Config::load());
-    let app = match hub::known(id) {
+    // A live server works with its app's folders: those are what is changed, and said.
+    let app = match hub::known(id).and_then(|app| if changes { hub::known(app.base_id()) } else { Ok(app) }) {
         Ok(app) => app,
         Err(why) => {
             eprintln!("{why}");
             return false;
         }
     };
+    let id = app.id.as_str();
     let shown = |app: &App| match app.files() {
-        None => format!("{id}: this engine can't be restricted to a folder (its command-line tool has no option for it)."),
-        Some(files) => format!("{id}: {}.", files.describe()),
+        None => format!("{}: this engine can't be restricted to a folder (its command-line tool has no option for it).", app.id),
+        Some(files) => format!("{}: {}.", app.id, files.describe()),
     };
-    if dirs.is_empty() && !anywhere && save.is_none() {
+    if !changes {
         println!("{}", shown(&app));
         return true;
     }

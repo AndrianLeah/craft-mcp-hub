@@ -34,6 +34,7 @@ pub const ALL: &[Test] = &[
     ("turning_off_leaves_someone_elses_entry_alone", turning_off_leaves_someone_elses_entry_alone),
     ("a_client_keeps_its_five_newest_copies", a_client_keeps_its_five_newest_copies),
     ("enabling_a_client_keeps_its_file_from_before_the_hub", enabling_a_client_keeps_its_file_from_before_the_hub),
+    ("folders_given_for_a_live_server_are_said_to_be_its_apps", folders_given_for_a_live_server_are_said_to_be_its_apps),
     ("a_client_described_again_takes_its_servers_along", a_client_described_again_takes_its_servers_along),
     ("claude_code_gets_the_apps_through_its_own_program", claude_code_gets_the_apps_through_its_own_program),
     ("a_server_claude_code_refuses_takes_nothing_away", a_server_claude_code_refuses_takes_nothing_away),
@@ -718,6 +719,34 @@ fn an_app_started_like_another_is_given_its_folders_the_same_way() {
 
     hub.run(&["add", "fork", "--settings", "MyFork", "--like", "photocraft", "--off"]);
     assert_eq!(app_settings(&hub, "fork")["settings"].as_array().unwrap()[0].as_str(), Some("MyFork"));
+}
+
+/// A live server has its app's folders: given for it, they are the app's, and that is what is said,
+/// also when its own window can't be kept to them.
+fn folders_given_for_a_live_server_are_said_to_be_its_apps() {
+    let hub = TestHub::new("folders_given_for_a_live_server_are_said_to_be_its_apps");
+    hub.run(&["clients", "off", "claude-code"]);
+    hub.add_app_like("fake", "effectcraft");
+    hub.add_app_like("fork", "photocraft");
+    // As a build whose window has no option for folders.
+    let config = config_file(&hub);
+    let saved = fs::read_to_string(&config).unwrap();
+    assert!(saved.contains("\nroots = true"), "{saved}");
+    fs::write(&config, saved.replace("\nroots = true", "\nroots = false")).unwrap();
+    let (photos, exports) = (hub.user.join("photos"), hub.user.join("exports"));
+    for folder in [&photos, &exports] {
+        fs::create_dir_all(folder).unwrap();
+    }
+
+    let (photos, exports) = (arg(&photos), arg(&exports));
+    assert_eq!(hub.run(&["root", "fake-live", photos]).trim(), format!("fake: only {photos}."));
+    let asked = "fake-live: this engine can't be restricted to a folder (its command-line tool has no option for it).";
+    assert_eq!(hub.run(&["root", "fake-live"]).trim(), asked);
+    // A folder to save into leaves the others as they are.
+    hub.run(&["root", "fork", photos, exports]);
+    let said = hub.run(&["root", "fork-live", "--save", exports]);
+    assert_eq!(app_settings(&hub, "fork")["roots"], toml::Value::from(vec![photos, exports]), "{said}");
+    assert!(said.starts_with("fork: only "), "{said}");
 }
 
 /// The file or the key a client was described with was wrong, and it is described again: what the

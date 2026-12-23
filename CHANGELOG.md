@@ -46,6 +46,7 @@
 
 ### Live servers
 
+- **A folder to save into doesn't lift the limit to your folders.** `crafthub root <app>-live --save <folder>`, for an app whose window can't be kept to folders, set its engine free to use any file. The folders stay now. And what the command says is about the app whose folders it changed, not that the live server's can't be.
 - **A live server uses the window you opened yourself.** With DeckCraft open with `--control 7707`, as the documentation says, turning DeckCraft Live on for the first time took another port, and opened a second window. It takes the port of the window that is open now. For an app whose window needs no such port, `crafthub control` says so instead of setting one that is never used.
 - **A chat doesn't hang when a live server ends while its app stays open (Windows).** The app a live server opened was given the server's connections, and kept them open until its window was closed: when the server crashed or was ended, each chat that had been using it waited for an answer that couldn't come. The app is given none of them now, and the chats go on by themselves. A server of version 1.2.2 still does this when it is stopped: as you update, close the windows the live servers opened, or start those chats again.
 - **A live server finds the app's window after an older version crashed.** What the crashed one left could make the hub say that the app doesn't let AI agents in, and ask you to turn on a setting that was on.
