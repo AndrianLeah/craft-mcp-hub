@@ -425,55 +425,6 @@ impl Server {
         }
     }
 
-    pub(super) fn status(&self) -> Status {
-        let session_names: Vec<String> =
-            lock(&self.common.clients).iter().filter(|c| c.initialized.load(Ordering::Relaxed)).map(|c| lock(&c.name).clone()).collect();
-        let workspaces = self.workspaces();
-        let pending = workspaces.iter().map(|workspace| lock(&workspace.pending).len()).sum();
-        // The private ones; the shared engine is the server's own, below.
-        let private = workspaces.iter().filter(|workspace| workspace.is_private()).map(|workspace| workspace.status()).collect();
-        let (engine_memory, programs) = self.shared.processes();
-        let chats = self.shared.chats();
-        let activity = lock(&self.activity).last_hour(Instant::now());
-        let memory = proc::running(std::process::id()).map_or(0, |server| server.memory);
-        let spec = &self.common.spec;
-        let live = spec.live.as_ref().map(|live| LiveStatus { control: live.control, app_open: live.app_open(), open: proc::display_command(&live.open) });
-        let engine = lock(&self.shared.engine);
-        Status {
-            app: spec.app.clone(),
-            port: spec.port,
-            pid: std::process::id(),
-            memory,
-            version: VERSION.to_string(),
-            started_at: self.started_at,
-            engine: EngineStatus {
-                state: engine.state,
-                pid: engine.pid,
-                started_at: engine.started_at,
-                // Starting again after an idle stop is not a restart, and neither is a live server's
-                // first start, which a request wakes too.
-                restarts: engine.generation.saturating_sub(engine.wakeups + u64::from(spec.live.is_none())),
-                server: engine.init.as_ref().map(rpc::server_label).unwrap_or_default(),
-                command: proc::display_command(&spec.engine),
-                idle_stop: spec.idle_stop.map_or(0, |limit| limit.as_secs()),
-                quiet_stop: spec.quiet_stop.map_or(0, |limit| limit.as_secs()),
-                memory: engine_memory,
-                programs,
-            },
-            library: engine.library.clone(),
-            sessions: session_names.len(),
-            session_names,
-            chats,
-            requests: self.requests.load(Ordering::Relaxed),
-            activity,
-            pending,
-            last_error: engine.last_error.clone(),
-            stderr_tail: engine.stderr_tail.iter().cloned().collect(),
-            workspaces: private,
-            live,
-        }
-    }
-
     /// The app's name as sessions know it: the desktop app's for a live server.
     pub(super) fn app_name(&self) -> String {
         self.common.spec.live.as_ref().map_or_else(|| self.common.spec.app.clone(), |live| live.name.clone())

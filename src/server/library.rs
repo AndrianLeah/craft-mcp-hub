@@ -177,11 +177,10 @@ impl Server {
             return Ok(format!("Already open: {path}"));
         }
         // Two engines writing one catalog would spoil it.
-        let holder = self
-            .workspaces()
-            .into_iter()
-            .filter(|other| other.name != workspace.name)
-            .find(|other| lock(&other.engine).library.as_deref().is_some_and(|open| same_place(open, &path)));
+        let holder = self.workspaces().into_iter().filter(|other| other.name != workspace.name).find(|other| {
+            let open = lock(&other.engine).library.clone();
+            open.is_some_and(|open| same_place(&open, &path))
+        });
         if let Some(holder) = holder {
             return Err(library_held(&path, &holder.name));
         }

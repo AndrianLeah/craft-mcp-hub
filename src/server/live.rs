@@ -73,36 +73,6 @@ impl Cache {
 }
 
 impl Workspace {
-    /// Starts the engine without the desktop app and waits until it is ready, or has ended for want
-    /// of the app. Returns its answer to `initialize` when it got ready.
-    pub(super) fn start_without_app(&self) -> Option<Map<String, Value>> {
-        let deadline = Instant::now() + START_TIMEOUT;
-        let mut engine = lock(&self.engine);
-        let mut woken_at = None;
-        loop {
-            match engine.state {
-                EngineState::Ready => return engine.init.clone(),
-                EngineState::Failed | EngineState::Stopped => return None,
-                EngineState::Idle => match woken_at {
-                    None => {
-                        *lock(&self.wake) = true;
-                        self.wake_changed.notify_all();
-                        woken_at = Some(engine.generation);
-                    }
-                    Some(asked) if engine.generation > asked => return None,
-                    Some(_) => {}
-                },
-                // (Unknown is only ever read from another server.)
-                EngineState::Starting | EngineState::Unknown => {}
-            }
-            let now = Instant::now();
-            if now >= deadline {
-                return None;
-            }
-            engine = self.engine_changed.wait_timeout(engine, (deadline - now).min(Duration::from_millis(200))).unwrap_or_else(|p| p.into_inner()).0;
-        }
-    }
-
     /// Keeps the engine's answer to `initialize`, and asks it for its lists, to answer from while
     /// the app is closed.
     pub(super) fn remember_engine(&self, init: &Map<String, Value>) {
@@ -164,7 +134,7 @@ impl Server {
         if let Some(init) = lock(&self.common.cache).init.clone() {
             return init;
         }
-        if let Some(init) = self.shared.start_without_app() {
+        if let Some(init) = self.shared.wait_ready(START_TIMEOUT).ok().and_then(|engine| engine.init.clone()) {
             return init;
         }
         let live = self.common.spec.live.as_ref().expect("a live server");
@@ -212,6 +182,21 @@ impl Server {
         Some(answer)
     }
 
+    /// Starts the desktop app.
+    fn open_app(&self, live: &LiveSpec) -> Result<(), String> {
+        let Some((program, args)) = live.open.split_first() else {
+            let how = if live.window.is_some() { String::new() } else { format!(" with `--control {}`", live.control) };
+            return Err(format!(
+                "{name} is not open, and the hub can't open it: its desktop app was not found. Open it{how}, \
+                 or tell the hub where it is: crafthub add {base} --app <path>.",
+                name = live.name,
+                base = live.base
+            ));
+        };
+        self.common.log.write(&format!("Opening {}: {}", live.name, proc::display_command(&live.open)));
+        proc::open_app(Path::new(program), args, &self.common.spec.env).map_err(|e| format!("Could not open {}: {e}", live.name))
+    }
+
     /// Opens the desktop app unless it is open (something listens on its control port), and waits
     /// for its control port. Returns whether it was opened now.
     pub(super) fn ensure_app(&self) -> Result<bool, String> {
@@ -223,17 +208,7 @@ impl Server {
         if control::port_in_use(live.control) {
             return Ok(false);
         }
-        let Some((program, args)) = live.open.split_first() else {
-            return Err(format!(
-                "{name} is not open, and the hub can't open it: its desktop app was not found. Open it with `--control {port}`, \
-                 or tell the hub where it is: crafthub add {base} --app <path>.",
-                name = live.name,
-                port = live.control,
-                base = live.base
-            ));
-        };
-        self.common.log.write(&format!("Opening {}: {}", live.name, proc::display_command(&live.open)));
-        proc::open_app(Path::new(program), args, &self.common.spec.env).map_err(|e| format!("Could not open {}: {e}", live.name))?;
+        self.open_app(live)?;
         let deadline = Instant::now() + live.open_timeout;
         while Instant::now() < deadline {
             thread::sleep(Duration::from_millis(250));
@@ -242,8 +217,7 @@ impl Server {
                 return Ok(true);
             }
         }
-        let file_name = Path::new(program).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        let hint = if proc::is_running(&file_name) {
+        let hint = if live.is_running() {
             format!(
                 " It is running, so it was probably open already, without its control server: close it, and the next request opens it again with `--control {}`.",
                 live.control
@@ -261,21 +235,10 @@ impl Server {
     /// The tool would otherwise work without a window, silently, while the person doesn't let
     /// agents use it. Returns whether the app was opened now.
     fn ensure_window(&self, live: &LiveSpec) -> Result<bool, String> {
-        let program_name = live.open.first().and_then(|program| Path::new(program).file_name()).map(|name| name.to_string_lossy().into_owned());
-        let running = || program_name.as_deref().is_some_and(proc::is_running);
         let mut opened = false;
         if !live.app_open() {
-            if !running() {
-                let Some((program, args)) = live.open.split_first() else {
-                    return Err(format!(
-                        "{name} is not open, and the hub can't open it: its desktop app was not found. Open it, \
-                         or tell the hub where it is: crafthub add {base} --app <path>.",
-                        name = live.name,
-                        base = live.base
-                    ));
-                };
-                self.common.log.write(&format!("Opening {}: {}", live.name, proc::display_command(&live.open)));
-                proc::open_app(Path::new(program), args, &self.common.spec.env).map_err(|e| format!("Could not open {}: {e}", live.name))?;
+            if !live.is_running() {
+                self.open_app(live)?;
                 opened = true;
             }
             // An app that is starting takes a moment to let agents in; one that has been running
@@ -289,7 +252,7 @@ impl Server {
                 }
                 if checked.elapsed() >= Duration::from_secs(1) {
                     checked = Instant::now();
-                    running_since = if running() { running_since.or(Some(checked)) } else { None };
+                    running_since = if live.is_running() { running_since.or(Some(checked)) } else { None };
                 }
                 // An app found running may have been for a while: it is given less time.
                 let grace = if opened { WINDOW_GRACE } else { WINDOW_GRACE / 5 };
@@ -318,9 +281,8 @@ impl Server {
     /// For a tool with the agent link: the app is running, and its window doesn't let agents use
     /// it, which only the person can change.
     pub(super) fn agents_kept_out(&self) -> bool {
-        let Some(live) = self.common.spec.live.as_ref().filter(|live| live.window.is_some()) else { return false };
-        let program = live.open.first().and_then(|program| Path::new(program).file_name()).map(|name| name.to_string_lossy().into_owned());
-        !live.app_open() && program.is_some_and(|program| proc::is_running(&program))
+        let window = self.common.spec.live.as_ref().filter(|live| live.window.is_some());
+        window.is_some_and(|live| !live.app_open() && live.is_running())
     }
 
     /// Asks the person, through the session's AI client, to let agents use the app's window, and

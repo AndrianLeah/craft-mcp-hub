@@ -24,8 +24,8 @@
 //! an engine announces reaches only its workspace's sessions. A private workspace with no session
 //! for a while ends, with its engine. A live server drives one window, so it has none.
 //!
-//! Locks are taken in this order, never the other way round, and none of them is held while the disk
-//! or another program is waited for:
+//! Locks are taken in this order, never the other way round, and none but the gates is held while the
+//! disk or another program is waited for:
 //! - `private`, then `clients`, then a client's `workspace`;
 //! - `private`, or `library_gate` and then `switch_gate`, or `app_gate`, then an `engine`;
 //! - an `engine`, then `clients` or a client's `on_hold`, then the workspace's others (`pending`,
@@ -40,17 +40,14 @@ use crate::route;
 use crate::rpc::{self, clip, read_line};
 use crate::status::{ChatStatus, EngineState, EngineStatus, LiveStatus, ProgramStatus, Status, WorkspaceStatus, NO_PROGRAM};
 use crate::sync::lock;
-
-mod client;
-mod engine;
-mod idle;
 use crate::{files, orphans, proc, timefmt, token, VERSION};
 use client::*;
 use engine::*;
 use idle::*;
-mod tools;
+use live::*;
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use sessions::is_work;
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{BufReader, ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -61,15 +58,20 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 use tools::*;
-mod live;
-use live::*;
+
+mod client;
+mod engine;
+mod idle;
 mod library;
+mod live;
 mod private;
+mod report;
 mod routing;
 mod sessions;
 #[cfg(test)]
 mod testing;
-use sessions::is_work;
+mod tools;
+mod updates;
 
 pub struct ServerSpec {
     pub app: String,
@@ -144,6 +146,12 @@ impl LiveSpec {
             Some(dirs) => crate::agent_link::window_port(dirs).is_some(),
             None => control::port_in_use(self.control),
         }
+    }
+
+    /// Whether the app's program is running, letting its tool in or not.
+    fn is_running(&self) -> bool {
+        let program = self.open.first().and_then(|program| Path::new(program).file_name());
+        program.is_some_and(|program| proc::is_running(&program.to_string_lossy()))
     }
 }
 
@@ -459,8 +467,6 @@ pub fn run(spec: ServerSpec) -> i32 {
 }
 
 impl Workspace {
-    // ------------------------------------------------------------ engine
-
     fn new(common: Arc<Common>, name: &str, first_state: EngineState) -> Workspace {
         Workspace {
             common,
@@ -557,8 +563,6 @@ impl Workspace {
         lock(&self.common.clients).iter().filter(|c| c.initialized.load(Ordering::Relaxed) && self.serves(c)).cloned().collect()
     }
 
-    // ------------------------------------------------------------ idle engines
-
     /// The server is stopping, or this private workspace has ended.
     fn ended(&self) -> bool {
         self.common.stopping.load(Ordering::Relaxed) || self.retired.load(Ordering::SeqCst)
@@ -582,56 +586,15 @@ impl Workspace {
         lock(&self.engine).last_activity = Instant::now();
     }
 
-    /// Its engine as a running program, for the status: the memory it holds, and the programs it
-    /// started (the console host Windows gives a program is no program of its).
-    fn processes(&self) -> (u64, Vec<ProgramStatus>) {
-        // The ids under the lock, what they are after it: asking the system takes a moment.
-        let Some((pid, started)) = lock(&self.child).as_ref().map(|engine| (engine.id(), engine.started())) else {
-            return (0, Vec::new());
-        };
-        let memory = proc::running(pid).map_or(0, |engine| engine.memory);
-        let programs = started
-            .into_iter()
-            .filter_map(proc::running)
-            .filter(|program| !program.name.eq_ignore_ascii_case("conhost.exe"))
-            .map(|program| ProgramStatus { pid: program.pid, name: program.name, memory: program.memory, started_at: program.started_at })
-            .collect();
-        (memory, programs)
-    }
-
-    /// The sessions using its engine, for the status: each one's client, whether it has a request
-    /// under way in it, and how long since it last asked for work.
-    fn chats(&self) -> Vec<ChatStatus> {
-        let busy: std::collections::HashSet<u64> = lock(&self.pending).values().map(|pending| pending.client.id).collect();
-        self.members()
-            .iter()
-            .map(|c| ChatStatus { client: lock(&c.name).clone(), working: busy.contains(&c.id), idle_for: lock(&c.last_work).map(|at| at.elapsed().as_secs()) })
-            .collect()
-    }
-
-    /// What the status says about a private one.
-    fn status(&self) -> WorkspaceStatus {
-        let sessions = self.sessions();
-        let chats = self.chats();
-        let (memory, programs) = self.processes();
-        let engine = lock(&self.engine);
-        WorkspaceStatus {
-            name: self.name.clone(),
-            state: engine.state,
-            pid: engine.pid,
-            started_at: engine.started_at,
-            sessions,
-            library: engine.library.clone(),
-            chats,
-            memory,
-            programs,
-        }
+    /// The sessions with a request under way in this engine, by their ids.
+    fn busy_sessions(&self) -> HashSet<u64> {
+        lock(&self.pending).values().map(|pending| pending.client.id).collect()
     }
 
     /// The other sessions using this engine that are working in it: with a request under way, or
     /// one sent within `within` (`None`: any time since they connected). Their client names.
     fn others_working(&self, client: &Client, within: Option<Duration>) -> Vec<String> {
-        let busy: std::collections::HashSet<u64> = lock(&self.pending).values().map(|pending| pending.client.id).collect();
+        let busy = self.busy_sessions();
         self.members()
             .into_iter()
             .filter(|other| other.id != client.id)
@@ -639,10 +602,6 @@ impl Workspace {
             .map(|other| lock(&other.name).split_whitespace().next().unwrap_or("another client").to_string())
             .collect()
     }
-
-    // ------------------------------------------------------------ live servers
-
-    // ------------------------------------------------------------ libraries
 }
 
 impl ServerSpec {
@@ -654,8 +613,6 @@ impl ServerSpec {
 }
 
 impl Server {
-    // ------------------------------------------------------------ sessions
-
     /// Ends the server: its engines first, then its process, once whoever is connected has what it
     /// was sent. (The system drops what a program had still to send when it ends.)
     fn stop(&self) -> ! {
@@ -744,63 +701,6 @@ impl Server {
         }
         let engine = lock(&shared.engine);
         engine.state != EngineState::Starting && engine.last_activity.elapsed() >= limit
-    }
-
-    // ------------------------------------------------------------ live servers
-
-    // ------------------------------------------------------------ updates
-
-    /// Keeps the engine's program up to date: fetches a newer one in the background while the engine
-    /// keeps running, then restarts the engine on it once no session is connected. The engine keeps
-    /// the library it had open.
-    fn update_loop(self: Arc<Self>) {
-        let Some(update) = self.common.spec.update.clone() else { return };
-        let timing = self.common.spec.update_timing;
-        thread::sleep(timing.grace);
-        // The start of the engine a newer program came after: that one runs the old program.
-        let mut outdated: Option<u64> = None;
-        while !self.common.stopping.load(Ordering::Relaxed) {
-            if outdated.is_none() {
-                match update() {
-                    Ok(true) => {
-                        self.common.log.write("A newer version of the engine's program was installed; the engine restarts on it once no session is connected");
-                        outdated = Some(lock(&self.shared.engine).generation);
-                    }
-                    Ok(false) => {}
-                    Err(why) => self.common.log.write(&format!("Could not update the engine's program (the current one keeps working): {why}")),
-                }
-            }
-            if outdated.is_some_and(|start| self.take_up_update(start)) {
-                outdated = None;
-            }
-            thread::sleep(if outdated.is_some() { timing.idle_check } else { timing.every });
-        }
-    }
-
-    /// Has the engine run its updated program, unless a session is connected. Returns whether it
-    /// does, or will from its next start: `outdated` is the last start on the program before.
-    fn take_up_update(&self, outdated: u64) -> bool {
-        let shared = &self.shared;
-        // Not while an idle stop or a library change has the engine; and decided with it held, as a
-        // session may have arrived meanwhile.
-        let _one_at_a_time = lock(&shared.switch_gate);
-        {
-            let engine = lock(&shared.engine);
-            // Stopped and started again since, or about to be by the next request.
-            if engine.generation > outdated || engine.state == EngineState::Idle {
-                self.common.log.write("The updated program needs no restart: the engine has started since, or starts on the next request");
-                return true;
-            }
-            if shared.sessions() > 0 || shared.in_flight() > 0 {
-                return false;
-            }
-        }
-        self.common.log.write("Restarting the engine on the updated program");
-        match shared.restart_engine(shared.gone("was started again on a newer version of its program")) {
-            Ok(()) => self.common.log.write("The engine runs the updated program"),
-            Err(why) => self.common.log.write(&format!("The engine did not restart on the updated program: {why}")),
-        }
-        true
     }
 }
 

@@ -82,6 +82,10 @@ pub(super) fn idle_decision(limit: Option<Duration>, state: EngineState, in_flig
     if state != EngineState::Ready {
         return Idle::NotYet(limit);
     }
+    due(limit, quiet)
+}
+
+fn due(limit: Duration, quiet: Duration) -> Idle {
     match limit.checked_sub(quiet) {
         Some(left) if !left.is_zero() => Idle::NotYet(left),
         _ => Idle::Stop,
@@ -98,10 +102,7 @@ pub(super) fn retire_decision(limit: Duration, starting: bool, sessions: usize, 
     if starting {
         return Idle::NotYet(limit);
     }
-    match limit.checked_sub(quiet) {
-        Some(left) if !left.is_zero() => Idle::NotYet(left),
-        _ => Idle::Stop,
-    }
+    due(limit, quiet)
 }
 
 /// How often the idle watcher looks while it has nothing better to go by: a tenth of the limit,
