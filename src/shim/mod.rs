@@ -44,6 +44,10 @@ struct Bridge {
 /// How long an open session waits for its server to come back.
 const GONE_FOR: Duration = Duration::from_secs(20);
 
+/// How much longer than a server waits for an engine the bridge waits for that server. It hears how
+/// that went, then, instead of going on without, while the server does what it was asked after all.
+const TO_HEAR_SO: Duration = Duration::from_secs(5);
+
 /// What says that an app is on. A client set up by hand is one the hub knows nothing of: then the
 /// app being registered nowhere doesn't mean that it was turned off.
 struct On {
@@ -191,12 +195,12 @@ impl Bridge {
             (session.resume(), session.workspace().map(str::to_owned))
         };
         let Some(resume) = resume else { return Some(None) };
-        let answer = conn.call("hub-reinit", "initialize", Some(resume.initialize), protocol::START_TIMEOUT + Duration::from_secs(5))?;
+        let answer = conn.call("hub-reinit", "initialize", Some(resume.initialize), protocol::START_TIMEOUT + TO_HEAR_SO)?;
         answer.get("result")?;
         conn.send_line(&protocol::initialized().to_string());
         let mut place = None;
         for wanted in resume.places {
-            let answer = conn.call("hub-rejoin", HubMethod::Workspace.as_str(), Some(wanted), protocol::ENGINE_START_DEADLINE);
+            let answer = conn.call("hub-rejoin", HubMethod::Workspace.as_str(), Some(wanted), protocol::ENGINE_START_DEADLINE + TO_HEAR_SO);
             place = answer.and_then(|mut answer| answer.get_mut("result").map(Value::take));
         }
         if let Some(was) = was {
