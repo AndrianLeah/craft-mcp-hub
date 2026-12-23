@@ -163,7 +163,7 @@ pub fn turn_on(id: &str) -> Result<(), ActionError> {
         None => set_up(&app.id)?,
     };
     let config = Config::load();
-    if let Some(conflict) = port_conflict(&config, &app.id, app.port) {
+    if let Some(conflict) = own_port_conflict(&config, &app) {
         return Err(conflict.into());
     }
     let enabled = clients::enabled(&config);

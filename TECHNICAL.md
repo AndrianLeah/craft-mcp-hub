@@ -65,7 +65,7 @@ The programs aren't code-signed. The commands above avoid "unknown publisher" wa
 
 The panel says when a newer version is out (`crafthub update-check` asks from the command line). It asks GitHub at most once a day; `CRAFTHUB_NO_UPDATE_CHECK=1` turns that off.
 
-To update, run the install command again: it puts the new version where the programs are, also in a folder chosen with `CRAFTHUB_INSTALL_DIR`. Running servers keep the old version until restarted, and restarting closes what their engines have open, so do it when no AI session is busy:
+To update, run the install command again: it puts the new version where the programs are, also in a folder chosen with `CRAFTHUB_INSTALL_DIR`. A panel left open is still the old version: close it, and open it again. Running servers keep the old version until restarted, and restarting closes what their engines have open, so do it when no AI session is busy:
 
 ```sh
 crafthub restart all

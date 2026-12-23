@@ -10,6 +10,7 @@ pub mod agent_link;
 pub mod catalog;
 pub mod clients;
 pub mod config;
+pub mod connection;
 pub mod control;
 pub mod discover;
 pub mod doctor;

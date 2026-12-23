@@ -38,10 +38,19 @@ pub(super) fn port_taken(config: &Config, owner: &PortOwner, port: u16) -> Optio
 
 /// Why this app can't use the port, or `None` when it can.
 pub fn port_conflict(config: &Config, id: &str, port: u16) -> Option<PortConflict> {
+    conflict(config, id, port, control::occupant)
+}
+
+/// Why this app can't use the port it has. What is there may be its own server, slow to say so.
+pub(super) fn own_port_conflict(config: &Config, app: &App) -> Option<PortConflict> {
+    conflict(config, &app.id, app.port, control::occupant_if_slow)
+}
+
+fn conflict(config: &Config, id: &str, port: u16, look: fn(&str, u16) -> Occupant) -> Option<PortConflict> {
     if let Some(taken) = port_taken(config, &PortOwner::Server(config.server(id)), port) {
         return Some(taken);
     }
-    match control::occupant(id, port) {
+    match look(id, port) {
         Occupant::Free | Occupant::Ours(_) => None,
         Occupant::Other(by) => Some(PortConflict::Used { port, by }),
     }

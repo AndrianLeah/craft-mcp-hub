@@ -167,6 +167,8 @@ fn an_update_goes_where_the_programs_were_put() {
         sh.arg(slashes(&Path::new(env!("CARGO_MANIFEST_DIR")).join("install.sh"))).current_dir(&hub.user);
         sh.env("PATH", &path).env("HOME", slashes(&hub.user)).env("CRAFTHUB_HOME", slashes(&hub.home)).env("RELEASE", slashes(&release));
         sh.env_remove("CRAFTHUB_INSTALL_DIR").envs(dir.map(|dir| ("CRAFTHUB_INSTALL_DIR", dir)));
+        // Where the shell of who has set it looks for a folder before the one it is in.
+        sh.env("CDPATH", "elsewhere");
         let output = match sh.output() {
             Err(why) if why.kind() == ErrorKind::NotFound && cfg!(windows) => skip("there is no sh here (Git for Windows has one)"),
             output => output.unwrap(),
@@ -177,6 +179,8 @@ fn an_update_goes_where_the_programs_were_put() {
     };
     let (chosen, usual) = (hub.user.join("My tools"), hub.user.join(".local/bin"));
     let program = |dir: &Path| dir.join("crafthub").is_file();
+
+    fs::create_dir_all(hub.user.join("elsewhere").join("My tools")).unwrap();
 
     // Given from the folder one is in, it is said and noted in full.
     let said = install(Some("My tools"));

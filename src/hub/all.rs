@@ -14,9 +14,9 @@ pub fn all_added_even_gone() -> Result<Vec<App>, String> {
     Ok(Hub::load().apps().into_iter().filter(|app| app.configured).collect())
 }
 
-/// Every app whose own server is running.
+/// Every app whose own server is running, or may be: restarting one that says nothing tells so.
 pub fn all_running() -> Result<Vec<App>, String> {
-    let running = |app: &App| runs(app).unwrap_or(false);
+    let running = |app: &App| runs(app).unwrap_or(true);
     Ok(all_added_even_gone()?.into_iter().filter(running).collect())
 }
 

@@ -52,9 +52,14 @@ pub fn disable_client(id: &str) -> Result<(), ActionError> {
         config.clients = Some(clients::enabled(config).iter().map(|c| c.id.to_string()).filter(|enabled| enabled != id).collect());
         Ok(())
     })?;
-    let may_run: Vec<Problem> = apps.iter().filter(|app| !clients::registered_anywhere(&app.id)).filter_map(|app| stop_server(app).err()).collect();
+    let may_run: Vec<Problem> = left_out(&apps, clients::registered_anywhere).filter_map(|app| stop_server(app).err()).collect();
     let stopped = may_run.is_empty();
     outcome(Some(Done::ClientOff { stopped }), removed.err().map(Problem::Client).into_iter().chain(may_run).collect())
+}
+
+/// The apps that have been added and that no client has any more.
+fn left_out<'a>(apps: &'a [App], registered: impl Fn(&str) -> bool + 'a) -> impl Iterator<Item = &'a App> {
+    apps.iter().filter(move |app| app.configured && !registered(&app.id))
 }
 
 /// How an AI client the hub doesn't know keeps its MCP servers.
@@ -212,6 +217,16 @@ pub(super) fn unknown_client(id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What is on the usual port of an app that was never added is no server of the hub's: when it says
+    /// nothing, it would be waited for, and said to be a server that may still run.
+    #[test]
+    fn turning_a_client_off_stops_the_servers_of_apps_that_were_added_only() {
+        let never_added = App { configured: false, ..super::app::tests::app_with("wordcraft", None) };
+        let apps = [super::app::tests::app_with("figcraft", None), super::app::tests::app_with("photocraft", None), never_added];
+        let stopped: Vec<&str> = left_out(&apps, |id| id == "photocraft").map(|app| app.id.as_str()).collect();
+        assert_eq!(stopped, ["figcraft"]);
+    }
 
     /// What scripts and people have read so far is printed to the letter.
     #[test]

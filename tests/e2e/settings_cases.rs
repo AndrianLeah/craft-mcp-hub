@@ -523,10 +523,10 @@ fn a_server_on_an_apps_port_is_asked_only_if_it_is_the_apps() {
     let status = hub.status(a).expect("the server answers");
     assert_eq!(status["library"], arg(&library), "{status}");
 
-    // Only its own server is an app's to restart.
-    let said = hub.run(&["restart", "all"]);
-    let restarted: Vec<&str> = said.lines().filter_map(|line| line.split_whitespace().next()).collect();
-    assert_eq!(restarted, ["a"], "{said}");
+    // Only its own server is an app's to restart, or what may be that.
+    let said = hub.run_failing(&["restart", "all"]);
+    let asked: Vec<&str> = said.lines().filter_map(|line| line.split_whitespace().next()).collect();
+    assert!(asked == ["a", "d"] && said.contains("The d server may still run as it was"), "{said}");
 }
 
 /// A program that never answers: it takes each connection and holds it, saying nothing, until who

@@ -1,5 +1,6 @@
 //! Talking to a hub server from outside: is it up, what is it doing, start it, stop it.
 
+use crate::connection::Connection;
 use crate::protocol::{self, HubMethod, MCP_VERSION, ONCE};
 pub use crate::status::{ChatStatus, EngineState, EngineStatus, LiveStatus, ProgramStatus, Status, WorkspaceStatus};
 use crate::{logger, paths, proc, rpc, token, VERSION};
@@ -92,21 +93,22 @@ enum Unanswered {
 }
 
 pub struct Conn {
-    reader: BufReader<TcpStream>,
-    stream: TcpStream,
+    reader: BufReader<Connection>,
+    stream: Connection,
 }
 
 impl Conn {
     /// Connects to the server on the port and presents the hub token.
     pub fn open(port: u16, timeout: Duration) -> Option<Conn> {
         let stream = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), timeout).ok()?;
-        let mut conn = Conn::over(stream)?;
+        let mut conn = Conn::over(stream);
         conn.send_line(&protocol::hello(token::get()).to_string()).then_some(conn)
     }
 
-    fn over(stream: TcpStream) -> Option<Conn> {
+    fn over(stream: TcpStream) -> Conn {
         let _ = stream.set_nodelay(true);
-        Some(Conn { reader: BufReader::new(proc::own_copy(&stream).ok()?), stream })
+        let stream = Connection::from(stream);
+        Conn { reader: BufReader::new(stream.clone()), stream }
     }
 
     pub fn send_line(&mut self, line: &str) -> bool {
@@ -120,9 +122,9 @@ impl Conn {
         line.ends_with(b"\n").then(|| rpc::line_text(line))
     }
 
-    /// A second handle on the connection, for writing while another thread reads.
-    pub fn writer(&self) -> Option<TcpStream> {
-        proc::own_copy(&self.stream).ok()
+    /// The connection, for writing while another thread reads.
+    pub fn writer(&self) -> Connection {
+        self.stream.clone()
     }
 
     /// Sends a request and returns its answer, skipping anything else that arrives meanwhile.
@@ -160,8 +162,7 @@ impl Conn {
         let mut line = Vec::new();
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
-            // On the handle that reads: on Windows a copy of a socket has a wait of its own. (None
-            // of zero can be set.)
+            // (None of zero can be set.)
             if left.is_zero() || self.reader.get_ref().set_read_timeout(Some(left)).is_err() {
                 return Err(Unanswered::Silence);
             }
@@ -225,9 +226,7 @@ impl Conn {
 }
 
 impl Drop for Conn {
-    /// Ends the connection itself, not only our hold of it. On Windows a copy of a socket can be
-    /// inherited for an instant, until `proc::own_copy` has made it ours, and a program another thread
-    /// starts just then (a server, an app) would keep the connection open for as long as it runs.
+    /// Ends the connection itself, also for who has it to write to.
     fn drop(&mut self) {
         let _ = self.stream.shutdown(Shutdown::Both);
     }
@@ -327,7 +326,7 @@ impl fmt::Display for StartError {
 
 /// Starts the app's server unless it is already up, and waits until it answers.
 pub fn ensure_server(app: &str, port: u16, wait: Duration) -> Result<Status, StartError> {
-    match settled_occupant(app, port, GLANCE) {
+    match settled_occupant(app, port, ANSWER) {
         Occupant::Ours(status) => return Ok(*status),
         Occupant::Other(by) => return Err(StartError::PortUsed { port, by }),
         Occupant::Free => {}
@@ -571,7 +570,7 @@ mod tests {
                 }
             }
         });
-        (Conn::over(stream).unwrap(), lines)
+        (Conn::over(stream), lines)
     }
 
     #[test]
@@ -589,7 +588,7 @@ mod tests {
     #[test]
     fn a_line_the_server_did_not_finish_is_not_read() {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let mut conn = Conn::over(TcpStream::connect(listener.local_addr().unwrap()).unwrap()).unwrap();
+        let mut conn = Conn::over(TcpStream::connect(listener.local_addr().unwrap()).unwrap());
         listener.accept().unwrap().0.write_all(b"{\"id\":1}\n{\"id\":2,\"resu").unwrap();
         assert_eq!((conn.read_line().as_deref(), conn.read_line()), (Some("{\"id\":1}"), None));
     }
@@ -657,7 +656,7 @@ mod tests {
                 thread::sleep(pause);
             }
         });
-        Conn::over(stream).unwrap()
+        Conn::over(stream)
     }
 
     /// The time given used to start again at each byte.

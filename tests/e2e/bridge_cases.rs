@@ -20,11 +20,13 @@ pub const ALL: &[Test] = &[
     ("a_server_too_busy_to_say_who_it_is_gets_its_sessions_back", a_server_too_busy_to_say_who_it_is_gets_its_sessions_back),
     ("a_session_ends_a_connection_that_its_server_has_ended", a_session_ends_a_connection_that_its_server_has_ended),
     ("a_server_that_dies_is_started_again_for_a_client_set_up_by_hand", a_server_that_dies_is_started_again_for_a_client_set_up_by_hand),
+    ("an_app_turned_off_as_a_chat_opens_stays_off", an_app_turned_off_as_a_chat_opens_stays_off),
     ("a_chat_hears_that_its_tools_may_have_changed_with_a_new_server", a_chat_hears_that_its_tools_may_have_changed_with_a_new_server),
     ("a_connection_lost_to_a_server_that_goes_on_costs_a_session_nothing", a_connection_lost_to_a_server_that_goes_on_costs_a_session_nothing),
     ("what_was_open_on_the_shared_engine_is_said_to_be_gone_after_a_restart_too", what_was_open_on_the_shared_engine_is_said_to_be_gone_after_a_restart_too),
     ("a_session_stays_apart_though_its_server_goes_again_as_it_comes_back", a_session_stays_apart_though_its_server_goes_again_as_it_comes_back),
     ("a_chat_goes_on_when_its_server_ends_though_the_app_it_opened_stays", a_chat_goes_on_when_its_server_ends_though_the_app_it_opened_stays),
+    ("a_server_slow_to_say_who_it_is_is_used_all_the_same", a_server_slow_to_say_who_it_is_is_used_all_the_same),
     ("a_server_slow_to_say_who_it_is_is_stopped_all_the_same", a_server_slow_to_say_who_it_is_is_stopped_all_the_same),
     ("what_may_be_a_server_that_says_nothing_is_not_said_to_be_stopped", what_may_be_a_server_that_says_nothing_is_not_said_to_be_stopped),
 ];
@@ -262,7 +264,8 @@ impl Between {
         let ends = Arc::new(Mutex::new(Vec::new()));
         let kept = ends.clone();
         let program = Program::anywhere(move |bridge| {
-            let server = TcpStream::connect((Ipv4Addr::LOCALHOST, server)).expect("the server takes connections");
+            // (None once it has stopped.)
+            let Ok(server) = TcpStream::connect((Ipv4Addr::LOCALHOST, server)) else { return };
             let copy = |stream: &TcpStream| stream.try_clone().expect("a copy of the connection");
             kept.lock().unwrap().extend([copy(&bridge), copy(&server)]);
             let (mut from_bridge, mut to_server) = (copy(&bridge), copy(&server));
@@ -288,6 +291,26 @@ impl Between {
             let _ = end.shutdown(Shutdown::Both);
         }
     }
+}
+
+/// Turned off while the chat was finding its server, the app was off for that chat from the start: it
+/// took the server's end for a crash, and started it again.
+fn an_app_turned_off_as_a_chat_opens_stays_off() {
+    let hub = TestHub::new("an_app_turned_off_as_a_chat_opens_stays_off");
+    use_test_client(&hub);
+    let port = hub.add_app("fake");
+    hub.run(&["on", "fake"]);
+    // The chat hears who is on the port only once the app is out of the client, the server ends later still.
+    let between = Between::before(&hub, port, Duration::from_millis(4500));
+    let _chat = hub.connect("fake");
+    wait_for("the chat to look for its server", || (!between.ends.lock().unwrap().is_empty()).then_some(()));
+    hub.run(&["off", "fake"]);
+    drop(between);
+    let said = || Some(log(&hub, "fake-client")).filter(|said| said.contains("starting it") || said.contains("The server is gone: closing"));
+    let said = wait_for("the bridge to give up", said);
+    // One that was started all the same doesn't stay behind.
+    hub.run(&["off", "fake"]);
+    assert!(!said.contains("starting it"), "{said}");
 }
 
 /// A server that disconnects a session which has stopped reading, say: its documents are all there.
@@ -368,6 +391,20 @@ fn a_session_stays_apart_though_its_server_goes_again_as_it_comes_back() {
     }
 }
 
+/// A new chat went without the app when its server, there already, was slow to say so.
+fn a_server_slow_to_say_who_it_is_is_used_all_the_same() {
+    let hub = TestHub::new("a_server_slow_to_say_who_it_is_is_used_all_the_same");
+    use_test_client(&hub);
+    let port = hub.add_app("fake");
+    hub.run(&["on", "fake"]);
+    let pid = |hub: &TestHub| hub.status(port).expect("the server answers")["pid"].clone();
+    let before = pid(&hub);
+    let _between = Between::before(&hub, port, Duration::from_millis(4500));
+    hub.run(&["on", "fake"]);
+    hub.connect("fake").initialize("client-a");
+    assert_eq!(pid(&hub), before);
+}
+
 /// On a busy computer a server may take seconds to say even who it is. It was taken for another
 /// program then, and went on with the app said to be off.
 fn a_server_slow_to_say_who_it_is_is_stopped_all_the_same() {
@@ -396,6 +433,8 @@ fn what_may_be_a_server_that_says_nothing_is_not_said_to_be_stopped() {
     let said = hub.run_failing(&["root", "fake", arg(&docs)]);
     assert!(said.contains(&may_run), "it may go on with the folders of before: {said}");
     assert_eq!(hub.run(&["root", "fake"]).trim(), format!("fake: only {}.", docs.display()));
+    let said = hub.run_failing(&["restart", "all"]);
+    assert!(said.contains(&may_run), "after an update it may still be the previous version: {said}");
     let said = hub.run_failing(&["off", "fake"]);
     assert!(said.contains(&may_run), "{said}");
     assert_eq!(servers_in(&client), json!({}));
