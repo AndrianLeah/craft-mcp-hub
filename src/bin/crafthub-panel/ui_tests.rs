@@ -79,6 +79,7 @@ impl Driver {
             }
             last = now;
         }
+        panic!("something still moves after 30 frames");
     }
 
     fn frame(&mut self, events: Vec<egui::Event>) {
