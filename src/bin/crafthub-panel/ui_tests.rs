@@ -590,6 +590,33 @@ fn an_uninstalled_app_waits_with_the_apps_not_installed_unless_a_client_still_ha
     }
 }
 
+/// A custom app whose tool is gone (its fork rebuilt elsewhere, or deleted) waits there too, but no
+/// launcher brings it back: the Details still list it, to take it out of the hub.
+#[test]
+fn a_custom_app_whose_tool_is_gone_can_be_removed() {
+    for (width, others) in [(480.0, true), (1000.0, true), (1000.0, false)] {
+        let gone = |panel: &mut Panel| {
+            let mut shared = lock(&panel.shared);
+            let row = shared.rows.iter_mut().find(|row| row.app.id == "cadcraft").expect("CADCraft was uninstalled");
+            (row.app.id, row.app.name, row.app.tagline) = ("chromaforge".into(), "Chromaforge".into(), String::new());
+            (row.app.origin, row.app.cli) = (Origin::Custom, None);
+            if !others {
+                shared.rows.retain(|row| row.app.id == "chromaforge");
+            }
+        };
+        let mut panel = Driver::with("uninstalled", width, 1400.0, gone);
+        let heading = if others { "Not installed (3)" } else { "Not installed (1)" };
+        panel.click(Role::Button, heading);
+        assert!(panel.has(Role::Label, "Chromaforge"), "no loose dot after its name, at {width}: {:?}", panel.names());
+        panel.click(Role::Button, "Details");
+        assert!(panel.listed().contains(&"Chromaforge".to_string()), "at {width}: {:?}", panel.listed());
+        panel.click(Role::Button, "More: Chromaforge");
+        assert!(!panel.enabled(Role::Button, "Turn on"), "at {width}: there is nothing to run");
+        panel.click(Role::Button, "Remove from the hub");
+        assert_eq!(panel.jobs(), [r#"Remove("chromaforge")"#], "at {width}");
+    }
+}
+
 #[test]
 fn the_waiting_apps_buttons_do_what_they_say() {
     for width in [480.0, 1000.0] {

@@ -7,7 +7,7 @@ use crate::text::{and_list, apps, file_name, sentence};
 use crafthub::clients;
 use crafthub::control::Status;
 use crafthub::doctor::{Check, Fix, Mark, Topic};
-use crafthub::hub::{self, StateKind};
+use crafthub::hub::{self, Origin, StateKind};
 use std::collections::HashMap;
 
 /// A chat counts as using an app while it works in it, and for this long after its last request:
@@ -221,6 +221,12 @@ pub fn problem(row: &Row) -> Option<Problem> {
 /// it was added waits with the apps not installed; its settings are kept for when it comes back.
 pub fn present(row: &Row) -> bool {
     row.app.available() || !row.state.left_in.is_empty()
+}
+
+/// Whether the Details list the app: a custom one whose tool is gone is there too, as nothing else
+/// brings it back or takes it out of the hub.
+pub fn listed(row: &Row) -> bool {
+    present(row) || (row.app.origin == Origin::Custom && row.app.configured)
 }
 
 /// The overview of these apps, for the AI clients turned on in the hub.

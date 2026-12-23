@@ -37,6 +37,8 @@ pub struct Now {
     pub loaded: bool,
     /// There is an app on this computer.
     pub has_apps: bool,
+    /// The Details have an app to list.
+    pub has_details: bool,
     /// How many of them were never added to the hub.
     pub new_apps: usize,
     /// The first run: apps found, none added yet. One button then sets them all up, and the rows'
@@ -61,6 +63,7 @@ impl Now {
             overview: model::overview(&rows, &clients),
             loaded: shared.loaded,
             has_apps: rows.iter().any(model::present),
+            has_details: rows.iter().any(model::listed),
             new_apps,
             // Not even one added and uninstalled since.
             first_run: shared.loaded && new_apps >= 2 && rows.iter().all(|row| !row.app.configured),
@@ -272,7 +275,7 @@ impl Panel {
         egui::CentralPanel::default().frame(body).show(ctx, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 match self.tab {
-                    Tab::Details if now.loaded && now.has_apps => self.details_tab(ui, &now),
+                    Tab::Details if now.loaded && now.has_details => self.details_tab(ui, &now),
                     _ => self.overview_tab(ui, &now),
                 }
                 ui.add_space(30.0);

@@ -78,7 +78,7 @@ impl Panel {
         // A low window: the band gives up its numbers when they would go under the words (the
         // words say the same), so the apps keep most of the window.
         let short = ui.ctx().screen_rect().height() < 560.0;
-        let tabs = now.loaded && now.has_apps;
+        let tabs = now.loaded && now.has_details;
         // The tabs sit by the hub's name whenever they fit there, measured, and under the words
         // only when they don't.
         let top_row = 30.0 + galley(ui, "Craft MCP Hub", 14.5, theme::INK).size().x + 6.0 + TABS_WIDTH + 32.0 + 4.0 * 10.0;
@@ -105,7 +105,7 @@ impl Panel {
         } else {
             model::headline(&now.overview)
         };
-        let figures = tabs && !now.first_run;
+        let figures = now.loaded && now.has_apps && !now.first_run;
         let stacked = ui.available_width() < 760.0;
         let hero = |panel: &mut Panel, ui: &mut Ui| {
             ui.vertical(|ui| {
