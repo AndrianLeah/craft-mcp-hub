@@ -15,6 +15,10 @@ static TOKEN: OnceLock<String> = OnceLock::new();
 
 /// The hub's token, made the first time. Says why when it can't be read or kept.
 pub fn load() -> Result<&'static str, String> {
+    // The library's own tests must neither read nor make that of whoever runs them.
+    if cfg!(test) {
+        return Ok("the token of the library's tests");
+    }
     if let Some(token) = TOKEN.get() {
         return Ok(token);
     }
