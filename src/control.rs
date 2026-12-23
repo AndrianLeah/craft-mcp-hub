@@ -326,7 +326,7 @@ impl fmt::Display for StartError {
 
 /// Starts the app's server unless it is already up, and waits until it answers.
 pub fn ensure_server(app: &str, port: u16, wait: Duration) -> Result<Status, StartError> {
-    match settled_occupant(app, port, GLANCE) {
+    match settled_occupant(app, port, ANSWER) {
         Occupant::Ours(status) => return Ok(*status),
         Occupant::Other(by) => return Err(StartError::PortUsed { port, by }),
         Occupant::Free => {}

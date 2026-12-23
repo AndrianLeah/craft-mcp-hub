@@ -25,6 +25,7 @@ pub const ALL: &[Test] = &[
     ("what_was_open_on_the_shared_engine_is_said_to_be_gone_after_a_restart_too", what_was_open_on_the_shared_engine_is_said_to_be_gone_after_a_restart_too),
     ("a_session_stays_apart_though_its_server_goes_again_as_it_comes_back", a_session_stays_apart_though_its_server_goes_again_as_it_comes_back),
     ("a_chat_goes_on_when_its_server_ends_though_the_app_it_opened_stays", a_chat_goes_on_when_its_server_ends_though_the_app_it_opened_stays),
+    ("a_server_slow_to_say_who_it_is_is_used_all_the_same", a_server_slow_to_say_who_it_is_is_used_all_the_same),
     ("a_server_slow_to_say_who_it_is_is_stopped_all_the_same", a_server_slow_to_say_who_it_is_is_stopped_all_the_same),
     ("what_may_be_a_server_that_says_nothing_is_not_said_to_be_stopped", what_may_be_a_server_that_says_nothing_is_not_said_to_be_stopped),
 ];
@@ -366,6 +367,20 @@ fn a_session_stays_apart_though_its_server_goes_again_as_it_comes_back() {
         let status = hub.status(port).expect("the server answers");
         assert_eq!((&back["structuredContent"]["pid"], &status["workspaces"][0]["name"]), (&status["workspaces"][0]["pid"], &json!("w1")), "{status}");
     }
+}
+
+/// A new chat went without the app when its server, there already, was slow to say so.
+fn a_server_slow_to_say_who_it_is_is_used_all_the_same() {
+    let hub = TestHub::new("a_server_slow_to_say_who_it_is_is_used_all_the_same");
+    use_test_client(&hub);
+    let port = hub.add_app("fake");
+    hub.run(&["on", "fake"]);
+    let pid = |hub: &TestHub| hub.status(port).expect("the server answers")["pid"].clone();
+    let before = pid(&hub);
+    let _between = Between::before(&hub, port, Duration::from_millis(4500));
+    hub.run(&["on", "fake"]);
+    hub.connect("fake").initialize("client-a");
+    assert_eq!(pid(&hub), before);
 }
 
 /// On a busy computer a server may take seconds to say even who it is. It was taken for another

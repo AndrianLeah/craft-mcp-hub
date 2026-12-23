@@ -12,17 +12,17 @@ pub(super) fn start_server(app: &App) -> Result<(), ActionError> {
         return Err(Problem::NoPort { id: app.id.clone() }.into());
     }
     let _ = std::fs::remove_file(off_note(&app.id));
-    if let Occupant::Ours(running) = control::occupant(&app.id, app.port) {
-        if stale(app, &running) {
-            // One that didn't is found on the port next.
-            let _ = control::shutdown(&app.id, app.port);
-        }
+    let ensure = || control::ensure_server(&app.id, app.port, Duration::from_secs(25)).map_err(Problem::NoServer);
+    let mut status = ensure()?;
+    if stale(app, &status) {
+        // One that doesn't stop is found on the port next.
+        let _ = control::shutdown(&app.id, app.port);
+        status = ensure()?;
     }
-    let mut status = control::ensure_server(&app.id, app.port, Duration::from_secs(25)).map_err(Problem::NoServer)?;
     let deadline = Instant::now() + Duration::from_secs(30);
     while status.engine.state == EngineState::Starting && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(250));
-        match control::occupant(&app.id, app.port) {
+        match control::occupant_if_slow(&app.id, app.port) {
             Occupant::Ours(now) => status = *now,
             _ => break,
         }
