@@ -61,6 +61,7 @@ pub const ALL: &[Test] = &[
     ("all_stands_for_every_app_added", all_stands_for_every_app_added),
     ("a_snippet_is_what_on_writes", a_snippet_is_what_on_writes),
     ("an_app_the_hub_does_not_know_is_refused_everywhere", an_app_the_hub_does_not_know_is_refused_everywhere),
+    ("the_catalog_and_the_tools_to_fetch_are_shown", the_catalog_and_the_tools_to_fetch_are_shown),
 ];
 
 // ---------------------------------------------------------------- helpers
@@ -1508,11 +1509,20 @@ fn an_app_the_hub_does_not_know_is_refused_everywhere() {
     let hub = TestHub::new("an_app_the_hub_does_not_know_is_refused_everywhere");
     use_test_client(&hub);
     hub.add_app("fake");
-    for command in ["on", "off", "remove", "check", "doctor", "restart", "close-library", "root", "snippet"] {
+    for command in ["on", "off", "remove", "check", "doctor", "restart", "close-library", "root", "snippet", "tools"] {
         let said = hub.run_failing(&[command, "fkae"]);
         assert!(said.contains("`fkae` is not an app the hub knows"), "{command}: {said}");
     }
     assert!(settings(&hub)["apps"].as_table().unwrap().len() == 1);
+}
+
+/// The commands that ask only this computer: which apps ArtCraft has, and whether one was installed
+/// without its command-line tool.
+fn the_catalog_and_the_tools_to_fetch_are_shown() {
+    let hub = TestHub::new("the_catalog_and_the_tools_to_fetch_are_shown");
+    let said = hub.run(&["catalog"]);
+    assert!(said.lines().any(|line| line.trim_start().starts_with("figcraft ") && line.contains("FigCraft")), "{said}");
+    assert_eq!(hub.run(&["tools"]).trim(), "Nothing to fetch: every installed app has its command-line tool.");
 }
 
 /// `crafthub list` shows the app on, and doesn't ask for a restart to apply its settings.
