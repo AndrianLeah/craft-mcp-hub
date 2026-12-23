@@ -4,46 +4,56 @@
 use super::*;
 
 impl Server {
-    pub(super) fn call_workspace_tool(&self, client: &Arc<Client>, tool: &str, arguments: &Value) -> Value {
-        if let Some(live) = &self.common.spec.live {
-            return tool_result(
-                true,
-                &format!(
-                    "{} (live) drives the one window on screen, so it has no private engines: use the windowless `{}` server for separate work.",
-                    live.name, live.base
-                ),
-            );
-        }
-        match tool {
-            "workspace_list" => {
-                let current = lock(&client.workspace).clone();
-                let about = |workspace: &Arc<Workspace>| {
-                    let sessions = workspace.sessions();
-                    let engine = lock(&workspace.engine);
-                    json!({
-                        "name": workspace.name, "state": engine.state, "pid": engine.pid, "startedAt": engine.started_at,
-                        "sessions": sessions, "library": engine.library,
-                    })
-                };
-                let workspaces: Vec<Value> = self.workspaces().iter().map(about).collect();
-                tool_result(false, &json!({ "current": current, "workspaces": workspaces }).to_string())
-            }
-            "workspace_leave" => self.move_to(client, &self.shared.clone()),
-            _ => match arguments.get("name").and_then(Value::as_str).filter(|name| !name.is_empty()) {
-                Some(SHARED) => self.move_to(client, &self.shared.clone()),
-                Some(name) => self.join_workspace(client, name),
-                None => self.open_workspace(client),
-            },
+    /// Why a live server has no workspaces, for a session that asks for one all the same.
+    fn has_workspaces(&self) -> Result<(), String> {
+        match &self.common.spec.live {
+            Some(live) => Err(format!(
+                "{} (live) drives the one window on screen, so it has no private engines: use the windowless `{}` server for separate work.",
+                live.name, live.base
+            )),
+            None => Ok(()),
         }
     }
 
+    /// `workspace_list`.
+    pub(super) fn call_workspace_list(&self, client: &Client) -> Result<String, String> {
+        self.has_workspaces()?;
+        let current = lock(&client.workspace).clone();
+        let about = |workspace: &Arc<Workspace>| {
+            let sessions = workspace.sessions();
+            let engine = lock(&workspace.engine);
+            json!({
+                "name": workspace.name, "state": engine.state, "pid": engine.pid, "startedAt": engine.started_at,
+                "sessions": sessions, "library": engine.library,
+            })
+        };
+        let workspaces: Vec<Value> = self.workspaces().iter().map(about).collect();
+        Ok(json!({ "current": current, "workspaces": workspaces }).to_string())
+    }
+
+    /// `workspace_open`: a new private workspace, or the open one named.
+    pub(super) fn call_workspace_open(&self, client: &Arc<Client>, arguments: &Value) -> Result<String, String> {
+        self.has_workspaces()?;
+        match arguments.get("name").and_then(Value::as_str).filter(|name| !name.is_empty()) {
+            Some(SHARED) => self.move_to(client, &self.shared),
+            Some(name) => self.join_workspace(client, name),
+            None => self.open_workspace(client),
+        }
+    }
+
+    /// `workspace_leave`.
+    pub(super) fn call_workspace_leave(&self, client: &Arc<Client>) -> Result<String, String> {
+        self.has_workspaces()?;
+        self.move_to(client, &self.shared)
+    }
+
     /// Starts a private workspace and moves the session to it once its engine is ready.
-    pub(super) fn open_workspace(&self, client: &Arc<Client>) -> Value {
+    fn open_workspace(&self, client: &Arc<Client>) -> Result<String, String> {
         match self.start_workspace(None, client) {
             Ok(workspace) => self.move_to(client, &workspace),
             Err(why) => {
                 let current = lock(&client.workspace).clone();
-                tool_result(true, &format!("The private engine did not start: {why}. This session is still on `{current}`."))
+                Err(format!("The private engine did not start: {why}. This session is still on `{current}`."))
             }
         }
     }
@@ -122,7 +132,7 @@ impl Server {
         let app = &self.common.spec.app;
         let owed = match self.start_workspace(Some(name), client) {
             Ok(workspace) => {
-                self.move_to(client, &workspace);
+                let _ = self.move_to(client, &workspace);
                 format!("The {app} server restarted, and workspace `{name}` came back empty: the documents open in it are gone. Send the call again to go on.")
             }
             Err(why) => format!("The {app} server restarted, and workspace `{name}` could not start again: {why}. This session is on the shared engine now."),
@@ -133,27 +143,24 @@ impl Server {
 
     /// Moves the session to an open private workspace, which shares its engine with the sessions
     /// already there.
-    pub(super) fn join_workspace(&self, client: &Arc<Client>, name: &str) -> Value {
+    fn join_workspace(&self, client: &Arc<Client>, name: &str) -> Result<String, String> {
         let found = lock(&self.private).get(name).cloned();
         if let Some(workspace) = found {
             // One still starting is joined once its engine is ready, never before: if it fails,
             // its workspace goes, and the session must not be in it.
             if let Err(why) = workspace.wait_ready(START_TIMEOUT) {
                 let current = lock(&client.workspace).clone();
-                return tool_result(true, &format!("Workspace `{name}` has no engine running: {why}. This session is still on `{current}`."));
+                return Err(format!("Workspace `{name}` has no engine running: {why}. This session is still on `{current}`."));
             }
             return self.move_to(client, &workspace);
         }
         let ended = lock(&self.ended).iter().rev().find(|(ended, _)| ended == name).map(|(_, at)| *at);
         if let Some(at) = ended {
-            return tool_result(
-                true,
-                &format!(
-                    "Workspace `{name}` ended {} ago, {} after its last session left; its unsaved documents are gone. workspace_open without a name starts a new one.",
-                    timefmt::ago(at),
-                    timefmt::span(self.common.private_idle())
-                ),
-            );
+            return Err(format!(
+                "Workspace `{name}` ended {} ago, {} after its last session left; its unsaved documents are gone. workspace_open without a name starts a new one.",
+                timefmt::ago(at),
+                timefmt::span(self.common.spec.private_idle())
+            ));
         }
         let open: Vec<String> = self
             .workspaces()
@@ -163,11 +170,11 @@ impl Server {
                 format!("{} ({sessions} session{})", workspace.name, if sessions == 1 { "" } else { "s" })
             })
             .collect();
-        tool_result(true, &format!("There is no workspace `{name}`. Open now: {}. workspace_open without a name starts a new one.", open.join(", ")))
+        Err(format!("There is no workspace `{name}`. Open now: {}. workspace_open without a name starts a new one.", open.join(", ")))
     }
 
     /// Moves the session to a workspace whose engine is running, and says what that means.
-    pub(super) fn move_to(&self, client: &Arc<Client>, to: &Arc<Workspace>) -> Value {
+    pub(super) fn move_to(&self, client: &Arc<Client>, to: &Arc<Workspace>) -> Result<String, String> {
         let from = {
             // Held while it moves, so a workspace isn't ended as a session joins it.
             let private = lock(&self.private);
@@ -177,12 +184,11 @@ impl Server {
             }
             let mut current = lock(&client.workspace);
             if *current == to.name {
-                let text = if to.is_private() {
+                return Ok(if to.is_private() {
                     format!("This session is already in workspace `{}`.", to.name)
                 } else {
                     "This session is already on the shared engine.".to_string()
-                };
-                return tool_result(false, &text);
+                });
             }
             let from = private.get(current.as_str()).cloned().unwrap_or_else(|| self.shared.clone());
             *current = to.name.clone();
@@ -195,7 +201,7 @@ impl Server {
         from.touch();
         to.touch();
         self.common.log.write(&format!("Session {} ({}) moved from workspace {} to {}", client.id, lock(&client.name), from.name, to.name));
-        let idle = timefmt::span(self.common.private_idle());
+        let idle = timefmt::span(self.common.spec.private_idle());
         let left = if from.is_private() {
             match from.sessions() {
                 0 => format!(" Workspace `{}` has no session now: it ends in {idle}, with its unsaved documents, unless one joins it.", from.name),
@@ -204,7 +210,7 @@ impl Server {
         } else {
             String::new()
         };
-        let text = if !to.is_private() {
+        Ok(if !to.is_private() {
             format!("This session is on the shared engine now.{left}")
         } else {
             match to.sessions() {
@@ -219,13 +225,12 @@ impl Server {
                     if n == 2 { "" } else { "s" }
                 ),
             }
-        };
-        tool_result(false, &text)
+        })
     }
 
     /// Ends the private workspaces nobody has used for a while.
     pub(super) fn retire_loop(self: Arc<Self>) {
-        let limit = self.common.private_idle();
+        let limit = self.common.spec.private_idle();
         let tick = idle_tick(limit);
         while !self.common.stopping.load(Ordering::Relaxed) {
             let private: Vec<Arc<Workspace>> = lock(&self.private).values().cloned().collect();

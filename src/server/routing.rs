@@ -48,7 +48,7 @@ impl Workspace {
                 message.insert("id".to_string(), pending.orig_id.clone());
                 if pending.add_tools {
                     if let Some(tools) = message.get_mut("result").and_then(|r| r.get_mut("tools")).and_then(Value::as_array_mut) {
-                        tools.extend(self.common.own_tools());
+                        tools.extend(own_tools(&self.common.spec));
                     }
                 }
                 pending.client.send_value(&Value::Object(message));

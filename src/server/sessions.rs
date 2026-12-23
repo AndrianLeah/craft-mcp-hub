@@ -9,6 +9,11 @@ pub(super) const SESSION_WAKE: Duration = Duration::from_secs(1);
 /// How long a write to a session may wait for it to take what it is sent.
 pub(super) const SESSION_WRITE_LIMIT: Duration = Duration::from_secs(30);
 
+/// Whether a request for a list asks for its first page.
+fn first_page(message: &Map<String, Value>) -> bool {
+    message.get("params").and_then(|p| p.get("cursor")).is_none_or(Value::is_null)
+}
+
 /// Whether a request is work: a tool call, a read or a prompt. Only work counts as a session
 /// working, and only work opens a live server's app.
 pub(super) fn is_work(method: &str) -> bool {
@@ -128,19 +133,10 @@ impl Server {
 
     pub(super) fn handle_client_message(self: &Arc<Self>, client: &Arc<Client>, message: Map<String, Value>) {
         let id = message.get("id").filter(|id| !id.is_null()).cloned();
-        // No method: an answer to a request the engine put to this session.
         let workspace = self.workspace_of(client);
         let Some(method) = message.get("method").and_then(Value::as_str).map(str::to_owned) else {
             workspace.touch();
-            // An answer to the server's own question.
-            let asked = id.as_ref().and_then(Value::as_str).and_then(|id| lock(&self.own_asks).remove(id));
-            if let Some(waiting) = asked {
-                let _ = waiting.send(message);
-                return;
-            }
-            // The request may be from an engine the session has since left.
-            let _ = self.workspaces().iter().any(|workspace| workspace.answer_engine(client, &message));
-            return;
+            return self.take_answer(client, id.as_ref(), message);
         };
         if method.starts_with(HubMethod::PREFIX) {
             self.handle_own(client, id, &method, message.get("params"));
@@ -182,88 +178,114 @@ impl Server {
         workspace.touch();
         if method == "tools/call" {
             let params = message.get("params");
-            let tool = params.and_then(|p| p.get("name")).and_then(Value::as_str).unwrap_or("");
-            let arguments = params.and_then(|p| p.get("arguments")).cloned().unwrap_or_else(|| json!({}));
-            if tool == "app_release" {
-                client.send_value(&rpc::result(&id, self.call_app_release(client)));
-                return;
-            }
-            if matches!(tool, "workspace_list" | "workspace_open" | "workspace_leave") {
-                client.send_value(&rpc::result(&id, self.call_workspace_tool(client, tool, &arguments)));
-                return;
-            }
-            if self.common.spec.library_tools && matches!(tool, "library_list" | "library_open" | "library_close") {
-                client.send_value(&rpc::result(&id, self.call_library_tool(&workspace, tool, &arguments)));
+            let name = params.and_then(|p| p.get("name")).and_then(Value::as_str).unwrap_or("");
+            let own = HubTool::parse(name).filter(|tool| tool.answered(&self.common.spec));
+            // The notices a session gets once are for the first call that reaches the engine, or
+            // the app: the hub's other tools don't depend on them.
+            let notice = if own.is_none_or(|tool| tool == HubTool::AppOpen) { self.notice(client, &workspace) } else { None };
+            let answer = match (notice, own) {
+                (Some(notice), _) => Some(Err(notice)),
+                (None, Some(tool)) => Some(self.call_own(tool, client, &workspace, params.and_then(|p| p.get("arguments")).unwrap_or(&Value::Null))),
+                (None, None) => None,
+            };
+            if let Some(answer) = answer {
+                client.send_value(&rpc::result(&id, tool_result(answer)));
                 return;
             }
         }
-        // The one-time notice (the engine was stopped, or came back empty after a restart) is for
-        // the first call that reaches the engine; the hub's own tools don't depend on it.
-        if method == "tools/call" {
-            if let Some(owed) = lock(&client.owed).take() {
-                client.send_value(&rpc::result(&id, tool_result(true, &owed)));
-                return;
-            }
-            // Another session working on the same shared engine (or in the same window): this one
-            // is told once, so it can ask the user whether to wait or to work apart, rather than
-            // get in the other's way unknowingly. Sessions that joined a private workspace share
-            // it on purpose.
-            if !workspace.is_private() && !client.told_busy.load(Ordering::SeqCst) {
-                let others = workspace.others_working(client, Some(BUSY_WINDOW));
-                if !others.is_empty() {
-                    client.told_busy.store(true, Ordering::SeqCst);
-                    client.send_value(&rpc::result(&id, tool_result(true, &self.busy_notice(&others))));
-                    return;
-                }
-            }
-        }
-        let first_page = message.get("params").and_then(|p| p.get("cursor")).is_none_or(Value::is_null);
         if self.common.spec.live.is_some() {
-            let tool = message.get("params").and_then(|p| p.get("name")).and_then(Value::as_str);
-            if method == "tools/call" && tool == Some("app_open") {
-                client.send_value(&rpc::result(&id, self.call_app_open()));
-                return;
-            }
-            // Lists never open the app: while it is closed, or the engine isn't running, they are
-            // answered with what the engine said last time.
-            if let Some(answer) = self.answer_without_app(&method, first_page) {
-                client.send_value(&rpc::result(&id, answer));
-                return;
-            }
-            // Work acts on the app: it is opened first if it isn't open. Nothing else opens it.
-            if is_work(&method) {
-                if let Err(why) = self.ensure_app() {
-                    // The person doesn't let agents use the window: a session whose client can put a
-                    // question to them asks them to, and the call goes on once they have. Asked
-                    // apart, as their answer arrives on this session's connection.
-                    if self.agents_kept_out() && client.can_ask_person() {
-                        let (server, client, workspace) = (self.clone(), client.clone(), workspace.clone());
-                        thread::spawn(move || {
-                            if let Err(why) = server.ask_to_let_agents_in(&client) {
-                                client.send_value(&rpc::error(&id, rpc::FAILED, &why));
-                                return;
-                            }
-                            server.forward_work(&client, &workspace, id, message, &method, first_page);
-                        });
-                        return;
-                    }
-                    client.send_value(&rpc::error(&id, rpc::FAILED, &why));
+            self.forward_to_app(client, &workspace, id, message, &method);
+        } else {
+            self.forward_work(client, &workspace, id, message, &method);
+        }
+    }
+
+    /// A session's answer: to a question of the server's own, or to a request an engine put to it.
+    fn take_answer(&self, client: &Arc<Client>, id: Option<&Value>, message: Map<String, Value>) {
+        let asked = id.and_then(Value::as_str).and_then(|id| lock(&self.own_asks).remove(id));
+        if let Some(waiting) = asked {
+            let _ = waiting.send(message);
+            return;
+        }
+        // The request may be from an engine the session has since left.
+        let _ = self.workspaces().iter().any(|workspace| workspace.answer_engine(client, &message));
+    }
+
+    /// What the session has to know before its call goes to the engine, once: the call isn't made.
+    fn notice(&self, client: &Client, workspace: &Workspace) -> Option<String> {
+        // The engine was stopped, or came back empty after a restart.
+        if let Some(owed) = lock(&client.owed).take() {
+            return Some(owed);
+        }
+        // Another session working on the same shared engine (or in the same window): this one is
+        // told, so it can ask the user whether to wait or to work apart, rather than get in the
+        // other's way unknowingly. Sessions that joined a private workspace share it on purpose.
+        if workspace.is_private() || client.told_busy.load(Ordering::SeqCst) {
+            return None;
+        }
+        let others = workspace.others_working(client, Some(BUSY_WINDOW));
+        if others.is_empty() {
+            return None;
+        }
+        client.told_busy.store(true, Ordering::SeqCst);
+        Some(self.busy_notice(&others))
+    }
+
+    /// Does what one of the hub's own tools is for.
+    fn call_own(&self, tool: HubTool, client: &Arc<Client>, workspace: &Arc<Workspace>, arguments: &Value) -> Result<String, String> {
+        match tool {
+            HubTool::LibraryList => workspace.call_library_list(),
+            HubTool::LibraryOpen => self.call_library_open(workspace, arguments),
+            HubTool::LibraryClose => workspace.call_library_close(),
+            HubTool::WorkspaceList => self.call_workspace_list(client),
+            HubTool::WorkspaceOpen => self.call_workspace_open(client, arguments),
+            HubTool::WorkspaceLeave => self.call_workspace_leave(client),
+            HubTool::AppOpen => self.call_app_open(),
+            HubTool::AppRelease => Ok(self.call_app_release(client)),
+        }
+    }
+
+    /// A live server's part: sends a session's request on, with the desktop app open for it.
+    fn forward_to_app(self: &Arc<Self>, client: &Arc<Client>, workspace: &Arc<Workspace>, id: Value, message: Map<String, Value>, method: &str) {
+        // Lists never open the app: while it is closed, or the engine isn't running, they are
+        // answered with what the engine said last time.
+        if let Some(answer) = self.answer_without_app(method, first_page(&message)) {
+            client.send_value(&rpc::result(&id, answer));
+            return;
+        }
+        // Work acts on the app: it is opened first if it isn't open. Nothing else opens it.
+        if is_work(method) {
+            if let Err(why) = self.ensure_app() {
+                // The person doesn't let agents use the window: a session whose client can put a
+                // question to them asks them to, and the call goes on once they have. Asked
+                // apart, as their answer arrives on this session's connection.
+                if self.agents_kept_out() && client.can_ask_person() {
+                    let (server, client, workspace, method) = (self.clone(), client.clone(), workspace.clone(), method.to_string());
+                    thread::spawn(move || {
+                        if let Err(why) = server.ask_to_let_agents_in(&client) {
+                            client.send_value(&rpc::error(&id, rpc::FAILED, &why));
+                            return;
+                        }
+                        server.forward_work(&client, &workspace, id, message, &method);
+                    });
                     return;
                 }
+                client.send_value(&rpc::error(&id, rpc::FAILED, &why));
+                return;
             }
         }
-        self.forward_work(client, &workspace, id, message, &method, first_page);
+        self.forward_work(client, workspace, id, message, method);
     }
 
     /// Sends a session's request on to its workspace's engine.
-    fn forward_work(&self, client: &Arc<Client>, workspace: &Arc<Workspace>, id: Value, message: Map<String, Value>, method: &str, first_page: bool) {
+    fn forward_work(&self, client: &Arc<Client>, workspace: &Arc<Workspace>, id: Value, message: Map<String, Value>, method: &str) {
         if is_work(method) {
             *lock(&client.last_work) = Some(Instant::now());
             lock(&self.activity).record(Instant::now());
         }
         // Every server adds tools of its own: the workspace or library tools, or a live server's
         // app_open.
-        let add_tools = method == "tools/list" && first_page;
+        let add_tools = method == "tools/list" && first_page(&message);
         if workspace.forward(client, id, message, add_tools) {
             self.requests.fetch_add(1, Ordering::Relaxed);
         }
@@ -440,7 +462,7 @@ impl Server {
     /// `app_release`: the session has finished with the app. Unless another session has used it
     /// recently, its engine stops now instead of after the idle wait; a private workspace it
     /// leaves empty ends now.
-    pub(super) fn call_app_release(&self, client: &Arc<Client>) -> Value {
+    pub(super) fn call_app_release(&self, client: &Arc<Client>) -> String {
         // It no longer counts as using the app, and has nothing more to be told.
         *lock(&client.last_work) = None;
         lock(&client.owed).take();
@@ -449,21 +471,17 @@ impl Server {
         if workspace.is_private() {
             let name = workspace.name.clone();
             let _ = self.move_to(client, &self.shared.clone());
-            let text = if self.end_workspace_now(&workspace) {
+            return if self.end_workspace_now(&workspace) {
                 format!("Released: workspace `{name}` has ended, with its engine. This session is back on the shared engine.")
             } else {
                 format!("Released: this session left workspace `{name}`, which goes on with its other sessions. It is back on the shared engine.")
             };
-            return tool_result(false, &text);
         }
         // Sessions that used it within the quiet limit are still using it; those that worked longer
         // ago would have it stopped for them by now anyway, and are told on their next call.
         let others = workspace.others_working(client, self.common.spec.quiet_stop);
         if !others.is_empty() {
-            return tool_result(
-                false,
-                &format!("Released. {} also used {app} recently, so it keeps running for them; it stops by itself once nobody uses it.", others.join(", ")),
-            );
+            return format!("Released. {} also used {app} recently, so it keeps running for them; it stops by itself once nobody uses it.", others.join(", "));
         }
         let text = match &self.common.spec.live {
             Some(_) => format!("Released: this server has let go of {app}, which stays open with its documents. The next call attaches to it again."),
@@ -471,7 +489,7 @@ impl Server {
         };
         let earlier: Vec<Arc<Client>> = workspace.members().into_iter().filter(|other| other.id != client.id && lock(&other.last_work).is_some()).collect();
         if !workspace.stop_now(&format!("Session {} released the app: stopping the engine", client.id)) {
-            return tool_result(false, &format!("Released: the {app} engine wasn't running."));
+            return format!("Released: the {app} engine wasn't running.");
         }
         if self.common.spec.live.is_none() {
             for other in earlier {
@@ -480,6 +498,6 @@ impl Server {
                 ));
             }
         }
-        tool_result(false, &text)
+        text
     }
 }

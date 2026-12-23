@@ -624,11 +624,11 @@ impl Workspace {
     // ------------------------------------------------------------ libraries
 }
 
-impl Common {
+impl ServerSpec {
     /// How long a private workspace may have no session before it ends: as long as an engine may
     /// sit idle, or [`PRIVATE_IDLE`] when engines are never stopped.
     fn private_idle(&self) -> Duration {
-        self.spec.idle_stop.unwrap_or(PRIVATE_IDLE)
+        self.idle_stop.unwrap_or(PRIVATE_IDLE)
     }
 }
 

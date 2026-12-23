@@ -198,7 +198,7 @@ impl Server {
                 }
                 if method == "tools/list" {
                     if let Some(tools) = answer.get_mut("tools").and_then(Value::as_array_mut) {
-                        tools.extend(self.common.own_tools());
+                        tools.extend(own_tools(&self.common.spec));
                     }
                 }
                 answer
@@ -358,23 +358,15 @@ impl Server {
     }
 
     /// `app_open`: opens the desktop app and attaches the engine to it.
-    pub(super) fn call_app_open(&self) -> Value {
+    pub(super) fn call_app_open(&self) -> Result<String, String> {
         let live = self.common.spec.live.as_ref().expect("a live server");
-        let opened = match self.ensure_app() {
-            Ok(opened) => opened,
-            Err(why) => return tool_result(true, &why),
+        let how = if self.ensure_app()? { "is open now" } else { "was open already" };
+        drop(self.shared.wait_ready(START_TIMEOUT)?);
+        let attached = if live.window.is_some() {
+            "lets agents use its window".to_string()
+        } else {
+            format!("this server is attached to it (control port {})", live.control)
         };
-        match self.shared.wait_ready(START_TIMEOUT) {
-            Ok(_) => {
-                let how = if opened { "is open now" } else { "was open already" };
-                let attached = if live.window.is_some() {
-                    "lets agents use its window".to_string()
-                } else {
-                    format!("this server is attached to it (control port {})", live.control)
-                };
-                tool_result(false, &format!("{} {how}, and {attached}: its tools act on the window the user sees.", live.name))
-            }
-            Err(why) => tool_result(true, &why),
-        }
+        Ok(format!("{} {how}, and {attached}: its tools act on the window the user sees.", live.name))
     }
 }
