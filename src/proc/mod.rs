@@ -293,14 +293,13 @@ fn spawn_detached_in(program: &Path, args: &[String], env: &[(String, String)], 
     detach(command)
 }
 
-/// Whether a program by this file name is running, as far as the system's process list tells.
+/// Whether a program by this file name is running. On Windows the system is asked directly:
+/// `tasklist` takes a second, and on a busy computer many, while the app's first call waits.
 pub fn is_running(file_name: &str) -> bool {
-    if cfg!(windows) {
-        // As CSV: the table cuts names longer than 25 characters.
-        let filter = format!("IMAGENAME eq {file_name}");
-        let listed = run(Path::new("tasklist"), &["/FI", filter.as_str(), "/FO", "CSV", "/NH"]);
-        listed.ok && listed.stdout.to_ascii_lowercase().contains(&format!("\"{}\"", file_name.to_ascii_lowercase()))
-    } else {
+    #[cfg(windows)]
+    return os::is_running(file_name);
+    #[cfg(not(windows))]
+    {
         // `pgrep -x` matches the first 15 characters of the name on Linux.
         let short: String = file_name.chars().take(15).collect();
         run(Path::new("pgrep"), &["-x", short.as_str()]).ok
@@ -422,6 +421,17 @@ mod tests {
         let out = run_for(Path::new(program), &args, Duration::from_secs(20));
         assert!(out.ok, "{}", out.text);
         assert_eq!(out.stdout.trim(), "hello");
+    }
+
+    #[test]
+    fn a_running_program_is_found_by_its_file_name() {
+        let me = std::env::current_exe().unwrap().file_name().unwrap().to_string_lossy().into_owned();
+        assert!(is_running(&me), "{me} runs this test");
+        assert!(!is_running("no-such-craft.exe"));
+        if cfg!(windows) {
+            assert!(is_running(&me.to_uppercase()), "on Windows, whatever the case");
+            assert!(!is_running(&me[1..]), "the whole name");
+        }
     }
 
     /// Its handle, or on Unix its entry until it is reaped, is still there: that is no program running.
