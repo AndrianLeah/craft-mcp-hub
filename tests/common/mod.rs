@@ -7,6 +7,7 @@
 use std::fs;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// An empty folder of a test's own, deleted when the test is done with it, also when it fails.
@@ -35,4 +36,66 @@ impl Drop for Folder {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+/// Gives a program started for a test a computer of its own: the hub's folder is `hub`, the home
+/// folder and all that is found from it `user`, and no app or AI client is installed. Whatever runs
+/// the hub or the panel for a test takes its environment from here, so that none reaches this
+/// computer's. (On Linux, an app a package has put in `/usr/bin` is still found on PATH.)
+pub fn isolate<'a>(command: &'a mut Command, hub: &Path, user: &Path) -> &'a mut Command {
+    let system = system_root(user);
+    command
+        .env("CRAFTHUB_HOME", hub)
+        .env("CRAFTHUB_TEST_ROOT", &system)
+        .env("HOME", user)
+        .env("USERPROFILE", user)
+        .env("APPDATA", user.join("AppData").join("Roaming"))
+        .env("LOCALAPPDATA", user.join("AppData").join("Local"))
+        .env("XDG_CONFIG_HOME", user.join(".config"))
+        .env("XDG_DATA_HOME", user.join(".local").join("share"))
+        .env("XDG_CACHE_HOME", user.join(".cache"))
+        .env("CLAUDE_CONFIG_DIR", user.join(".claude"))
+        .env("CODEX_HOME", user.join(".codex"))
+        .env("GEMINI_CLI_HOME", user)
+        .env("COPILOT_HOME", user.join(".copilot"))
+        .env("CRAFTHUB_NO_UPDATE_CHECK", "1")
+        .env("PATH", system_path());
+    for programs in ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"] {
+        command.env(programs, system.join("Program Files"));
+    }
+    for unset in ["FLATPAK_XDG_CONFIG_HOME", "CRAFTHUB_CLAUDE", "CRAFTHUB_INSTALL_DIR", "CRAFTHUB_START_DEADLINE_MS"] {
+        command.env_remove(unset);
+    }
+    command
+}
+
+/// The folder that stands before the places every computer has (`/Applications`, `/opt`) for a
+/// program given `user` by [`isolate`].
+fn system_root(user: &Path) -> PathBuf {
+    user.join("system")
+}
+
+/// Where the programs of the app called `name` are installed, for a program given `user` by
+/// [`isolate`].
+pub fn install_dir(user: &Path, name: &str) -> PathBuf {
+    let system = system_root(user);
+    if cfg!(windows) {
+        system.join("Program Files").join(name)
+    } else if cfg!(target_os = "macos") {
+        system.join("Applications").join(format!("{name}.app")).join("Contents").join("MacOS")
+    } else {
+        system.join("opt").join(name)
+    }
+}
+
+/// A PATH with the system's own programs only.
+fn system_path() -> std::ffi::OsString {
+    let folders: Vec<PathBuf> = match std::env::var_os("SystemRoot").filter(|_| cfg!(windows)).map(PathBuf::from) {
+        Some(windows) => {
+            let system = windows.join("System32");
+            vec![system.clone(), windows, system.join("Wbem"), system.join("WindowsPowerShell").join("v1.0")]
+        }
+        None => ["/usr/bin", "/bin", "/usr/sbin", "/sbin"].map(PathBuf::from).to_vec(),
+    };
+    std::env::join_paths(folders).expect("the system's folders make a PATH")
 }

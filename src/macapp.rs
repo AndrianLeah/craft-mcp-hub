@@ -20,9 +20,9 @@ fn bundle_name() -> String {
     format!("{APP_NAME}.app")
 }
 
-/// The folders the app may be installed in: /Applications, else ~/Applications.
-fn app_dirs() -> [PathBuf; 2] {
-    [PathBuf::from("/Applications"), paths::home_dir().join("Applications")]
+/// The folders apps are installed in, this one too: /Applications, else ~/Applications.
+pub fn app_dirs() -> [PathBuf; 2] {
+    [paths::system_dir("/Applications"), paths::home_dir().join("Applications")]
 }
 
 /// Every copy of this app in the Applications folders, told apart from another app of the same name

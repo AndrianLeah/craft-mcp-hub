@@ -3,8 +3,9 @@
 //! that can't be added, paths with spaces, uninstalling. What must never happen: settings lost,
 //! a client's file broken or left with a dead entry, an engine given folders it shouldn't have.
 
+use crate::common::install_dir;
 use crate::scenarios::Test;
-use crate::support::{arg, free_port, port_in_use, servers_in, skip, use_test_client, wait_for, TestHub};
+use crate::support::{arg, free_port, port_in_use, servers_in, use_test_client, wait_for, TestHub};
 use serde_json::{json, Value};
 use std::fs;
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
@@ -15,6 +16,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 pub const ALL: &[Test] = &[
+    ("a_test_sees_only_the_apps_and_clients_it_is_given", a_test_sees_only_the_apps_and_clients_it_is_given),
     ("settings_that_cant_be_read_are_never_changed", settings_that_cant_be_read_are_never_changed),
     ("checks_that_nothing_started_ask_the_hub", checks_that_nothing_started_ask_the_hub),
     ("a_folder_saved_by_an_older_hub_is_still_given_and_then_written_anew", a_folder_saved_by_an_older_hub_is_still_given_and_then_written_anew),
@@ -121,12 +123,22 @@ fn engine_name(hub: &TestHub) -> String {
     hub.engine().file_name().expect("a program has a name").to_string_lossy().into_owned()
 }
 
-/// Uninstalling deletes the macOS app from /Applications, which no test folder stands in for: on
-/// a Mac where Craft MCP Hub is installed, the tests that uninstall don't run.
-fn skip_if_the_real_app_is_in_the_way() {
-    if cfg!(target_os = "macos") && Path::new("/Applications/Craft MCP Hub.app").exists() {
-        skip("Craft MCP Hub is installed in /Applications and uninstalling would delete it");
-    }
+/// The hub under test finds the apps and the AI clients in the test's folders, and none of this
+/// computer's: their tools would be run, their servers asked, their files read and changed.
+fn a_test_sees_only_the_apps_and_clients_it_is_given() {
+    let hub = TestHub::new("a_test_sees_only_the_apps_and_clients_it_is_given");
+    let program = install_dir(&hub.user, "PdfCraft").join(crafthub::paths::exe_name("pdfcraft-cli"));
+    fs::create_dir_all(program.parent().unwrap()).unwrap();
+    place_engine(&hub, &program);
+    fs::create_dir_all(hub.user.join(".cursor")).unwrap();
+
+    let ids = |json: String, key: &str| -> Vec<String> {
+        let listed: Value = serde_json::from_str(&json).expect("a list in JSON");
+        listed.as_array().unwrap().iter().filter(|one| one[key] == true).map(|one| one["id"].as_str().unwrap().to_string()).collect()
+    };
+    assert_eq!(ids(hub.run(&["list", "--json"]), "installed"), ["pdfcraft"]);
+    assert_eq!(listed(&hub, "pdfcraft")["engine"][0], arg(&program));
+    assert_eq!(ids(hub.run(&["clients", "--json"]), "found"), ["cursor"]);
 }
 
 // ---------------------------------------------------------------- settings that can't be read
@@ -693,7 +705,6 @@ fn on_without_a_client_says_how_to_enable_one() {
 /// folder. Without --yes and nobody at a terminal to ask, it does nothing.
 fn uninstall_takes_out_what_the_hub_put_there_and_nothing_else() {
     let test = "uninstall_takes_out_what_the_hub_put_there_and_nothing_else";
-    skip_if_the_real_app_is_in_the_way();
     let hub = TestHub::new(test);
     let client = use_test_client(&hub);
     let port = hub.add_app("fake");
@@ -729,7 +740,6 @@ fn uninstall_takes_out_what_the_hub_put_there_and_nothing_else() {
 /// live server, is taken out of every client, and the settings file is kept, saying so.
 fn uninstall_with_settings_that_cant_be_read_still_cleans_the_clients() {
     let test = "uninstall_with_settings_that_cant_be_read_still_cleans_the_clients";
-    skip_if_the_real_app_is_in_the_way();
     let hub = TestHub::new(test);
     // Cursor has the hub's PhotoCraft and PhotoCraft Live, and a server of its own.
     let cursor = hub.user.join(".cursor").join("mcp.json");
@@ -760,9 +770,6 @@ fn uninstall_with_settings_that_cant_be_read_still_cleans_the_clients() {
 /// is no help to read, and its live server, once turned on, must still be known by its name.
 fn the_live_server_of_an_app_uninstalled_since_can_still_be_taken_out() {
     for (n, take_out) in [&["off", "fake-live"][..], &["remove", "fake"], &["uninstall", "--yes"]].into_iter().enumerate() {
-        if take_out[0] == "uninstall" && cfg!(target_os = "macos") && Path::new("/Applications/Craft MCP Hub.app").exists() {
-            continue;
-        }
         let hub = TestHub::new(&format!("live_of_an_app_uninstalled_since_{n}"));
         let client = use_test_client(&hub);
         hub.tools_have_the_agent_link();
@@ -851,8 +858,7 @@ fn apps_in_a_folder_named_for_them_are_found_and_run_from_there() {
     let gridcraft = listed(&hub, "gridcraft");
     assert_eq!(gridcraft["engine"][0], json!(arg(&program)), "{gridcraft}");
     assert_eq!(gridcraft["state"], "New", "{gridcraft}");
-    let pdfcraft = listed(&hub, "pdfcraft");
-    assert_ne!(pdfcraft["engine"][0], json!(arg(&deep)), "{pdfcraft}");
+    assert_eq!(listed(&hub, "pdfcraft")["installed"], false);
 
     // It runs from there.
     hub.add_catalog_app("gridcraft");
@@ -877,7 +883,7 @@ fn apps_in_a_folder_named_for_them_are_found_and_run_from_there() {
     hub.run(&["off", "gridcraft"]);
     let said = hub.run(&["app-folders", "remove", arg(&portable)]);
     assert!(said.contains("no longer looked in for apps"), "{said}");
-    assert_ne!(listed(&hub, "gridcraft")["engine"][0], json!(arg(&program)));
+    assert_eq!(listed(&hub, "gridcraft")["installed"], false);
     assert!(settings(&hub).get("app_folders").is_none());
     let said = hub.run_failing(&["app-folders", "remove", arg(&portable)]);
     assert!(said.contains("doesn't look for apps in"), "{said}");

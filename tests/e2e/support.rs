@@ -2,6 +2,7 @@
 //! run the way a person or an AI client runs it, and waiting with a deadline rather than for a
 //! fixed time.
 
+use crate::common::isolate;
 use crate::engine;
 use crafthub::sync::lock;
 use serde_json::{json, Value};
@@ -237,36 +238,18 @@ impl TestHub {
     /// `crafthub`, with everything it reads from the environment pointed at the test's folders.
     /// The servers it starts, and their engines, inherit the same.
     fn command(&self) -> Command {
-        let user = &self.user;
         let mut command = Command::new(self.program());
-        command
+        isolate(&mut command, &self.home, &self.user)
             .current_dir(&self.dir)
-            .env("CRAFTHUB_HOME", &self.home)
-            .env("HOME", user)
-            .env("USERPROFILE", user)
-            .env("APPDATA", user.join("AppData").join("Roaming"))
-            .env("LOCALAPPDATA", user.join("AppData").join("Local"))
-            .env("XDG_CONFIG_HOME", user.join(".config"))
-            .env("XDG_DATA_HOME", user.join(".local").join("share"))
-            .env("XDG_CACHE_HOME", user.join(".cache"))
-            .env("CLAUDE_CONFIG_DIR", user.join(".claude"))
-            .env("CODEX_HOME", user.join(".codex"))
-            .env("GEMINI_CLI_HOME", user)
-            .env("COPILOT_HOME", user.join(".copilot"))
-            .env_remove("FLATPAK_XDG_CONFIG_HOME")
-            .env("CRAFTHUB_NO_UPDATE_CHECK", "1")
-            .env_remove("CRAFTHUB_CLAUDE")
-            .env_remove("CRAFTHUB_INSTALL_DIR")
             .env(engine::RECORD_VAR, &self.record)
             .env_remove(engine::OUTLIVES_APP_VAR)
             .stdin(Stdio::null());
         if self.outlives_app.load(Ordering::Relaxed) {
             command.env(engine::OUTLIVES_APP_VAR, "1");
         }
-        match *lock(&self.start_deadline_ms) {
-            Some(ms) => command.env("CRAFTHUB_START_DEADLINE_MS", ms.to_string()),
-            None => command.env_remove("CRAFTHUB_START_DEADLINE_MS"),
-        };
+        if let Some(ms) = *lock(&self.start_deadline_ms) {
+            command.env("CRAFTHUB_START_DEADLINE_MS", ms.to_string());
+        }
         command
     }
 

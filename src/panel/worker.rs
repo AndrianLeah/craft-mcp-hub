@@ -404,28 +404,19 @@ pub(super) fn run(job: Job, shared: &Mutex<Shared>, ctx: &egui::Context) {
 mod tests {
     use super::*;
     use crate::testing::Folder;
-    use std::ffi::OsStr;
 
-    /// Runs `check` in a test program of its own with a hub folder of its own, where no AI client
-    /// is enabled and Claude Code's settings are elsewhere: what the jobs do stays in that folder,
-    /// and this computer's hub, AI clients and servers are left alone.
+    /// Runs `check` in a test program of its own on a hub of its own, where no AI client is enabled:
+    /// this computer's hub, apps, AI clients and servers are left alone.
     fn in_a_scratch_hub(test: &str, check: impl FnOnce()) {
         let path = format!("worker::tests::{test}");
         if crate::ui_tests::running_alone(&path) {
             check();
             return;
         }
-        let home = Folder::new(test);
-        std::fs::write(home.join("config.toml"), "clients = []\n").unwrap();
-        let (claude, no_claude) = (home.join("claude"), home.join("no-claude"));
-        let env: [(&str, &OsStr); 5] = [
-            ("CRAFTHUB_HOME", home.as_os_str()),
-            ("CLAUDE_CONFIG_DIR", claude.as_os_str()),
-            ("CRAFTHUB_CLAUDE", no_claude.as_os_str()),
-            ("CRAFTHUB_NO_UPDATE_CHECK", OsStr::new("1")),
-            ("CRAFTHUB_LANG", OsStr::new("en")),
-        ];
-        crate::ui_tests::alone_with(&path, &env, || {});
+        let scratch = Folder::new(test);
+        std::fs::create_dir(scratch.join("hub")).unwrap();
+        std::fs::write(scratch.join("hub").join("config.toml"), "clients = []\n").unwrap();
+        crate::ui_tests::alone_in(&path, Some(&scratch), || {});
     }
 
     /// Runs `job` as the panel's worker does, on `shared`.

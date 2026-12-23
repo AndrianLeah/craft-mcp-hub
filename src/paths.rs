@@ -157,6 +157,15 @@ fn env_dir(var: &str) -> Option<PathBuf> {
     std::env::var_os(var).filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
+/// A folder every computer has at the same place (`/Applications`, `/usr/bin`), where apps are
+/// installed. The tests stand a folder of their own before it, with `CRAFTHUB_TEST_ROOT`.
+pub fn system_dir(place: &str) -> PathBuf {
+    match env_dir("CRAFTHUB_TEST_ROOT") {
+        Some(root) => root.join(place.trim_start_matches('/')),
+        None => PathBuf::from(place),
+    }
+}
+
 /// The per-user settings folder, where the apps keep their own settings.
 pub fn app_config_dir() -> PathBuf {
     if cfg!(windows) {

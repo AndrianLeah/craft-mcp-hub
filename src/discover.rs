@@ -49,7 +49,7 @@ fn install_dirs(app: &CatalogApp) -> Vec<PathBuf> {
 #[cfg(target_os = "macos")]
 fn install_dirs(app: &CatalogApp) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    for base in [PathBuf::from("/Applications"), paths::home_dir().join("Applications")] {
+    for base in crate::macapp::app_dirs() {
         for name in folder_names(app) {
             let contents = base.join(format!("{name}.app")).join("Contents");
             for sub in ["MacOS", "Resources", "Resources/bin", "Helpers"] {
@@ -57,18 +57,18 @@ fn install_dirs(app: &CatalogApp) -> Vec<PathBuf> {
             }
         }
     }
-    dirs.extend([PathBuf::from("/usr/local/bin"), PathBuf::from("/opt/homebrew/bin"), paths::home_dir().join(".local/bin")]);
+    dirs.extend([paths::system_dir("/usr/local/bin"), paths::system_dir("/opt/homebrew/bin"), paths::home_dir().join(".local/bin")]);
     dirs
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
 fn install_dirs(app: &CatalogApp) -> Vec<PathBuf> {
-    let mut dirs = vec![PathBuf::from("/usr/bin"), PathBuf::from("/usr/local/bin"), paths::home_dir().join(".local/bin")];
+    let mut dirs = vec![paths::system_dir("/usr/bin"), paths::system_dir("/usr/local/bin"), paths::home_dir().join(".local/bin")];
     let binary = if app.binary.is_empty() { app.id.clone() } else { app.binary.clone() };
     for name in unique(std::iter::once(binary).chain(folder_names(app))) {
-        dirs.push(PathBuf::from("/opt").join(&name));
-        dirs.push(PathBuf::from("/opt").join(&name).join("bin"));
-        dirs.push(PathBuf::from("/usr/lib").join(&name));
+        dirs.push(paths::system_dir("/opt").join(&name));
+        dirs.push(paths::system_dir("/opt").join(&name).join("bin"));
+        dirs.push(paths::system_dir("/usr/lib").join(&name));
     }
     dirs
 }
@@ -79,7 +79,8 @@ fn flatpak(app: &CatalogApp) -> Option<Vec<String>> {
     if app.flatpak_id.is_empty() {
         return None;
     }
-    let installed = [PathBuf::from("/var/lib/flatpak/app"), paths::local_data_dir().join("flatpak/app")].iter().any(|base| base.join(&app.flatpak_id).is_dir());
+    let installed =
+        [paths::system_dir("/var/lib/flatpak/app"), paths::local_data_dir().join("flatpak/app")].iter().any(|base| base.join(&app.flatpak_id).is_dir());
     let flatpak = paths::find_in_path("flatpak")?;
     let cli = cli_names(app).into_iter().next()?;
     installed.then(|| vec![flatpak.to_string_lossy().into_owned(), "run".to_string(), format!("--command={cli}"), app.flatpak_id.clone()])
@@ -223,7 +224,7 @@ pub fn forget(id: &str) {
 #[cfg(target_os = "macos")]
 pub fn mac_bundle(app: &CatalogApp) -> Option<PathBuf> {
     let names = folder_names(app);
-    [PathBuf::from("/Applications"), paths::home_dir().join("Applications")]
+    crate::macapp::app_dirs()
         .iter()
         .flat_map(|base| names.iter().map(move |name| base.join(format!("{name}.app"))))
         .find(|bundle| bundle.join("Contents/Info.plist").is_file())
