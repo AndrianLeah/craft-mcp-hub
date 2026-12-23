@@ -66,7 +66,7 @@ impl Cache {
         }
     }
 
-    pub(super) fn save(&self, file: &Path) -> std::io::Result<()> {
+    pub(super) fn save(&self, file: &Path) -> Result<(), crate::files::WriteError> {
         let saved = json!({ "initialize": self.init, "lists": self.lists });
         crate::files::write_atomic(file, serde_json::to_string_pretty(&saved).unwrap_or_default().as_bytes())
     }

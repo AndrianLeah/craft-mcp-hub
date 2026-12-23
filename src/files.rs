@@ -1,9 +1,34 @@
 //! Writing files that other programs also read, and that may hold their secrets.
 
 use crate::paths;
+use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// Why a file wasn't written. As text it is what the command line prints.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WriteError {
+    /// It is read-only (what a link leads to, for one), and is left alone.
+    ReadOnly(PathBuf),
+    /// In the words of the system.
+    System(String),
+}
+
+impl fmt::Display for WriteError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            WriteError::ReadOnly(file) => write!(f, "{} is read-only", file.display()),
+            WriteError::System(why) => f.write_str(why),
+        }
+    }
+}
+
+impl From<io::Error> for WriteError {
+    fn from(error: io::Error) -> WriteError {
+        WriteError::System(error.to_string())
+    }
+}
 
 /// Replaces a file's content in one step: readers see the old file or the new one, never half.
 ///
@@ -11,18 +36,18 @@ use std::path::Path;
 /// permissions (on Windows its access list), so a settings file holding API keys is never readable
 /// by more people than before.
 /// A symbolic link is written through, not replaced: settings kept in a dotfiles folder stay linked.
-pub fn write_atomic(path: &Path, content: &[u8]) -> io::Result<()> {
+pub fn write_atomic(path: &Path, content: &[u8]) -> Result<(), WriteError> {
     replace(path, content, Readers::AsBefore)
 }
 
 /// As [`write_atomic`], for a secret: the file is this user's alone, whatever the old one was.
-pub fn write_private(path: &Path, content: &[u8]) -> io::Result<()> {
+pub fn write_private(path: &Path, content: &[u8]) -> Result<(), WriteError> {
     replace(path, content, Readers::OnlyMe)
 }
 
 /// As [`write_atomic`], for a file that is there for other programs to read, such as an app menu
 /// entry: like any new file, also in place of one that was private or read-only.
-pub fn write_shared(path: &Path, content: &[u8]) -> io::Result<()> {
+pub fn write_shared(path: &Path, content: &[u8]) -> Result<(), WriteError> {
     replace(path, content, Readers::Anyone)
 }
 
@@ -36,7 +61,7 @@ enum Readers {
     Anyone,
 }
 
-fn replace(path: &Path, content: &[u8], readers: Readers) -> io::Result<()> {
+fn replace(path: &Path, content: &[u8], readers: Readers) -> Result<(), WriteError> {
     let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     if let Some(dir) = target.parent() {
         // The hub's folder, when this is the first thing in it, is for this user only.
@@ -48,7 +73,7 @@ fn replace(path: &Path, content: &[u8], readers: Readers) -> io::Result<()> {
     }
     // A file made read-only is left alone, as on Windows, where it couldn't be replaced anyway.
     if readers != Readers::Anyone && fs::metadata(&target).is_ok_and(|meta| meta.permissions().readonly()) {
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("{} is read-only", target.display())));
+        return Err(WriteError::ReadOnly(target));
     }
     // A name of its own, so that two programs writing the same file at once don't share it.
     static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -75,7 +100,7 @@ fn replace(path: &Path, content: &[u8], readers: Readers) -> io::Result<()> {
     if written.is_err() {
         let _ = fs::remove_file(&temp);
     }
-    written
+    Ok(written?)
 }
 
 /// Options for opening a file that only the user may read: callers say how it is opened.
@@ -199,7 +224,7 @@ mod tests {
         permissions.set_readonly(true);
         fs::set_permissions(&file, permissions.clone()).unwrap();
         let refused = write_atomic(&file, b"{\"changed\":true}").unwrap_err();
-        assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(refused.to_string(), format!("{} is read-only", fs::canonicalize(&file).unwrap().display()));
         assert_eq!(fs::read_to_string(&file).unwrap(), "{}");
         #[allow(clippy::permissions_set_readonly_false)]
         permissions.set_readonly(false);

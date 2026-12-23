@@ -9,9 +9,11 @@ use crafthub::config::{PortOwner, ServerId, SettingsError, Unreadable, LIVE_SUFF
 use crafthub::control::{CheckError, StartError, Stranger};
 use crafthub::doctor::{Found, Topic};
 use crafthub::download::DownloadError;
+use crafthub::files::WriteError;
 use crafthub::hub::{live_id, ActionError, AppState, Done, Files, PortConflict, Problem, StateTip};
 use crafthub::linuxapp;
 use crafthub::uninstall::{LeftOver, Step, Undone};
+use std::path::Path;
 use std::time::Duration;
 
 /// How an app is, at length: over its state in the Details, and on its card when it failed. One that
@@ -208,8 +210,16 @@ fn settings_error(error: &SettingsError) -> String {
             tr!("the hub's settings are being changed by another program (lock {lock}): try again", lock = lock.display())
         }
         SettingsError::NoLock { lock, why } => tr!("cannot take the settings' lock {lock}: {why}", lock = lock.display(), why = why),
-        SettingsError::NotWritten { file, why } => tr!("cannot write {file}: {why}", file = file.display(), why = why),
+        SettingsError::NotWritten { file, why } => not_written(file, why),
     }
+}
+
+fn not_written(file: &Path, why: &WriteError) -> String {
+    let why = match why {
+        WriteError::ReadOnly(_) => tr!("it is read-only"),
+        WriteError::System(why) => why.clone(),
+    };
+    tr!("cannot write {file}: {why}", file = file.display(), why = why)
 }
 
 fn unreadable(settings: &Unreadable) -> String {
@@ -445,12 +455,13 @@ mod tests {
         Unreadable { file: "D:/config.toml".into(), why: owned("line 3: a comma too many") }
     }
 
-    fn settings_errors() -> [SettingsError; 4] {
+    fn settings_errors() -> [SettingsError; 5] {
         [
             SettingsError::Unreadable(broken()),
             SettingsError::Busy { lock: "D:/config.toml.lock".into() },
             SettingsError::NoLock { lock: "D:/config.toml.lock".into(), why: owned("access denied") },
-            SettingsError::NotWritten { file: "D:/config.toml".into(), why: owned("the disk is full") },
+            SettingsError::NotWritten { file: "D:/config.toml".into(), why: WriteError::ReadOnly("D:/config.toml".into()) },
+            SettingsError::NotWritten { file: "D:/config.toml".into(), why: WriteError::System(owned("the disk is full")) },
         ]
     }
 

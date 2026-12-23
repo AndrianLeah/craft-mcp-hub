@@ -554,6 +554,13 @@ mod tests {
         crate::ui_tests::alone_in(&path, Some(&scratch), || {});
     }
 
+    #[allow(clippy::permissions_set_readonly_false)]
+    fn read_only(file: &std::path::Path, on: bool) {
+        let mut permissions = std::fs::metadata(file).unwrap().permissions();
+        permissions.set_readonly(on);
+        std::fs::set_permissions(file, permissions).unwrap();
+    }
+
     /// A hub that touches nothing: it writes down what it is asked for, and does it, fails at it or
     /// breaks as the test says.
     #[derive(Default)]
@@ -1129,6 +1136,21 @@ mod tests {
                 assert!(said.starts_with(&format!("{} non si può leggere: TOML parse error at line 1, ", file.display())), "{job:?}: {said}");
                 assert!(said.ends_with(then), "{job:?}: {said}");
             }
+        });
+    }
+
+    /// Settings kept read-only on purpose stay as they are: that is said as everything else is.
+    #[test]
+    fn settings_that_are_read_only_are_said_to_be_in_italian() {
+        in_a_scratch_hub("settings_that_are_read_only_are_said_to_be_in_italian", || {
+            crate::lang::choose("it");
+            let file = paths::config_file();
+            read_only(&file, true);
+            let shared = Mutex::new(Shared::default());
+            done(Job::SetTheme(Some(Theme::Dark)), &shared);
+            let said = lock(&shared).failure.clone().expect("the window").text;
+            assert_eq!(said, format!("non è stato possibile scrivere {}: è di sola lettura", file.display()));
+            read_only(&file, false);
         });
     }
 
