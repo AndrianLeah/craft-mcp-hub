@@ -57,9 +57,12 @@ fn server_starts(hub: &TestHub) -> usize {
 }
 
 /// Calls echo until the session works again: while its bridge reconnects, a request is told to
-/// come back shortly.
+/// come back shortly, and one that had worked hears that its documents went with the server.
 fn echo_once_back(session: &mut Session, text: &str) -> Value {
-    wait_for("the session to work again", || session.call("tools/call", json!({ "name": "echo", "arguments": { "text": text } })).get("result").cloned())
+    wait_for("the session to work again", || {
+        let answer = session.call("tools/call", json!({ "name": "echo", "arguments": { "text": text } }));
+        answer.get("result").filter(|result| result["isError"] == false).cloned()
+    })
 }
 
 fn initialize_request(id: Value, client: &str) -> Value {

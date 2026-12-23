@@ -565,8 +565,10 @@ fn the_bridge_reconnects_when_the_server_restarts() {
     assert_ne!(after["pid"], before["pid"]);
     assert_eq!(after["sessionNames"], json!(["client-a 1.0"]));
     // Until the bridge has its new connection in hand, a request is told to come back shortly.
-    let result =
-        wait_for("the session to work again", || a.call("tools/call", json!({ "name": "echo", "arguments": { "text": "again" } })).get("result").cloned());
+    let result = wait_for("the session to work again", || {
+        let answer = a.call("tools/call", json!({ "name": "echo", "arguments": { "text": "again" } }));
+        answer.get("result").filter(|result| result["isError"] == false).cloned()
+    });
     assert_eq!(content(&result)["text"], "again");
     assert_eq!(hub.engine_starts().len(), 2);
     // The client sent one initialize; it never sees the bridge's own.

@@ -405,7 +405,6 @@ fn an_engine_started_since_the_update_is_left_running() {
 /// where they were.
 fn a_session_back_on_the_same_server_has_lost_nothing() {
     let hub = TestHub::new("a_session_back_on_the_same_server_has_lost_nothing");
-    hub.stop_quiet_engines_after(0.05);
     let port = hub.add_app("fake");
     hub.run(&["restart", "fake"]);
     let mut before = Connected::to(&hub, port);
@@ -423,12 +422,19 @@ fn a_session_back_on_the_same_server_has_lost_nothing() {
     let on_shared = json!({ "name": "shared", "instance": place["instance"] });
     assert_eq!(back.call("hub/workspace", on_shared), json!({ "workspace": "shared", "instance": place["instance"] }));
     assert_eq!(content(&back.echo())["pid"], shared);
-    // What happens to that engine from now on, it hears.
     drop(back);
+
+    // What becomes of that engine from now on, it hears.
     let mut back = Connected::to(&hub, port);
     back.call("hub/workspace", json!({ "name": "shared", "instance": place["instance"] }));
-    wait_for_rest(&hub, port);
-    assert_eq!(back.echo()["isError"], true);
+    let mut other = Connected::to(&hub, port);
+    hub.wait_for_server(port, "the sessions before to have left", |status| status["sessions"] == 2);
+    other.tool("leave", json!({}));
+    drop(other);
+    hub.wait_for_server(port, "the engine and the session that sent it away to go", |status| status["sessions"] == 1 && status["engine"]["state"] == "idle");
+    let told = back.echo();
+    assert_eq!(told["isError"], true, "{told}");
+    assert!(told["content"][0]["text"].as_str().is_some_and(|text| text.contains("documents that were open in it are gone")), "{told}");
     assert_eq!(back.echo()["isError"], false);
 }
 
