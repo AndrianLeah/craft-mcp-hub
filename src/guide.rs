@@ -11,7 +11,7 @@ pub fn text() -> String {
     let hub = Hub::load();
     let registered = Snapshot::take(&hub.config);
     let apps = hub.apps();
-    let on: Vec<&str> = apps.iter().filter(|app| hub::state(app, &registered).is_on()).map(|app| app.id.as_str()).collect();
+    let on: Vec<&str> = apps.iter().filter(|app| hub::is_on(app, &registered)).map(|app| app.id.as_str()).collect();
     let installed = apps.iter().filter(|app| app.installed()).count();
     let live: Vec<&str> = apps.iter().filter(|app| app.installed() && app.can_go_live()).map(|app| app.id.as_str()).collect();
     let enabled: Vec<&str> = registered.clients().map(|client| client.id).collect();

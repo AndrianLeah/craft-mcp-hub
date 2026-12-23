@@ -559,7 +559,7 @@ fn snippet(app: Option<String>, format: &str) -> bool {
         None => {
             let hub = Hub::load();
             let registered = Snapshot::take(&hub.config);
-            let on: Vec<String> = hub.apps().iter().filter(|app| hub::state(app, &registered).is_on()).map(|app| app.id.clone()).collect();
+            let on: Vec<String> = hub.apps().iter().filter(|app| hub::is_on(app, &registered)).map(|app| app.id.clone()).collect();
             // Nothing is on yet: every app that has been added, so there is something to paste.
             if on.is_empty() {
                 hub.apps().into_iter().filter(|app| app.configured && app.available()).map(|app| app.id).collect()
@@ -656,7 +656,7 @@ fn check(which: &str) -> bool {
     let ids: Vec<String> = if which == "all" {
         let hub = Hub::load();
         let registered = Snapshot::take(&hub.config);
-        hub.apps().into_iter().filter(|app| hub::state(app, &registered).is_on()).map(|a| a.id).collect()
+        hub.apps().into_iter().filter(|app| hub::is_on(app, &registered)).map(|a| a.id).collect()
     } else {
         vec![which.to_string()]
     };

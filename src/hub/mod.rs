@@ -546,6 +546,14 @@ mod tests {
         assert_eq!(left_in.left_in, ["Claude Desktop"]);
         assert_eq!(left_in.detail, "its command-line tool is gone, but it is still in Claude Desktop: `crafthub off wordcraft` takes it out");
 
+        // Whether an app is on is known without asking its port, and is the same answer.
+        app.port = 0;
+        for (installed, clients, on) in [(false, &left, false), (true, &left, true), (true, &nowhere, false)] {
+            app.cli = installed.then(|| vec!["wordcraft-cli".to_string()]);
+            assert_eq!((is_on(&app, clients), state(&app, clients).is_on()), (on, on), "installed: {installed}");
+        }
+        app.cli = None;
+
         // Never added: nothing to say, wherever its name is.
         app.configured = false;
         let never = state(&app, &left);

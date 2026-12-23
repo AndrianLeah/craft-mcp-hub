@@ -625,9 +625,15 @@ fn programs_that_never_answer_on_the_apps_ports_are_waited_for_together() {
     fs::write(&client, hub.run(&["snippet"])).unwrap();
     let _silent: Vec<TcpListener> = ports.iter().map(|port| TcpListener::bind((Ipv4Addr::LOCALHOST, *port)).unwrap()).collect();
 
-    let began = Instant::now();
-    let listed: Value = serde_json::from_str(&hub.run(&["list", "--json"])).unwrap();
-    assert!(began.elapsed() < Duration::from_secs(9), "one after the other they take 12 s: {:?}", began.elapsed());
+    let timed = |args: &[&str]| {
+        let began = Instant::now();
+        let said = hub.run(args);
+        assert!(began.elapsed() < Duration::from_secs(9), "`crafthub {}`: one after the other they take 12 s: {:?}", args.join(" "), began.elapsed());
+        said
+    };
+    assert!(timed(&["guide"]).contains("Apps that are on: four, one, three, two."));
+    assert_eq!(serde_json::from_str::<Value>(&timed(&["snippet"])).unwrap()["mcpServers"], servers_in(&client));
+    let listed: Value = serde_json::from_str(&timed(&["list", "--json"])).unwrap();
     let taken = listed.as_array().unwrap().iter().filter(|app| app["state"] == "Port in use").count();
     assert_eq!(taken, 4, "{listed}");
 }

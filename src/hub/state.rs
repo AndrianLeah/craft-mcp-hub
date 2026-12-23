@@ -99,6 +99,12 @@ pub(super) fn private_engines(status: &Status, lead: &str) -> String {
     format!("{lead}{label}{}", engines.join(", "))
 }
 
+/// Whether an app is on, as [`AppState::is_on`] says it, without asking what is on its port: a
+/// program that isn't the hub's can take seconds not to answer there.
+pub fn is_on(app: &App, registered: &Snapshot) -> bool {
+    app.installed() && !registered.of(&app.id).ours.is_empty()
+}
+
 /// What an app is doing: its registration in the enabled clients plus what really answers on its port.
 pub fn state(app: &App, registered: &Snapshot) -> AppState {
     if !app.installed() && app.fetchable {
