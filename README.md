@@ -128,7 +128,7 @@ In **Details**, open the app's **···** menu and choose **Diagnose**: it check
 
 ## Safe by design
 
-- **It stays on your computer.** It talks to the internet only to check for a new version, once a day, and to download what you install.
+- **It stays on your computer.** It talks to the internet only to check for a new version, once a day, to download what you install, and to get the current list of apps when you ask for it.
 - **Only your assistants get in.** Reaching the apps takes a private key kept on your computer, so a web page can't drive them.
 - **Downloads are checked** before anything is installed.
 - **Your assistants' settings are backed up** before they are changed, and only the hub's own entries are changed.

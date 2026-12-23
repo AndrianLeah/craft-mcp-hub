@@ -1,5 +1,5 @@
-//! The kinds of settings files the clients keep: JSON, JSON with comments (Zed) and TOML (Codex). A
-//! change touches only the hub's own entries, and keeps the rest as it was.
+//! The kinds of settings files the clients keep: JSON, JSON with comments (VS Code, Gemini CLI, Zed)
+//! and TOML (Codex). A change touches only the hub's own entries, and keeps the rest as it was.
 
 use super::Unfit;
 use crate::files::{self, with_line_endings_of};

@@ -5,8 +5,8 @@
 //!
 //! - Claude Code: its user settings, changed through its own `claude mcp` command, because
 //!   running sessions rewrite that file all the time;
-//! - most others: a JSON file with an object of servers, under a key of the client's own;
-//! - Zed: the same, in a settings file that may have comments, which are kept;
+//! - most others: a JSON file with an object of servers, under a key of the client's own; the ones
+//!   of VS Code, Gemini CLI and Zed may have comments, which are kept;
 //! - Codex: `[mcp_servers.<name>]` tables in a TOML file.
 //!
 //! The files belong to the clients and may hold other servers' secrets. So they are edited in
