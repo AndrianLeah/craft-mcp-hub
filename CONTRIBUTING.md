@@ -4,7 +4,7 @@ Thanks for looking. Craft MCP Hub is a small project with one maintainer, and it
 
 ## What helps most
 
-- **macOS and Linux.** The hub has only been run on Windows. Where the apps keep their command-line tools on other systems is a guess ([`src/discover.rs`](src/discover.rs)). If you use one of them, an issue with the output of `crafthub list` and `crafthub doctor <app>` is enough to fix it.
+- **macOS and Linux.** The hub has been tried with the real apps on Windows only; on the other two its tests run in CI, against a stand-in engine. Where it looks for the apps there ([`src/discover.rs`](src/discover.rs)) follows what the ArtCraft launcher installs on macOS, and the app catalog and the usual conventions on Linux. If you use one of them, an issue with the output of `crafthub list` and `crafthub doctor <app>` is enough to fix it.
 - **Apps the hub has no profile for.** It starts them the way their help suggests; a profile in [`assets/profiles.toml`](assets/profiles.toml), tested against the real tool with and without folders, is better. An unverified one is marked `probe = true`.
 - **AI clients the hub can't register with.** Say where the client keeps its MCP servers, and in what format.
 - **The control panel in your language.** A language is one file: [The panel's language](TECHNICAL.md#the-panels-language) says how to write it.

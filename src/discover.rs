@@ -1,9 +1,10 @@
 //! Finding an app's command-line tool on this computer.
 //!
-//! Windows is verified, and so is macOS: there the ArtCraft launcher installs only the desktop app
-//! (`/Applications/<Name>.app`), whose bundle has no command-line tool. The tool is a separate
-//! download, which the hub fetches itself into its tools folder (see `fetch`). The Linux locations
-//! follow the catalog (Flatpak id, package name) and the usual conventions.
+//! Windows is tested with the installed apps; the other systems aren't yet. On macOS the ArtCraft
+//! launcher installs only the desktop app (`/Applications/<Name>.app`), whose bundle has no
+//! command-line tool. The tool is a separate download, which the hub fetches itself into its tools
+//! folder (see `fetch`). The Linux locations follow the catalog (Flatpak id, package name) and the
+//! usual conventions.
 
 use crate::catalog::CatalogApp;
 use crate::{paths, sync};
