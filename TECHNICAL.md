@@ -227,14 +227,16 @@ ArtCraft launcher from updating its app. So nothing of the hub runs longer than 
 
 Set the minutes in `~/.crafthub/config.toml`, for every app or for one: `idle_stop_minutes` with
 no session (also how long a server with nothing connected waits before it exits) and
-`quiet_stop_minutes` with sessions connected but silent. A fraction is fine; 0 never stops. A
-running server applies them when restarted:
+`quiet_stop_minutes` with sessions connected but silent. A fraction is fine; 0 never stops. For one
+app they go in the table the hub wrote when the app was added, below its port. A running server
+applies them when restarted:
 
 ```toml
 idle_stop_minutes = 30
 quiet_stop_minutes = 60
 
 [apps.photocraft]
+port = 7801
 idle_stop_minutes = 0
 ```
 
@@ -269,7 +271,7 @@ start windowless, then ask the AI to save the document and open it in the app.
   whose AI client can put questions to you (MCP elicitation) asks you to turn it on and goes on
   once you have; other sessions are told what to turn on.
 - **Other apps are opened with a control port** (`--control <port>`, 7707 for DeckCraft and so on:
-  `crafthub control <app> <port>` changes it), and the app's tool attaches to it. An app already
+  `crafthub control <app> <port>` changes it, for these apps), and the app's tool attaches to it. An app already
   open on that port is used as it is, so you can open it yourself, from the ArtCraft launcher for
   instance, with `--control <port>`. An app opened without it can't be reached: close it, and the
   next tool call opens it again.

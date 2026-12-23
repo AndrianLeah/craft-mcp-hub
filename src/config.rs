@@ -195,7 +195,9 @@ impl Config {
     }
 
     fn parse(text: &str) -> Result<Config, String> {
-        toml::from_str(files::without_bom(text)).map_err(|e| e.to_string().lines().next().unwrap_or("").to_string())
+        // Where it is comes first in what the error prints, then the line itself and the reason.
+        let reason = |e: &toml::de::Error| e.message().lines().collect::<Vec<_>>().join(", ");
+        toml::from_str(files::without_bom(text)).map_err(|e| format!("{}: {}", e.to_string().lines().next().unwrap_or(""), reason(&e)))
     }
 
     /// The server registered under this name. (An app may have been added under a name like a live
@@ -374,6 +376,23 @@ control = 7730
         assert!(Config::default().writable().is_ok());
         // A byte order mark, as Notepad writes, is no reason to refuse it.
         assert_eq!(Config::parse("\u{feff}[apps.photocraft]\nport = 7801\n").unwrap().apps["photocraft"].port, 7801);
+    }
+
+    /// Where it is and what is wrong there: a table without its port, as when a setting is written
+    /// for an app that wasn't added.
+    #[test]
+    fn a_file_that_cant_be_read_says_what_is_wrong() {
+        for (text, place, reason) in [
+            ("[apps.photocraft]\nidle_stop_minutes = 0\n", "line 1, column 1", "missing field `port`"),
+            ("theme = \"dark\"\n[apps.photocraft]\nport = 70000\n", "line 3, column 8", "invalid value: integer `70000`, expected u16"),
+            (
+                "[apps.photocraft]\nport = 7801\n[apps.photocraft]\nport = 7801\n",
+                "line 3, column 1",
+                "invalid table header, duplicate key `photocraft` in table `apps`",
+            ),
+        ] {
+            assert_eq!(Config::parse(text).unwrap_err(), format!("TOML parse error at {place}: {reason}"));
+        }
     }
 
     /// Runs a test on a settings file of its own, not made yet, and its lock.
