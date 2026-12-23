@@ -364,7 +364,7 @@ impl Hub {
         };
         let (port, control) = preferred_live_ports(app.port);
         let given = saved.and_then(|saved| saved.desktop.clone()).filter(|program| Path::new(program).is_file()).map(|program| vec![program]);
-        let desktop = given.or_else(|| app.cli.as_deref().and_then(|cli| discover::find_desktop(self.catalog.get(base), cli)));
+        let desktop = given.or_else(|| app.cli.as_deref().and_then(|cli| discover::find_desktop(self.listed(base), cli)));
         Some(App {
             id: live_id(base),
             name: format!("{} Live", app.name),
@@ -376,23 +376,28 @@ impl Hub {
         })
     }
 
+    /// The app of the catalog that this id is here. A former id is one only for the app that was
+    /// added under it: it is free otherwise, also for a build of the person's own.
+    pub(crate) fn listed(&self, id: &str) -> Option<&CatalogApp> {
+        let added_under_it = || self.config.apps.get(id).is_some_and(|saved| !saved.custom);
+        self.catalog.get(id).filter(|app| app.id == id || added_under_it())
+    }
+
     /// The ids the settings have this app of the catalog under: its own, or the one it had when it
     /// was added, if ArtCraft has renamed it since. That one stays its id here: the AI clients and
     /// the chats under way start it by it.
     fn saved_ids<'a>(&'a self, listed: &'a CatalogApp) -> impl Iterator<Item = &'a str> {
-        let its_own = |id: &&str| self.catalog.get(id).is_some_and(|app| app.id == listed.id);
-        std::iter::once(&listed.id).chain(&listed.former_ids).map(String::as_str).filter(its_own).filter(|id| self.config.apps.contains_key(*id))
+        let its_own = |id: &&str| self.config.apps.contains_key(*id) && self.listed(id).is_some_and(|app| app.id == listed.id);
+        std::iter::once(&listed.id).chain(&listed.former_ids).map(String::as_str).filter(its_own)
     }
 
     fn resolve_app(&self, id: &str) -> Option<App> {
-        let listed = self.catalog.get(id);
+        let listed = self.listed(id);
         let id = match listed {
             Some(app) if app.id == id => self.saved_ids(app).next().unwrap_or(id),
             _ => id,
         };
         let saved = self.config.apps.get(id);
-        // Under a former id there is only an app that was added under it.
-        let listed = listed.filter(|app| app.id == id || saved.is_some());
         if listed.is_none() && saved.is_none() {
             return None;
         }
@@ -454,7 +459,7 @@ impl Hub {
                 saved
             }
         });
-        let custom = self.config.apps.keys().map(String::as_str).filter(|id| self.catalog.get(id).is_none());
+        let custom = self.config.apps.keys().map(String::as_str).filter(|id| self.listed(id).is_none());
         listed
             .chain(custom)
             .filter_map(|id| self.resolve_app(id))
@@ -685,6 +690,13 @@ mod tests {
             assert_eq!(&app.profile, profiles::builtin("photocraft").unwrap());
         }
         assert!(hub.app("penncraft").is_none(), "nothing was added under it");
+
+        // A build of the person's own under a former id is an app beside the renamed one.
+        let own = Hub::made_up(toml::from_str("[apps.photocraft]\nport = 7123\ncustom = true\ncli = [\"my-build\"]\n").unwrap(), catalog());
+        let apps: Vec<(String, Origin, bool)> = own.apps().into_iter().map(|app| (app.id, app.origin, app.configured)).collect();
+        let expected = [("imagecraft", Origin::Official, false), ("wordcraft", Origin::Official, false), ("photocraft", Origin::Custom, true)];
+        assert_eq!(apps, expected.map(|(id, origin, added)| (id.to_string(), origin, added)));
+        assert_eq!(own.app("imagecraft").unwrap().id, "imagecraft");
 
         // Added anew under the new name too, both are there to be used or taken out.
         let both = Hub::made_up(toml::from_str(&format!("{settings}[apps.imagecraft]\nport = 7124\n")).unwrap(), catalog());

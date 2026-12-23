@@ -355,7 +355,7 @@ fn program(app: &App, out: &mut Vec<String>, checks: &mut Vec<Check>, todo: &mut
 /// For a tool the hub downloaded: which version, and whether it matches the desktop app.
 fn fetched_by_hub(app: &App, out: &mut Vec<String>) {
     let hub = Hub::load();
-    let Some(listed) = hub.catalog.get(&app.id) else { return };
+    let Some(listed) = hub.listed(&app.id) else { return };
     let Some(fetched) = fetch::fetched_version(listed) else { return };
     if !app.cli.as_deref().is_some_and(fetch::is_ours) {
         return;

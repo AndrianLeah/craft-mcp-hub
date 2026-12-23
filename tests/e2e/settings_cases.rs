@@ -32,6 +32,7 @@ pub const ALL: &[Test] = &[
     ("the_live_server_of_an_app_uninstalled_since_can_still_be_taken_out", the_live_server_of_an_app_uninstalled_since_can_still_be_taken_out),
     ("ports_already_given_or_taken_are_refused", ports_already_given_or_taken_are_refused),
     ("add_refuses_what_it_cant_use_and_changes_nothing", add_refuses_what_it_cant_use_and_changes_nothing),
+    ("a_former_id_adds_no_second_copy_and_hides_nothing", a_former_id_adds_no_second_copy_and_hides_nothing),
     ("a_custom_app_keeps_its_program_as_a_full_path_and_its_port", a_custom_app_keeps_its_program_as_a_full_path_and_its_port),
     ("on_starts_nothing_when_the_only_clients_file_is_broken", on_starts_nothing_when_the_only_clients_file_is_broken),
     ("on_registers_where_it_can_and_says_where_it_could_not", on_registers_where_it_can_and_says_where_it_could_not),
@@ -56,6 +57,15 @@ fn place_engine(hub: &TestHub, to: &Path) {
         fs::copy(hub.engine(), to).unwrap();
         thread::sleep(Duration::from_millis(500));
     }
+}
+
+/// Puts the stand-in engine where PdfCraft's tool is installed. ArtCraft's list has the app under
+/// `pdfcraft`, with `printcraft` as the id it had before.
+fn install_pdfcraft(hub: &TestHub) -> PathBuf {
+    let program = install_dir(&hub.user, "PdfCraft").join(crafthub::paths::exe_name("pdfcraft-cli"));
+    fs::create_dir_all(program.parent().unwrap()).unwrap();
+    place_engine(hub, &program);
+    program
 }
 
 /// Describes a JSON client to the hub, with its settings file there, and enables it if asked.
@@ -143,9 +153,7 @@ fn a_hub_folder_given_from_the_current_one_is_the_servers_too() {
 /// computer's: their tools would be run, their servers asked, their files read and changed.
 fn a_test_sees_only_the_apps_and_clients_it_is_given() {
     let hub = TestHub::new("a_test_sees_only_the_apps_and_clients_it_is_given");
-    let program = install_dir(&hub.user, "PdfCraft").join(crafthub::paths::exe_name("pdfcraft-cli"));
-    fs::create_dir_all(program.parent().unwrap()).unwrap();
-    place_engine(&hub, &program);
+    let program = install_pdfcraft(&hub);
     fs::create_dir_all(hub.user.join(".cursor")).unwrap();
 
     let ids = |json: String, key: &str| -> Vec<String> {
@@ -638,6 +646,27 @@ fn add_refuses_what_it_cant_use_and_changes_nothing() {
         assert!(said.contains(&why), "`crafthub {}`: {said}", args.join(" "));
         assert_eq!(fs::read(&file).unwrap(), before, "`crafthub {}` changed the settings", args.join(" "));
     }
+}
+
+/// A former id is a name like any other for an app that wasn't added under it: it adds no second
+/// copy of the one ArtCraft renamed, and a build of the person's own can have it beside that one.
+fn a_former_id_adds_no_second_copy_and_hides_nothing() {
+    let hub = TestHub::new("a_former_id_adds_no_second_copy_and_hides_nothing");
+    let client = use_test_client(&hub);
+    install_pdfcraft(&hub);
+    hub.add_catalog_app("pdfcraft");
+    let before = fs::read(config_file(&hub)).unwrap();
+    let said = hub.run_failing(&["add", "printcraft", "--off"]);
+    assert!(said.contains("`printcraft` is not an app the hub knows."), "{said}");
+    assert_eq!(fs::read(config_file(&hub)).unwrap(), before);
+
+    hub.add_app("printcraft");
+    let (theirs, own) = (listed(&hub, "pdfcraft"), listed(&hub, "printcraft"));
+    assert_eq!((&theirs["name"], &theirs["origin"], &theirs["added"]), (&json!("PdfCraft"), &json!("official"), &json!(true)), "{theirs}");
+    assert_eq!((&own["name"], &own["origin"], &own["engine"][0]), (&json!("printcraft"), &json!("custom"), &json!(arg(hub.engine()))), "{own}");
+    hub.run(&["on", "pdfcraft"]);
+    let on: Vec<String> = servers_in(&client).as_object().unwrap().keys().cloned().collect();
+    assert_eq!(on, ["pdfcraft"]);
 }
 
 /// A custom app's program given relative to where the command runs is kept as a full path, which

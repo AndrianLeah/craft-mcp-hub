@@ -94,7 +94,7 @@ pub fn add(id: &str, options: AddOptions) -> Result<App, String> {
         return Err(format!("`{id}` can't be an app id: names ending in {LIVE_SUFFIX} are for the apps' live servers (`crafthub on <app>{LIVE_SUFFIX}`)."));
     }
     let hub = Hub::load();
-    let listed = hub.catalog.get(id).cloned();
+    let listed = hub.listed(id).cloned();
     let mut saved = hub.config.apps.get(id).cloned().unwrap_or_default();
     let mut profile = profiles::builtin(id).cloned().unwrap_or_default();
 
@@ -184,7 +184,7 @@ pub(super) fn ensure_cli(listed: &CatalogApp) -> Result<Vec<String>, String> {
 /// stops the server running the old one. A failure keeps the tool there is.
 pub(super) fn refresh_fetched(app: &App) {
     let hub = Hub::load();
-    let Some(listed) = hub.catalog.get(&app.id) else { return };
+    let Some(listed) = hub.listed(&app.id) else { return };
     if fetch::outdated(listed) && fetch::fetch_cli(listed).is_ok() && app.port != 0 {
         if let Probe::Up(running) = control::status(app.port) {
             if running.app == app.id {
@@ -202,7 +202,7 @@ pub type Fetched = (String, Result<String, String>);
 pub fn fetch_tools(only: Option<&str>) -> Result<Vec<Fetched>, String> {
     let hub = Hub::load();
     let apps: Vec<&CatalogApp> = match only {
-        Some(id) => vec![hub.catalog.get(id).ok_or_else(|| unknown(id))?],
+        Some(id) => vec![hub.listed(id).ok_or_else(|| unknown(id))?],
         None => hub.catalog.apps.iter().filter(|a| discover::mac_bundle(a).is_some()).collect(),
     };
     Ok(apps
@@ -226,7 +226,7 @@ pub fn fetch_tools(only: Option<&str>) -> Result<Vec<Fetched>, String> {
 /// there was nothing to do (including an app whose tool the hub didn't fetch).
 pub fn update_tool(id: &str) -> Result<bool, String> {
     let hub = Hub::load();
-    let Some(listed) = hub.catalog.get(id) else { return Ok(false) };
+    let Some(listed) = hub.listed(id) else { return Ok(false) };
     // A tool the user chose by path is theirs to update.
     if hub.config.apps.get(id).is_some_and(|saved| !saved.cli.is_empty()) {
         return Ok(false);
@@ -307,7 +307,7 @@ pub(super) fn set_up(id: &str) -> Result<App, String> {
     let mut app = Hub::load().app(id).ok_or_else(|| unknown(id))?;
     if !app.installed() && app.fetchable {
         let hub = Hub::load();
-        ensure_cli(hub.catalog.get(id).ok_or_else(|| unknown(id))?)?;
+        ensure_cli(hub.listed(id).ok_or_else(|| unknown(id))?)?;
         app = Hub::load().app(id).ok_or_else(|| unknown(id))?;
     } else if app.installed() {
         refresh_fetched(&app);
