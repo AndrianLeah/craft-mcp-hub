@@ -73,6 +73,18 @@ fn the_overview_shows_who_is_using_what() {
     assert_eq!(overview.not_installed.len(), 11);
 }
 
+/// The overview is made from what it is given and nothing else: whose a chat is comes from the
+/// assistants the worker found, not from the hub's settings, which would be read at every frame.
+#[test]
+fn a_chat_is_named_as_its_assistant_is() {
+    let mut shared = demo::shared("main");
+    shared.clients.iter_mut().find(|client| client.id == "codex").unwrap().name = "Codex at work";
+    let overview = model::overview(&shared.rows, &shared.clients);
+    let names: Vec<&str> =
+        overview.in_use.iter().flat_map(|card| &card.chats).filter(|chat| chat.client == Some("codex")).map(|chat| chat.name.as_str()).collect();
+    assert_eq!(names, ["Codex at work", "Codex at work"]);
+}
+
 #[test]
 fn a_chat_that_only_connected_or_went_quiet_long_ago_uses_nothing() {
     // The quiet scene: one chat, whose last request was two hours ago.
@@ -218,7 +230,7 @@ fn the_details_find_apps_by_words_state_and_assistant() {
 fn an_engine_s_chats_are_listed_once_per_assistant_those_using_it_first() {
     let shared = demo::shared("crowded");
     let status = shared.rows.iter().find(|row| row.app.id == "figcraft").and_then(|row| row.state.status.as_ref()).expect("FigCraft runs");
-    let labels: Vec<String> = model::chat_groups(&status.chats).iter().map(|group| group.label()).collect();
+    let labels: Vec<String> = model::chat_groups(&status.chats, &shared.clients).iter().map(|group| group.label()).collect();
     assert_eq!(labels, ["Claude Code ×2", "Claude Desktop ×3", "Codex", "VS Code", "Cursor"]);
 }
 

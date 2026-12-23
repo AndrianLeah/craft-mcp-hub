@@ -353,9 +353,9 @@ impl Panel {
         if button.clicked() {
             ui.memory_mut(|memory| memory.toggle_popup(id));
         }
-        let (found, missing): (Vec<&ClientRow>, Vec<&ClientRow>) = now.clients.iter().filter(|c| !c.enabled).partition(|c| c.found);
         let at = button.rect.right_top() + vec2(10.0, -4.0);
         Popup { id, name: &tr!("+ Add an assistant"), button, at, pivot: egui::Align2::LEFT_BOTTOM, width: 320.0, stays: false }.show(ui, |ui| {
+            let (found, missing): (Vec<&ClientRow>, Vec<&ClientRow>) = now.clients.iter().filter(|c| !c.enabled).partition(|c| c.found);
             for (heading, list) in [(tr!("ON THIS COMPUTER"), &found), (tr!("NOT FOUND ON THIS COMPUTER"), &missing)] {
                 if list.is_empty() {
                     continue;

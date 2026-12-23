@@ -165,29 +165,29 @@ fn used_recently(chat: &crafthub::control::ChatStatus) -> bool {
     chat.working || chat.idle_for.is_some_and(|secs| secs < RECENT_SECS)
 }
 
-/// Whose a chat is: the AI client, when it is one the hub knows, and the name to show for it.
-fn who(chat: &crafthub::control::ChatStatus) -> (Option<&'static str>, String) {
+/// Whose a chat is: the AI client, when it is one of these, the hub's, and the name to show for it.
+fn who(chat: &crafthub::control::ChatStatus, clients: &[ClientRow]) -> (Option<&'static str>, String) {
     let client = clients::identify(&chat.client);
-    let name = client.and_then(clients::get).map(|client| client.name.to_string());
+    let name = clients.iter().find(|row| Some(row.id) == client).map(|row| row.name.to_string());
     (client, name.unwrap_or_else(|| chat.client.split_whitespace().next().unwrap_or("?").to_string()))
 }
 
 /// The chats of an engine that count as using it.
-fn chats(of: &[crafthub::control::ChatStatus]) -> Vec<Chat> {
+fn chats(of: &[crafthub::control::ChatStatus], clients: &[ClientRow]) -> Vec<Chat> {
     of.iter()
         .filter(|chat| used_recently(chat))
         .map(|chat| {
-            let (client, name) = who(chat);
+            let (client, name) = who(chat, clients);
             Chat { client, name, working: working_now(chat) }
         })
         .collect()
 }
 
 /// Every chat of an app's server, on whichever of its engines.
-fn server_chats(status: &Status) -> Vec<Chat> {
-    let mut all = chats(&status.chats);
+fn server_chats(status: &Status, clients: &[ClientRow]) -> Vec<Chat> {
+    let mut all = chats(&status.chats, clients);
     for workspace in &status.workspaces {
-        all.extend(chats(&workspace.chats));
+        all.extend(chats(&workspace.chats, clients));
     }
     all
 }
@@ -234,10 +234,10 @@ pub fn overview(rows: &[Row], clients: &[ClientRow]) -> Overview {
         }
         // The app's live server, if it has one: its chats work in the app's window.
         let live = rows.iter().find(|other| other.app.live.is_some() && other.app.base_id() == app.id);
-        let mut chats = row.state.status.as_ref().map(server_chats).unwrap_or_default();
+        let mut chats = row.state.status.as_ref().map(|status| server_chats(status, clients)).unwrap_or_default();
         let mut activity = row.state.status.as_ref().map(|status| status.activity.clone()).unwrap_or_default();
         if let Some(status) = live.and_then(|live| live.state.status.as_ref()) {
-            chats.extend(server_chats(status));
+            chats.extend(server_chats(status, clients));
             add_activity(&mut activity, &status.activity);
         }
         // The app's own problem first; else its window's, when it has one.
@@ -599,10 +599,10 @@ impl ChatGroup {
 
 /// An engine's chats, one line per assistant with how many chats it has, those using the app
 /// first.
-pub fn chat_groups(chats: &[crafthub::control::ChatStatus]) -> Vec<ChatGroup> {
+pub fn chat_groups(chats: &[crafthub::control::ChatStatus], clients: &[ClientRow]) -> Vec<ChatGroup> {
     let mut groups: Vec<ChatGroup> = Vec::new();
     for chat in chats {
-        let (client, name) = who(chat);
+        let (client, name) = who(chat, clients);
         let recent = used_recently(chat);
         match groups.iter_mut().find(|group| group.client == client && group.name == name) {
             Some(group) => {

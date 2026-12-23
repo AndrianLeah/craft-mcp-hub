@@ -6,7 +6,7 @@ use crate::forms::RootEdit;
 use crate::jobs::Job;
 use crate::lang;
 use crate::model::{self, chat_groups, ChatGroup, Overview};
-use crate::shared::Row;
+use crate::shared::{ClientRow, Row};
 use crate::text::{bytes, figures_in_words, file_name, since};
 use crate::theme::{self, th};
 use crate::widgets::{
@@ -23,7 +23,7 @@ struct Engine {
     label: String,
     word: String,
     color: Color32,
-    chats: Vec<crafthub::control::ChatStatus>,
+    chats: Vec<ChatGroup>,
     pid: u32,
     started: u64,
     memory: u64,
@@ -70,8 +70,7 @@ const NARROW_DETAILS: f32 = 800.0;
 /// An engine's chats: each assistant's dot and name, with how many chats it has; faded, with a
 /// ring, when they only connected. Within `width`, those that don't fit are counted in a "+N"
 /// that names them on hover; with no width, they wrap.
-fn chat_names(ui: &mut Ui, chats: &[crafthub::control::ChatStatus], width: Option<f32>) {
-    let groups = chat_groups(chats);
+fn chat_names(ui: &mut Ui, groups: &[ChatGroup], width: Option<f32>) {
     let spacing = ui.spacing().item_spacing.x;
     let item_width = |ui: &Ui, group: &ChatGroup| 10.0 + 5.0 + galley(ui, &group.label(), 12.5, th().text).size().x;
     let mut shown = groups.len();
@@ -81,7 +80,7 @@ fn chat_names(ui: &mut Ui, chats: &[crafthub::control::ChatStatus], width: Optio
             let more = galley(ui, &format!("+{}", groups.len()), 12.5, th().muted).size().x + spacing;
             let mut used = 0.0;
             shown = 0;
-            for group in &groups {
+            for group in groups {
                 let next = item_width(ui, group) + if shown > 0 { spacing } else { 0.0 };
                 if used + next + more > width {
                     break;
@@ -388,7 +387,7 @@ impl Panel {
             self.detail_header(ui, row, now);
         }
         let Some(status) = &state.status else { return };
-        self.engines(ui, app, status, narrow);
+        self.engines(ui, app, status, &now.clients, narrow);
     }
 
     /// An app's name, its state and its ···, and its settings, in the width of a wide window.
@@ -608,7 +607,7 @@ impl Panel {
     /// What runs for an app: the shared engine (or its window), each private one, who uses each,
     /// for how long, with how much memory, as which process, and the programs each started. In
     /// columns, or stacked on short lines in a narrow window.
-    fn engines(&mut self, ui: &mut Ui, app: &App, status: &crafthub::control::Status, narrow: bool) {
+    fn engines(&mut self, ui: &mut Ui, app: &App, status: &crafthub::control::Status, clients: &[ClientRow], narrow: bool) {
         // What runs: the shared engine (or the window), each private one.
         let label = if app.live.is_some() { tr!("In the window") } else { tr!("Shared") };
         let (word, color) = engine_state(&status.engine.state, status.chats.iter().any(model::working_now));
@@ -616,7 +615,7 @@ impl Panel {
             label,
             word,
             color,
-            chats: status.chats.clone(),
+            chats: chat_groups(&status.chats, clients),
             pid: status.engine.pid,
             started: status.engine.started_at,
             memory: status.engine.memory,
@@ -628,7 +627,7 @@ impl Panel {
                 label: tr!("Private {name}", name = workspace.name),
                 word,
                 color,
-                chats: workspace.chats.clone(),
+                chats: chat_groups(&workspace.chats, clients),
                 pid: workspace.pid,
                 started: workspace.started_at,
                 memory: workspace.memory,
