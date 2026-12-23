@@ -23,6 +23,7 @@ pub const ALL: &[Test] = &[
     ("a_folder_saved_by_an_older_hub_is_still_given_and_then_written_anew", a_folder_saved_by_an_older_hub_is_still_given_and_then_written_anew),
     ("root_refuses_folders_the_engine_cant_take", root_refuses_folders_the_engine_cant_take),
     ("folders_reach_the_engine_when_the_live_server_cant_start_again", folders_reach_the_engine_when_the_live_server_cant_start_again),
+    ("any_file_again_after_a_whole_drive_reaches_the_engine", any_file_again_after_a_whole_drive_reaches_the_engine),
     ("a_folder_given_from_where_the_command_runs_is_kept_whole", a_folder_given_from_where_the_command_runs_is_kept_whole),
     ("someone_elses_entry_is_replaced_once_with_a_copy_kept", someone_elses_entry_is_replaced_once_with_a_copy_kept),
     ("turning_off_leaves_someone_elses_entry_alone", turning_off_leaves_someone_elses_entry_alone),
@@ -385,6 +386,26 @@ fn root_refuses_folders_the_engine_cant_take() {
     // One folder is what it takes.
     hub.run(&["root", "solo", one]);
     assert_eq!(app_settings(&hub, "solo").get("roots"), Some(&toml::Value::Array(vec![one.into()])));
+}
+
+/// Every drive for any file and one drive chosen for it look alike to who only compares the engine's
+/// folders without the drives: the change is known by the settings.
+fn any_file_again_after_a_whole_drive_reaches_the_engine() {
+    let hub = TestHub::new("any_file_again_after_a_whole_drive_reaches_the_engine");
+    let port = hub.add_app_like("fake", "figcraft");
+    let ready = || hub.wait_for_server(port, "the engine", |status| status["engine"]["state"] == "ready");
+    let given = |folders: &[String]| {
+        let each = |flag: &str| folders.iter().flat_map(|folder| [flag.to_string(), folder.clone()]).collect::<Vec<_>>();
+        [vec!["mcp".to_string()], each("--automation-read-root"), each("--automation-write-root")].concat()
+    };
+    let home = crafthub::paths::home_drive();
+    hub.run(&["root", "fake", &home]);
+    hub.run(&["restart", "fake"]);
+    ready();
+    assert_eq!(hub.engine_args(), given(&[home]));
+    hub.run(&["root", "fake", "--anywhere"]);
+    ready();
+    assert_eq!(hub.engine_args(), given(&crafthub::paths::drives()));
 }
 
 /// A folder given relative to where the command runs is kept as a full path: the server starts

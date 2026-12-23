@@ -28,6 +28,7 @@
 - **Files stay as private as they were.** On Windows, an AI client's settings file whose access you had limited was open again to everyone its folder allows, once the hub had changed it. On macOS and Linux the hub's folder and its logs, which name your folders, could be read by other users of the computer where home folders are open to them.
 - **Small things about folders.** `CRAFTHUB_HOME` can be given from the current folder (`./test`): the servers looked for it in another place. An empty part in PATH no longer makes the hub take a program in the current folder for an installed app, and on Windows a folder with accents in its name is the same one in any case.
 - **The panel stays quick when other programs hold the apps' ports.** Each such program made every refresh 3 seconds longer, and a click wait for it. They are asked together now.
+- **A USB stick no longer costs FigCraft its open documents (Windows).** An app that may use any file is given every drive, and for FigCraft a drive plugged in or taken out counted as a change to its settings: the panel said *Restart*, and the next `crafthub on`, or an AI client added in the panel, restarted its server and dropped what was open in it. Drives come and go now without a restart, in live servers' apps too.
 
 ## 1.2.2
 

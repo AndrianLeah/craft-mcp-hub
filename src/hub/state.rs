@@ -255,33 +255,39 @@ pub fn stale(app: &App, status: &Status) -> bool {
     let quiet_stop = app.quiet_stop.map_or(0, |limit| limit.as_secs());
     // A live server also opens the desktop app the way it was told when it started.
     let opens = app.live.is_some().then(|| proc::display_command(&app.desktop_command().unwrap_or_default()));
-    let opened = status.live.as_ref().map(|live| live.open.clone());
+    let opened = status.live.as_ref().map(|live| &live.open);
     // An engine that may use any file and has no file access without folders is given every
     // drive (Windows): a USB stick or a disc coming or going changes them, which is no reason to
     // restart it and lose what it has open.
-    let every_drive = cfg!(windows) && app.files().is_some_and(|files| files.every_drive && files.drive.is_none());
-    let same_command = match app.profile.root_flags.first().filter(|_| every_drive) {
-        Some(flag) => without_drives(&status.engine.command, flag) == without_drives(&expected, flag),
-        None => status.engine.command == expected,
+    let same = |running: &str, expected: &str| match app.every_drive_flags() {
+        [] => running == expected,
+        flags => without_drives(running, flags) == without_drives(expected, flags),
     };
-    status.version != VERSION || !same_command || status.engine.idle_stop != idle_stop || status.engine.quiet_stop != quiet_stop || opens != opened
+    let same_command = same(&status.engine.command, &expected);
+    let same_app = match (opened, &opens) {
+        (Some(opened), Some(opens)) => same(opened, opens),
+        (opened, opens) => opened.is_none() && opens.is_none(),
+    };
+    status.version != VERSION || !same_command || status.engine.idle_stop != idle_stop || status.engine.quiet_stop != quiet_stop || !same_app
 }
 
-/// A command line without the drives (`C:\`) given after `flag`.
-pub(super) fn without_drives(command: &str, flag: &str) -> String {
-    let tokens: Vec<&str> = command.split(' ').collect();
-    let drive = |token: &str| token.len() == 3 && token.as_bytes()[0].is_ascii_alphabetic() && token.ends_with(":\\");
+/// The arguments of a command line (as [`proc::display_command`] writes one) without the drives
+/// (`C:\`) given after `flags`.
+fn without_drives(command: &str, flags: &[String]) -> Vec<String> {
+    let mut quoted = false;
+    let args = command.split(|c| {
+        quoted ^= c == '"';
+        c == ' ' && !quoted
+    });
+    let mut args = args.map(|arg| arg.trim_matches('"').to_string()).peekable();
+    let drive = |arg: &String| matches!(arg.as_bytes(), [letter, b':', b'\\'] if letter.is_ascii_alphabetic());
     let mut kept = Vec::new();
-    let mut i = 0;
-    while i < tokens.len() {
-        if tokens[i] == flag && tokens.get(i + 1).is_some_and(|next| drive(next)) {
-            i += 2;
-            continue;
+    while let Some(arg) = args.next() {
+        if !flags.contains(&arg) || args.next_if(drive).is_none() {
+            kept.push(arg);
         }
-        kept.push(tokens[i]);
-        i += 1;
     }
-    kept.join(" ")
+    kept
 }
 
 /// What an idle engine is, in a sentence. A server whose engine stopped with no session connected
@@ -304,7 +310,7 @@ pub fn states(apps: &[App], registered: &Snapshot) -> Vec<AppState> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hub::app::tests::app_with;
+    use crate::hub::app::tests::{app_with, figcraft_live};
     use serde_json::{json, Value};
 
     /// An app uninstalled after it was added waits with the apps not installed; one some AI client
@@ -375,15 +381,71 @@ mod tests {
         assert!(stale(&never, &status));
     }
 
+    /// The status of a server that `app` was started with, as it would answer now.
+    fn running(app: &App) -> Status {
+        let engine = control::EngineStatus {
+            state: EngineState::Ready,
+            command: proc::display_command(&app.engine_command().unwrap()),
+            idle_stop: app.idle_stop.map_or(0, |limit| limit.as_secs()),
+            quiet_stop: app.quiet_stop.map_or(0, |limit| limit.as_secs()),
+            ..Default::default()
+        };
+        let live = app.live.as_ref().map(|live| control::LiveStatus {
+            control: live.control,
+            open: proc::display_command(&app.desktop_command().unwrap_or_default()),
+            ..Default::default()
+        });
+        Status { app: app.id.clone(), version: VERSION.into(), engine, live, ..Default::default() }
+    }
+
+    /// The command line with one more drive after the ones given with `flag`.
+    fn with_a_drive(command: &str, flag: &str) -> String {
+        let last = command.rfind(flag).unwrap_or_else(|| panic!("no {flag} in {command}"));
+        format!("{}{flag} Q:\\ {}", &command[..last], &command[last..])
+    }
+
+    /// A USB stick plugged in or taken out changes the drives an app that may use any file is given,
+    /// for reading and for writing: no reason to restart it and lose what it has open.
     #[test]
-    fn the_drives_given_for_any_file_dont_count_as_a_change() {
-        let before = r#""C:\Program Files\FigCraft\figcraft-cli.exe" mcp --allow C:\ --allow F:\"#;
-        let with_usb = r#""C:\Program Files\FigCraft\figcraft-cli.exe" mcp --allow C:\ --allow E:\ --allow F:\"#;
-        assert_eq!(without_drives(before, "--allow"), without_drives(with_usb, "--allow"));
-        // A folder isn't a drive, and another flag isn't the one for reading.
-        let folder = r#""C:\Program Files\FigCraft\figcraft-cli.exe" mcp --allow C:\Work"#;
-        assert_ne!(without_drives(before, "--allow"), without_drives(folder, "--allow"));
-        assert_eq!(without_drives("x --save F:\\", "--allow"), "x --save F:\\");
+    fn a_drive_that_comes_or_goes_restarts_nothing() {
+        let figcraft = app_with("figcraft", None);
+        let mut status = running(&figcraft);
+        assert!(!stale(&figcraft, &status));
+        for flag in ["--automation-read-root", "--automation-write-root"] {
+            status.engine.command = with_a_drive(&status.engine.command, flag);
+        }
+        assert!(!stale(&figcraft, &status), "{}", status.engine.command);
+
+        // The desktop app a live server opens is given them too.
+        let live = figcraft_live(None);
+        let mut status = running(&live);
+        assert!(!stale(&live, &status));
+        let open = &mut status.live.as_mut().unwrap().open;
+        *open = with_a_drive(&with_a_drive(open, "--automation-read-root"), "--automation-write-root");
+        assert!(!stale(&live, &status), "{status:?}");
+
+        // Kept to a whole drive, it is not to have the others any more.
+        assert!(stale(&app_with("figcraft", Some(vec!["Q:\\".into()])), &running(&figcraft)));
+        // The drive an engine saves into was chosen, or is the home folder's.
+        let mut photocraft = app_with("photocraft", None);
+        let mut status = running(&photocraft);
+        status.engine.command = with_a_drive(&status.engine.command, "--automation-read-root");
+        assert!(!stale(&photocraft, &status), "{}", status.engine.command);
+        photocraft.save_root = Some("Q:\\".into());
+        assert!(stale(&photocraft, &status));
+    }
+
+    #[test]
+    fn the_drives_of_a_command_are_left_out() {
+        let flags = ["--read".to_string(), "--write".to_string()];
+        let without = |command: &str| without_drives(command, &flags);
+        let before = r#""C:\Program Files\FigCraft\figcraft-cli.exe" mcp --read C:\ --read F:\ --write C:\ --write F:\"#;
+        let with_usb = r#""C:\Program Files\FigCraft\figcraft-cli.exe" mcp --read C:\ --read E:\ --read F:\ --write C:\ --write E:\ --write F:\"#;
+        assert_eq!(without(before), without(with_usb));
+        assert_eq!(without(before), [r"C:\Program Files\FigCraft\figcraft-cli.exe", "mcp"]);
+        // A folder isn't a drive, whatever its name, and another flag isn't one for files.
+        assert_eq!(without(r#"x --read "C:\My --read E:\""#), ["x", "--read", r"C:\My --read E:\"]);
+        assert_eq!(without("x --save F:\\"), ["x", "--save", "F:\\"]);
     }
 
     #[test]

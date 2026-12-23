@@ -174,6 +174,16 @@ impl App {
         Some(Files { folders, every_drive, drive, save })
     }
 
+    /// The folder options that are given every drive of the computer: for any file, an engine that
+    /// has no file access without folders. An engine that saves into one folder is given that one.
+    pub(super) fn every_drive_flags(&self) -> &[String] {
+        let flags = self.profile.root_flags.as_slice();
+        match self.files() {
+            Some(files) if files.every_drive && files.drive.is_none() => &flags[..if files.save.is_some() { 1 } else { flags.len() }],
+            _ => &[],
+        }
+    }
+
     /// The folders the engine is given, to read from and to write to: none for any file, unless
     /// it has no file access without folders.
     fn given_folders(&self) -> Option<(Vec<String>, Vec<String>)> {

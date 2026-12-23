@@ -286,6 +286,8 @@ pub fn set_roots(id: &str, dirs: &[String], save: Option<&str>) -> Result<(), St
     if !app.configured {
         add(id, AddOptions::default())?;
     }
+    let hub = Hub::load();
+    let servers: Vec<App> = [hub.app(id), hub.app(&live_id(id)).filter(|live| live.configured)].into_iter().flatten().collect();
     edit(id, |saved| {
         saved.roots = Some(dirs.to_vec());
         saved.root = None;
@@ -293,12 +295,19 @@ pub fn set_roots(id: &str, dirs: &[String], save: Option<&str>) -> Result<(), St
             saved.save_root = Some(save.to_string());
         }
     })?;
-    let hub = Hub::load();
     // The live server opens the desktop app with the new folders from now on. An app that is
     // already open keeps the ones it was opened with. Each is restarted, whatever happens to the
     // other: neither may go on with the folders of before.
-    let servers = [hub.app(id), hub.app(&live_id(id)).filter(|live| live.configured)];
-    let failures: Vec<String> = servers.iter().flatten().filter(|app| was_running(app)).filter_map(|app| start_server(app).err()).collect();
+    let hub = Hub::load();
+    let mut failures = Vec::new();
+    for before in servers.iter().filter(|app| was_running(app)) {
+        let Some(now) = hub.app(&before.id) else { continue };
+        // Said here: from outside, a drive chosen for it looks like one of every drive (see `stale`).
+        if now.files() != before.files() {
+            control::shutdown(&now.id, now.port);
+        }
+        failures.extend(start_server(&now).err());
+    }
     if failures.is_empty() {
         Ok(())
     } else {
