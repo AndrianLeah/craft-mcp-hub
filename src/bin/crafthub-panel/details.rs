@@ -605,7 +605,7 @@ impl Panel {
             paint_turning(ui, rect.center(), 5.5, th().on);
         } else {
             let (word, color) = state_in_details(row);
-            ui.label(words(word, 13.0, color)).on_hover_text(lang::any(&row.state.tip));
+            ui.label(words(word, 13.0, color)).on_hover_text(lang::any(&row.state.tip()));
         }
     }
 

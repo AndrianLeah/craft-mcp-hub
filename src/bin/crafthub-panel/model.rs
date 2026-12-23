@@ -206,7 +206,7 @@ pub fn problem(row: &Row) -> Option<Problem> {
     let state = &row.state;
     match state.kind {
         StateKind::NotInstalled => return (!state.left_in.is_empty()).then(|| Problem::Uninstalled(state.left_in.clone())),
-        StateKind::Error => return Some(Problem::Failed(lang::any(&state.tip))),
+        StateKind::Error => return Some(Problem::Failed(lang::any(&state.tip()))),
         StateKind::PortBusy => return Some(Problem::PortTaken { port: row.app.port, free: row.free_port }),
         _ => {}
     }

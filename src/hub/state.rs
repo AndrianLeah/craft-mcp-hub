@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::status::EngineFailure;
+use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StateKind {
@@ -37,12 +38,107 @@ impl StateKind {
     }
 }
 
+/// The long explanation of a state, for the panel to say in its own words. As text, it is in English.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StateTip {
+    /// macOS: the app is there, and the hub fetches its tool when it is turned on.
+    ToolToFetch,
+    /// Uninstalled while it was on: these clients still have it.
+    StillIn {
+        app: String,
+        clients: Vec<&'static str>,
+    },
+    /// This client has another server by the app's name.
+    OtherSetup {
+        client: &'static str,
+    },
+    NotAdded,
+    /// No server runs: the next session starts it.
+    StartsWithSession,
+    PortUsed {
+        port: u16,
+        by: Stranger,
+    },
+    /// The app whose window the server works in is closed, or keeps agents out.
+    WindowClosed,
+    AppClosed,
+    /// The server works in the open app, through its control port.
+    Attached {
+        server: u32,
+        control: u16,
+    },
+    /// The server works in the open app's window.
+    InWindow {
+        server: u32,
+    },
+    AttachesNext,
+    OpensApp,
+    /// The server and its engine run, with the private engines sessions opened, by name.
+    Running {
+        server: u32,
+        engine: String,
+        pid: u32,
+        private: Vec<(String, u32)>,
+    },
+    /// Only the private engines run: the shared one is stopped.
+    OnlyPrivate(Vec<(String, u32)>),
+    /// The engine was stopped after this long with no request.
+    Idle(Duration),
+    /// Why the engine doesn't start, in its own words.
+    Failed(String),
+}
+
+impl fmt::Display for StateTip {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let named = |engines: &[(String, u32)]| engines.iter().map(|(name, pid)| format!("{name} (pid {pid})")).collect::<Vec<_>>().join(", ");
+        match self {
+            StateTip::ToolToFetch => f.write_str(
+                "The ArtCraft launcher installs only the desktop app on macOS. Turning it on downloads the matching command-line tool \
+                 from the app's release, checked against the release's checksums and the app's signature.",
+            ),
+            StateTip::StillIn { app, clients } => {
+                write!(f, "{app} was uninstalled while it was on: chats in {} can't start it. Turning it off takes it out of them.", clients.join(", "))
+            }
+            StateTip::OtherSetup { client } => write!(
+                f,
+                "{client} has this name registered by something other than this hub. Turning it on here replaces that (a copy is kept in the hub's backup folder)."
+            ),
+            StateTip::NotAdded => f.write_str("Add it to give it a port and turn it on."),
+            StateTip::StartsWithSession => f.write_str("No server is running: the next client session starts it."),
+            StateTip::PortUsed { port, by } => write!(f, "Port {port} is used by {by}. Choose another port."),
+            StateTip::WindowClosed => f.write_str(
+                "The app is closed, or doesn't let AI agents use its window (its Preferences › AI agents). The next command opens it if it's closed.",
+            ),
+            StateTip::AppClosed => f.write_str("The app was closed. The next command that needs it opens it again."),
+            StateTip::Attached { server, control } => write!(f, "Server pid {server} · attached to the app on port {control}"),
+            StateTip::InWindow { server } => write!(f, "Server pid {server} · working in the app's window, which lets agents use it"),
+            StateTip::AttachesNext => f.write_str("The app is open; the server attaches to it on the next request."),
+            StateTip::OpensApp => {
+                f.write_str("The app is not open: the first command that needs it opens it. Until then, sessions list its tools from the last time.")
+            }
+            StateTip::Running { server, engine, pid, private } => {
+                write!(f, "Server pid {server} · engine {engine} (pid {pid})")?;
+                if private.is_empty() {
+                    return Ok(());
+                }
+                write!(f, " · private engines: {}", named(private))
+            }
+            StateTip::OnlyPrivate(private) => write!(f, "The shared engine is stopped while idle; the private engines run: {}.", named(private)),
+            StateTip::Idle(after) => write!(
+                f,
+                "The server is running; its engine was stopped after {} with no request, to free its memory. The next request starts it again.",
+                timefmt::span(*after)
+            ),
+            StateTip::Failed(why) => f.write_str(why),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct AppState {
     pub kind: StateKind,
     pub detail: String,
-    /// The long explanation, for a tooltip or the diagnosis.
-    pub tip: String,
+    pub tip: Option<StateTip>,
     pub library: Option<String>,
     pub status: Option<Status>,
     /// The running server was started with other settings or by another version.
@@ -57,7 +153,7 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub(super) fn new(kind: StateKind, detail: impl Into<String>, tip: impl Into<String>) -> AppState {
+    pub(super) fn new(kind: StateKind, detail: impl Into<String>, tip: impl Into<Option<StateTip>>) -> AppState {
         AppState {
             kind,
             detail: detail.into(),
@@ -69,6 +165,15 @@ impl AppState {
             missing_from: Vec::new(),
             left_in: Vec::new(),
         }
+    }
+
+    /// The long explanation in English, with what to do when it runs with older settings.
+    pub fn tip(&self) -> String {
+        let tip = self.tip.as_ref().map(StateTip::to_string).unwrap_or_default();
+        if self.stale {
+            return format!("{tip} Restart it to apply the current settings.").trim().to_string();
+        }
+        tip
     }
 
     /// Whether the app is registered with a client by this hub.
@@ -86,32 +191,26 @@ fn short_error(failure: EngineFailure) -> &'static str {
     }
 }
 
-pub(super) fn plural(n: usize, one: &str, many: &str) -> String {
+/// How many of something there are: "no sessions", "1 session", "2 sessions".
+fn plural(n: usize, one: &str, many: &str) -> String {
     match n {
         0 => format!("no {many}"),
-        1 => format!("1 {one}"),
-        _ => format!("{n} {many}"),
+        n => timefmt::count(n as u64, one, many),
     }
 }
 
 /// The sessions, and the private engines when sessions opened some: `2 sessions · 1 private engine`.
-pub(super) fn sessions_detail(status: &Status) -> String {
+fn sessions_detail(status: &Status) -> String {
     let sessions = plural(status.sessions, "session", "sessions");
     match status.workspaces.len() {
         0 => sessions,
-        1 => format!("{sessions} · 1 private engine"),
-        n => format!("{sessions} · {n} private engines"),
+        n => format!("{sessions} · {}", plural(n, "private engine", "private engines")),
     }
 }
 
-/// The private engines, after `lead`: `w1 (pid 4120), w2 (pid 4388)`; nothing when there are none.
-pub(super) fn private_engines(status: &Status, lead: &str) -> String {
-    if status.workspaces.is_empty() {
-        return String::new();
-    }
-    let engines: Vec<String> = status.workspaces.iter().map(|workspace| format!("{} (pid {})", workspace.name, workspace.pid)).collect();
-    let label = if lead.is_empty() { "" } else { "private engines: " };
-    format!("{lead}{label}{}", engines.join(", "))
+/// The private engines, by name and pid.
+fn private_engines(status: &Status) -> Vec<(String, u32)> {
+    status.workspaces.iter().map(|workspace| (workspace.name.clone(), workspace.pid)).collect()
 }
 
 /// Whether an app is on, as [`AppState::is_on`] says it, without asking what is on its port: a
@@ -123,26 +222,21 @@ pub fn is_on(app: &App, registered: &Snapshot) -> bool {
 /// What an app is doing: its registration in the enabled clients plus what really answers on its port.
 pub fn state(app: &App, registered: &Snapshot) -> AppState {
     if !app.installed() && app.fetchable {
-        return AppState::new(
-            StateKind::New,
-            "its command-line tool is fetched when it's turned on",
-            "The ArtCraft launcher installs only the desktop app on macOS. Turning it on downloads the matching command-line tool \
-             from the app's release, checked against the release's checksums and the app's signature.",
-        );
+        return AppState::new(StateKind::New, "its command-line tool is fetched when it's turned on", StateTip::ToolToFetch);
     }
     if !app.installed() {
         if !app.configured {
-            return AppState::new(StateKind::NotInstalled, "", "");
+            return AppState::new(StateKind::NotInstalled, "", None);
         }
         // Uninstalled after it was added. Still in some AI client, it is something to fix: their
         // chats would try to start it in vain.
         let left_in: Vec<&'static str> = registered.of(&app.id).ours.iter().map(|client| client.name).collect();
         let mut state = match left_in.as_slice() {
-            [] => AppState::new(StateKind::NotInstalled, "its command-line tool is gone", ""),
+            [] => AppState::new(StateKind::NotInstalled, "its command-line tool is gone", None),
             clients => AppState::new(
                 StateKind::NotInstalled,
                 format!("its command-line tool is gone, but it is still in {}: `crafthub off {}` takes it out", clients.join(", "), app.id),
-                format!("{} was uninstalled while it was on: chats in {} can't start it. Turning it off takes it out of them.", app.name, clients.join(", ")),
+                StateTip::StillIn { app: app.name.clone(), clients: clients.to_vec() },
             ),
         };
         state.left_in = left_in;
@@ -152,18 +246,11 @@ pub fn state(app: &App, registered: &Snapshot) -> AppState {
     let occupant = if app.port == 0 { Occupant::Free } else { control::occupant(&app.id, app.port) };
     if summary.ours.is_empty() {
         return match summary.other.first() {
-            Some((client, what)) => AppState::new(
-                StateKind::Other,
-                format!("registered by {what}"),
-                format!(
-                    "{} has this name registered by something other than this hub. Turning it on here replaces that (a copy is kept in the hub's backup folder).",
-                    client.name
-                ),
-            ),
-            None if !app.configured => AppState::new(StateKind::New, "installed, not added yet", "Add it to give it a port and turn it on."),
+            Some((client, what)) => AppState::new(StateKind::Other, format!("registered by {what}"), StateTip::OtherSetup { client: client.name }),
+            None if !app.configured => AppState::new(StateKind::New, "installed, not added yet", StateTip::NotAdded),
             None => {
                 let running = matches!(occupant, Occupant::Ours(_));
-                AppState::new(StateKind::Off, if running { "server still running" } else { "" }, "")
+                AppState::new(StateKind::Off, if running { "server still running" } else { "" }, None)
             }
         };
     }
@@ -177,16 +264,15 @@ pub fn state(app: &App, registered: &Snapshot) -> AppState {
 }
 
 /// The state of an app that is registered: what its server is doing.
-pub(super) fn running_state(app: &App, occupant: Occupant) -> AppState {
+fn running_state(app: &App, occupant: Occupant) -> AppState {
     match occupant {
-        Occupant::Free => AppState::new(StateKind::Ready, "starts with the next session", "No server is running: the next client session starts it."),
+        Occupant::Free => AppState::new(StateKind::Ready, "starts with the next session", StateTip::StartsWithSession),
         Occupant::Other(who) => {
-            let tip = format!("Port {} is used by {who}. Choose another port.", app.port);
-            let detail = match who {
+            let detail = match &who {
                 Stranger::App(other) => format!("by {other}"),
                 who => who.to_string(),
             };
-            AppState::new(StateKind::PortBusy, detail, tip)
+            AppState::new(StateKind::PortBusy, detail, StateTip::PortUsed { port: app.port, by: who })
         }
         Occupant::Ours(status) => {
             let stale = stale(app, &status);
@@ -196,50 +282,43 @@ pub(super) fn running_state(app: &App, occupant: Occupant) -> AppState {
                 EngineState::Ready if window && !open => AppState::new(
                     StateKind::On,
                     format!("{} · app closed, or not letting agents in", plural(status.sessions, "session", "sessions")),
-                    "The app is closed, or doesn't let AI agents use its window (its Preferences › AI agents). The next command opens it if it's closed.",
+                    StateTip::WindowClosed,
                 ),
                 EngineState::Ready if app.live.is_some() && !open => AppState::new(
                     StateKind::On,
                     format!("{} · app closed: it opens on the next command", plural(status.sessions, "session", "sessions")),
-                    "The app was closed. The next command that needs it opens it again.",
+                    StateTip::AppClosed,
                 ),
                 EngineState::Ready if app.live.is_some() => {
                     let tip = match app.live.as_ref() {
-                        Some(live) if live.window.is_none() => format!("Server pid {} · attached to the app on port {}", status.pid, live.control),
-                        _ => format!("Server pid {} · working in the app's window, which lets agents use it", status.pid),
+                        Some(live) if live.window.is_none() => StateTip::Attached { server: status.pid, control: live.control },
+                        _ => StateTip::InWindow { server: status.pid },
                     };
                     AppState::new(StateKind::On, format!("{} · app open", plural(status.sessions, "session", "sessions")), tip)
                 }
                 EngineState::Idle if app.live.is_some() => {
                     let (detail, tip) = if open {
-                        ("app open: attaches on the next request", "The app is open; the server attaches to it on the next request.")
+                        ("app open: attaches on the next request", StateTip::AttachesNext)
                     } else {
-                        (
-                            "opens the app when needed",
-                            "The app is not open: the first command that needs it opens it. Until then, sessions list its tools from the last time.",
-                        )
+                        ("opens the app when needed", StateTip::OpensApp)
                     };
                     AppState::new(StateKind::Ready, detail, tip)
                 }
                 EngineState::Ready => {
-                    let tip =
-                        format!("Server pid {} · engine {} (pid {}){}", status.pid, status.engine.server, status.engine.pid, private_engines(&status, " · "));
+                    let engine = &status.engine;
+                    let tip = StateTip::Running { server: status.pid, engine: engine.server.clone(), pid: engine.pid, private: private_engines(&status) };
                     AppState::new(StateKind::On, sessions_detail(&status), tip)
                 }
                 // The shared engine was stopped for being idle, while sessions work on private ones.
                 EngineState::Idle if !status.workspaces.is_empty() => {
-                    let tip = format!("The shared engine is stopped while idle; the private engines run: {}.", private_engines(&status, ""));
-                    AppState::new(StateKind::On, sessions_detail(&status), tip)
+                    AppState::new(StateKind::On, sessions_detail(&status), StateTip::OnlyPrivate(private_engines(&status)))
                 }
                 // Waiting for a session, like a server that isn't running: the server is, with its
                 // engine stopped to free its memory.
                 EngineState::Idle => AppState::new(StateKind::Ready, "idle: starts on the next request", idle_tip(&status)),
-                EngineState::Failed => AppState::new(StateKind::Error, short_error(status.engine_failure()), status.last_error.clone()),
-                EngineState::Starting | EngineState::Stopped | EngineState::Unknown => AppState::new(StateKind::Starting, "the engine is getting ready", ""),
+                EngineState::Failed => AppState::new(StateKind::Error, short_error(status.engine_failure()), StateTip::Failed(status.last_error.clone())),
+                EngineState::Starting | EngineState::Stopped | EngineState::Unknown => AppState::new(StateKind::Starting, "the engine is getting ready", None),
             };
-            if stale {
-                state.tip = format!("{} Restart it to apply the current settings.", state.tip).trim().to_string();
-            }
             state.stale = stale;
             state.library = status.library.clone();
             state.status = Some(*status);
@@ -290,12 +369,10 @@ fn without_drives(command: &str, flags: &[String]) -> Vec<String> {
     kept
 }
 
-/// What an idle engine is, in a sentence. A server whose engine stopped with no session connected
-/// exits, so the sessions that stopped sending requests are the ones it stopped for.
-pub(super) fn idle_tip(status: &Status) -> String {
-    let limit = if status.sessions > 0 { status.engine.quiet_stop } else { status.engine.idle_stop };
-    let after = timefmt::span(Duration::from_secs(limit));
-    format!("The server is running; its engine was stopped after {after} with no request, to free its memory. The next request starts it again.")
+/// How long an idle engine had no request before it stopped. A server whose engine stopped with no
+/// session connected exits, so the sessions that stopped sending requests are the ones it stopped for.
+fn idle_tip(status: &Status) -> StateTip {
+    StateTip::Idle(Duration::from_secs(if status.sessions > 0 { status.engine.quiet_stop } else { status.engine.idle_stop }))
 }
 
 /// What each of these apps is doing (see [`state`]), in their order. They are asked side by side: a
@@ -370,7 +447,7 @@ mod tests {
         assert_eq!(state.kind, StateKind::Ready);
         assert_eq!(state.kind.label(), "Ready");
         assert_eq!(state.detail, "idle: starts on the next request");
-        assert!(state.tip.contains("10 minutes"), "{}", state.tip);
+        assert!(state.tip().contains("10 minutes"), "{}", state.tip());
         assert!(!state.stale);
         assert!(state.is_on());
 
@@ -470,12 +547,12 @@ mod tests {
 
         let ready = running_state(&app, Occupant::Ours(Box::new(status(EngineState::Ready, 3, vec![private("w1", 4120)]))));
         assert_eq!((ready.kind, ready.detail.as_str()), (StateKind::On, "3 sessions · 1 private engine"));
-        assert!(ready.tip.ends_with(" · private engines: w1 (pid 4120)"), "{}", ready.tip);
+        assert!(ready.tip().ends_with(" · private engines: w1 (pid 4120)"), "{}", ready.tip());
 
         // The shared engine stopped for being idle: the app is still on, for the private ones.
         let idle = running_state(&app, Occupant::Ours(Box::new(status(EngineState::Idle, 2, vec![private("w1", 4120), private("w2", 4388)]))));
         assert_eq!((idle.kind, idle.detail.as_str()), (StateKind::On, "2 sessions · 2 private engines"));
-        assert_eq!(idle.tip, "The shared engine is stopped while idle; the private engines run: w1 (pid 4120), w2 (pid 4388).");
+        assert_eq!(idle.tip(), "The shared engine is stopped while idle; the private engines run: w1 (pid 4120), w2 (pid 4388).");
 
         let alone = running_state(&app, Occupant::Ours(Box::new(status(EngineState::Ready, 1, Vec::new()))));
         assert_eq!(alone.detail, "1 session");

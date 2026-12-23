@@ -28,7 +28,7 @@ use crate::{lang, model};
 use crafthub::config::{AppConfig, Config, LiveConfig};
 use crafthub::control::{Status, Stranger};
 use crafthub::doctor::{Check, Fix, Found, Mark, Topic};
-use crafthub::hub::{self, AppState, Hub, StateKind};
+use crafthub::hub::{self, AppState, Hub, StateKind, StateTip};
 use crafthub::profiles::Start;
 use crafthub::sync::lock;
 use crafthub::uninstall;
@@ -294,17 +294,7 @@ const ABSENT: &[&str] = &[
 ];
 
 fn state(kind: StateKind) -> AppState {
-    AppState {
-        kind,
-        detail: String::new(),
-        tip: String::new(),
-        library: None,
-        status: None,
-        stale: false,
-        partial: None,
-        missing_from: Vec::new(),
-        left_in: Vec::new(),
-    }
+    AppState { kind, detail: String::new(), tip: None, library: None, status: None, stale: false, partial: None, missing_from: Vec::new(), left_in: Vec::new() }
 }
 
 /// The work of the last hour, minute by minute, in a shape.
@@ -412,7 +402,7 @@ fn rows(made: &[Made], absent: &[&str]) -> Vec<Row> {
                 app.id = alias.to_string();
             }
             let mut state = state(made.kind);
-            state.tip = made.tip.to_string();
+            state.tip = (!made.tip.is_empty()).then(|| StateTip::Failed(made.tip.to_string()));
             state.library = made.library.map(str::to_string);
             state.stale = made.stale;
             state.missing_from = made.missing_from.to_vec();
