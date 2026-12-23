@@ -22,8 +22,8 @@ pub(super) struct Run {
     pub(super) why: String,
     /// It had got ready.
     pub(super) was_ready: bool,
-    /// A request started it, from its rest, on the library it had before.
-    pub(super) reopening: bool,
+    /// The library it had before its rest, when a request started it again on that.
+    pub(super) reopening: Option<String>,
 }
 
 /// What the engine loop does once an engine has ended.
@@ -58,7 +58,7 @@ pub(super) fn after_exit(over: bool, ending: Option<Ending>, app_closed: bool, r
         // Another program, the desktop app most likely, opened the library while the engine rested.
         // Tried again and again it would keep every chat out, and take the library back the moment
         // the app closes. (Whoever changes the library has a way back of its own.)
-        None if run.reopening && !run.was_ready => Next::WithoutLibrary,
+        None if run.reopening.is_some() && !run.was_ready => Next::WithoutLibrary,
         // One that fails as it starts, or during a request.
         None => Next::Backoff,
     }
@@ -126,7 +126,7 @@ impl Workspace {
                 }
                 Next::WithoutLibrary => {
                     self.log(&run.why);
-                    self.go_without_library(&run.why);
+                    self.go_without_library(&run.reopening.unwrap_or_default(), &run.why);
                 }
                 Next::Backoff => {
                     self.fail(&run.why);
@@ -141,10 +141,14 @@ impl Workspace {
         }
     }
 
-    /// The engine couldn't open the library it was to have: it is to have none from now on.
-    pub(super) fn go_without_library(&self, why: &str) {
+    /// The engine couldn't open the library it was to have: it is to have none from now on, unless a
+    /// session has asked for another meanwhile.
+    pub(super) fn go_without_library(&self, library: &str, why: &str) {
         let mut engine = lock(&self.engine);
-        let Some(library) = engine.library.take() else { return };
+        if engine.library.as_deref() != Some(library) {
+            return;
+        }
+        engine.library = None;
         let gone = self.gone(&format!("was started again without the library {library}, which it could not open again ({why})"));
         engine.gone = format!("{gone} library_open opens the library again, once nothing else has it.");
         drop(engine);
@@ -293,7 +297,7 @@ impl Workspace {
             // This start answers every wake and every restart asked for before it.
             *lock(&self.wake) = false;
             let restarted = engine.ending.take().is_some();
-            (self.engine_command(engine.library.as_ref()), woken && !restarted && engine.library.is_some())
+            (self.engine_command(engine.library.as_ref()), engine.library.clone().filter(|_| woken && !restarted))
         };
         if let Some(live) = self.common.spec.live.as_ref().filter(|live| live.window.is_some()) {
             self.without_window.store(!live.app_open(), Ordering::SeqCst);
@@ -673,10 +677,11 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
+    use super::testing::{spec, Stage};
     use super::*;
 
     fn run(was_ready: bool, reopening: bool) -> Run {
-        Run { why: "The engine exited (code 3)".to_string(), was_ready, reopening }
+        Run { why: "The engine exited (code 3)".to_string(), was_ready, reopening: reopening.then(|| "Spain".to_string()) }
     }
 
     #[test]
@@ -711,6 +716,20 @@ mod tests {
             assert_eq!(after_exit(false, None, false, &run(false, true), in_flight), Next::WithoutLibrary);
             assert_eq!(after_exit(false, None, false, &run(false, false), in_flight), Next::Backoff);
         }
+    }
+
+    /// The engine is told to open another library just as it turns out that it can't open the one it
+    /// had: the other one stays asked for.
+    #[test]
+    fn the_library_a_session_asks_for_is_not_the_one_left() {
+        let stage = Stage::new(spec(true, false));
+        let library = |stage: &Stage| lock(&stage.workspace.engine).library.clone();
+        stage.engine(|engine| engine.library = Some("Vienna".to_string()));
+        stage.workspace.go_without_library("Spain", "already open");
+        assert_eq!(library(&stage).as_deref(), Some("Vienna"));
+        stage.workspace.go_without_library("Vienna", "already open");
+        assert_eq!(library(&stage), None);
+        assert!(lock(&stage.workspace.engine).gone.contains("without the library Vienna, which it could not open again (already open)"));
     }
 
     #[test]
