@@ -320,6 +320,17 @@ impl TestHub {
         fs::write(self.record.with_extension("deaf"), "").expect("the stand-in engine can be told to stay");
     }
 
+    /// Has the engines started from now on take a moment to finish once their input closes, and
+    /// write down that they did.
+    pub fn engines_tidy_up(&self) {
+        fs::write(self.record.with_extension("tidy"), "").expect("the stand-in engine can be told to tidy up");
+    }
+
+    /// Whether the engine with this process id finished in its own time, when its input closed.
+    pub fn tidied_up(&self, engine: u64) -> bool {
+        fs::read_to_string(self.record.with_extension("tidied")).unwrap_or_default().lines().any(|pid| pid == engine.to_string())
+    }
+
     /// The program the engine with this process id started (see `engines_start_a_child`), once it
     /// has.
     pub fn child_of(&self, engine: &Process) -> Process {

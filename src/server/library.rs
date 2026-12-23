@@ -69,8 +69,6 @@ impl Workspace {
         }
         let previous = std::mem::replace(&mut lock(&self.engine).library, library.clone());
         let asked = library.as_deref().unwrap_or("an empty session").to_string();
-        // (`restart_engine` sets `switching` before it ends the engine; an engine started meanwhile
-        // sees it and goes, see `run_engine`.)
         self.log(&format!("Opening library: {}", library.as_deref().unwrap_or("(none, temporary session)")));
         match self.restart_engine(gone) {
             Ok(()) => Ok(()),

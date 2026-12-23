@@ -14,6 +14,8 @@ pub const ALL: &[Test] = &[
     ("a_library_that_does_not_open_is_told_to_those_that_worked", a_library_that_does_not_open_is_told_to_those_that_worked),
     ("a_session_is_told_of_a_lost_engine_where_it_worked", a_session_is_told_of_a_lost_engine_where_it_worked),
     ("those_that_worked_are_told_when_another_lets_the_engine_go", those_that_worked_are_told_when_another_lets_the_engine_go),
+    ("an_engine_has_time_to_finish_when_its_library_changes", an_engine_has_time_to_finish_when_its_library_changes),
+    ("a_request_made_as_the_engine_exits_waits_for_the_next_one", a_request_made_as_the_engine_exits_waits_for_the_next_one),
 ];
 
 /// What the stand-in engine put in a tool's answer.
@@ -200,4 +202,38 @@ fn those_that_worked_are_told_when_another_lets_the_engine_go() {
     echo(&mut b);
     // Whoever let it go knows.
     echo(&mut a);
+}
+
+/// A change of library asks the engine to exit, as every other stop does: one that is writing its
+/// catalog finishes first.
+fn an_engine_has_time_to_finish_when_its_library_changes() {
+    let hub = TestHub::new("an_engine_has_time_to_finish_when_its_library_changes");
+    hub.engines_tidy_up();
+    hub.add_app("fake");
+    let spain = library(&hub, "Spain");
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    a.tool("library_open", json!({ "path": spain }));
+    let on_spain = echo(&mut a)["pid"].as_u64().expect("a process id");
+    // What is asked meanwhile waits for the next engine.
+    let closing = a.request("tools/call", json!({ "name": "library_close", "arguments": {} }));
+    let mut b = hub.connect("fake");
+    b.initialize("client-b");
+    assert_eq!(a.answer(&closing)["result"]["isError"], false);
+    assert!(hub.tidied_up(on_spain), "it was ended before it had finished");
+    assert_eq!(echo(&mut a)["library"], Value::Null);
+}
+
+/// An engine that has closed its output takes nothing more, but it may take seconds to go.
+fn a_request_made_as_the_engine_exits_waits_for_the_next_one() {
+    let hub = TestHub::new("a_request_made_as_the_engine_exits_waits_for_the_next_one");
+    hub.add_app("fake");
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    a.tool("leave", json!({}));
+    thread::sleep(Duration::from_millis(300));
+    // Its documents went with it; then the next engine answers.
+    assert!(told(&mut a).starts_with("The fake engine exited on its own"));
+    echo(&mut a);
+    assert_eq!(hub.engine_starts().len(), 2);
 }

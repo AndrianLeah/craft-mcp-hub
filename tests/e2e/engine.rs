@@ -17,15 +17,18 @@
 //! until it is ended (this test program again, with `SLEEP_VAR` set), as an engine may start
 //! helpers, and writes it down as `{"child": pid, "of": its own pid}`. With one named `deaf`, it
 //! doesn't exit when its input closes, as an engine that hangs wouldn't. With one named `mute`, it
-//! never answers `initialize`, as an engine that hangs at start. With one named `silent-help`, it
+//! never answers `initialize`, as an engine that hangs at start. With one named `tidy`, it takes half
+//! a second once its input has closed, as an engine that saves on its way out, and then writes its
+//! process id down in a file with the extension `tidied`. With one named `silent-help`, it
 //! doesn't answer `--help` either, as a tool an antivirus holds up right after an update.
 //!
 //! A library with a file named `in-use` in it is another program's: started on it, the engine says
 //! so and exits.
 //!
-//! One more tool, not listed: `ask` puts a request to its client (`method`, with `params`) and
+//! Not listed: `ask` puts a request to its client (`method`, with `params`) and
 //! answers with the client's answer, as an engine asks for a model's answer (sampling), a question
-//! to the person (elicitation) or the folders it may use.
+//! to the person (elicitation) or the folders it may use. `leave`, not listed either, answers, then
+//! closes the engine's output at once and exits two seconds later.
 //!
 //! Started with `mcp --attach PORT`, it is attached to a desktop app instead, as FigCraft's tool
 //! is: it ends at once when nothing listens on the port, and when the app goes away later. Started
@@ -165,6 +168,11 @@ pub fn run(record: PathBuf) -> ExitCode {
             engine.handle(&message);
         }
     }
+    if record.with_extension("tidy").exists() {
+        thread::sleep(Duration::from_millis(500));
+        let tidied = OpenOptions::new().create(true).append(true).open(record.with_extension("tidied"));
+        let _ = tidied.and_then(|mut file| writeln!(file, "{}", std::process::id()));
+    }
     if record.with_extension("deaf").exists() {
         eprintln!("fake-engine: input closed, staying anyway");
         sleep_forever();
@@ -185,6 +193,22 @@ fn start_child(record: &std::path::Path) {
     if let Ok(child) = started {
         let line = json!({ "child": child.id(), "of": std::process::id() });
         let _ = OpenOptions::new().append(true).open(record).and_then(|mut file| file.write_all(format!("{line}\n").as_bytes()));
+    }
+}
+
+/// Closes this program's output for good, as it is once a program has ended.
+fn close_output() {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        // SAFETY: nothing writes to it from here on: the engine only waits to exit.
+        drop(unsafe { OwnedHandle::from_raw_handle(std::io::stdout().as_raw_handle()) });
+    }
+    #[cfg(unix)]
+    {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        // SAFETY: as above.
+        drop(unsafe { OwnedFd::from_raw_fd(std::io::stdout().as_raw_fd()) });
     }
 }
 
@@ -403,6 +427,12 @@ impl Engine {
             "crash" => {
                 eprintln!("fake-engine: crashing, as asked");
                 std::process::exit(3);
+            }
+            "leave" => {
+                answer(&id, self.reply(&id, "leaving"));
+                close_output();
+                thread::sleep(Duration::from_secs(2));
+                std::process::exit(0);
             }
             "ask" => {
                 self.asked += 1;

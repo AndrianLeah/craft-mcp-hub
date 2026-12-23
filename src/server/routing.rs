@@ -18,12 +18,20 @@ impl Workspace {
                     }
                     let init = message.get("result").and_then(Value::as_object).cloned().unwrap_or_default();
                     let label = rpc::server_label(&init);
+                    // Not one that was asked to exit as it came up.
+                    let expected = |engine: &Engine| engine.state == EngineState::Starting && engine.ending.is_none();
+                    if !expected(&lock(&self.engine)) {
+                        return;
+                    }
                     self.send_to_engine(&initialized().to_string());
                     if self.common.spec.live.is_some() {
                         self.remember_engine(&init);
                     }
                     {
                         let mut engine = lock(&self.engine);
+                        if !expected(&engine) {
+                            return;
+                        }
                         engine.init = Some(init);
                         engine.state = EngineState::Ready;
                         engine.last_error.clear();

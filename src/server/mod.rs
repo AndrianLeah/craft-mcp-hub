@@ -38,6 +38,7 @@ mod engine;
 mod idle;
 use crate::{files, orphans, proc, timefmt, token, VERSION};
 use client::*;
+use engine::*;
 use idle::*;
 mod tools;
 use serde_json::{json, Map, Value};
@@ -212,6 +213,8 @@ struct Engine {
     stderr_tail: VecDeque<String>,
     /// The library the engine has open; `None` is an empty, temporary session.
     library: Option<String>,
+    /// What comes next, once the engine is being stopped on purpose.
+    ending: Option<Ending>,
     /// What became of the engine before this one, for the sessions that worked in it: see
     /// [`Client::take_loss`].
     gone: String,
@@ -267,14 +270,13 @@ struct Workspace {
     next_id: AtomicU64,
     /// The engine's requests waiting on a session's answer, by the id the session was given.
     asked: Mutex<HashMap<u64, Asked>>,
-    switching: AtomicBool,
-    /// The engine is being stopped for being idle, so its exit is not a failure.
-    idling: AtomicBool,
     /// A live server's engine with the agent link was started while no window accepted agents:
     /// some tools then work without a window for their whole run, so it is started again once one
     /// does.
     without_window: AtomicBool,
+    /// Held by whoever stops or restarts the engine, so that they take turns.
     switch_gate: Mutex<()>,
+    /// Whether an engine at rest is to start.
     wake: Mutex<bool>,
     wake_changed: Condvar,
 }
@@ -452,6 +454,7 @@ impl Workspace {
                 last_error: String::new(),
                 stderr_tail: VecDeque::new(),
                 library: None,
+                ending: None,
                 gone: String::new(),
             }),
             engine_changed: Condvar::new(),
@@ -461,8 +464,6 @@ impl Workspace {
             pending: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(0),
             asked: Mutex::new(HashMap::new()),
-            switching: AtomicBool::new(false),
-            idling: AtomicBool::new(false),
             without_window: AtomicBool::new(false),
             switch_gate: Mutex::new(()),
             wake: Mutex::new(false),
@@ -601,24 +602,12 @@ impl Server {
     /// closed), then ended after `grace`. The server is stopping.
     fn stop_engines(&self, grace: Duration) {
         self.common.stopping.store(true, Ordering::Relaxed);
-        let workspaces = self.workspaces();
-        for workspace in &workspaces {
-            lock(&workspace.engine).state = EngineState::Stopped;
-            *lock(&workspace.engine_in) = None;
-            workspace.engine_changed.notify_all();
-        }
-        let deadline = Instant::now() + grace;
-        while workspaces.iter().any(|workspace| lock(&workspace.child).is_some()) && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(20));
-        }
-        for workspace in &workspaces {
-            workspace.kill_engine();
-        }
-        // Until each tree has ended: an engine loop may be ending one right now.
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while workspaces.iter().any(|workspace| lock(&workspace.child).is_some()) && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(20));
-        }
+        // All at once: they have the same time to exit.
+        thread::scope(|scope| {
+            for workspace in self.workspaces() {
+                scope.spawn(move || workspace.finish_stop(workspace.begin_end(), grace));
+            }
+        });
     }
 
     /// Waits for SIGTERM, SIGINT or SIGHUP (the system logging out, `kill`, a terminal closing),
@@ -677,7 +666,7 @@ impl Server {
             return false;
         }
         let shared = &self.shared;
-        if shared.in_flight() > 0 || shared.switching.load(Ordering::Relaxed) {
+        if shared.in_flight() > 0 {
             return false;
         }
         let engine = lock(&shared.engine);
@@ -707,22 +696,19 @@ impl Server {
                     Err(why) => self.common.log.write(&format!("Could not update the engine's program (the current one keeps working): {why}")),
                 }
             }
-            if waiting {
-                let busy = self.shared.in_flight() > 0 || self.shared.switching.load(Ordering::Relaxed);
-                if self.shared.sessions() == 0 && !busy {
-                    let _one_at_a_time = lock(&self.shared.switch_gate);
-                    if lock(&self.shared.engine).state == EngineState::Idle {
-                        // Nothing to restart: whatever starts it next starts the updated program.
-                        self.common.log.write("The engine is stopped while idle: the next request starts it on the updated program");
-                    } else {
-                        self.common.log.write("Restarting the engine on the updated program");
-                        match self.shared.restart_engine(self.shared.gone("was started again on a newer version of its program")) {
-                            Ok(()) => self.common.log.write("The engine runs the updated program"),
-                            Err(why) => self.common.log.write(&format!("The engine did not restart on the updated program: {why}")),
-                        }
+            if waiting && self.shared.sessions() == 0 && self.shared.in_flight() == 0 {
+                let _one_at_a_time = lock(&self.shared.switch_gate);
+                if lock(&self.shared.engine).state == EngineState::Idle {
+                    // Nothing to restart: whatever starts it next starts the updated program.
+                    self.common.log.write("The engine is stopped while idle: the next request starts it on the updated program");
+                } else {
+                    self.common.log.write("Restarting the engine on the updated program");
+                    match self.shared.restart_engine(self.shared.gone("was started again on a newer version of its program")) {
+                        Ok(()) => self.common.log.write("The engine runs the updated program"),
+                        Err(why) => self.common.log.write(&format!("The engine did not restart on the updated program: {why}")),
                     }
-                    waiting = false;
                 }
+                waiting = false;
             }
             thread::sleep(if waiting { timing.idle_check } else { timing.every });
         }
