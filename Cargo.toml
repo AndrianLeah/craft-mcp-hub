@@ -64,6 +64,11 @@ libc = "0.2"
 # Puts the icon and version details into the Windows programs.
 winresource = "0.1"
 
+# What the hub uses is built optimised for the tests too: the panel's draw hundreds of windows
+# with egui, which takes five times longer without. The hub's own code stays quick to build.
+[profile.dev.package."*"]
+opt-level = 2
+
 [profile.release]
 lto = true
 codegen-units = 1
