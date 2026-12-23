@@ -303,6 +303,7 @@ fn an_app_turned_off_as_a_chat_opens_stays_off() {
     // The chat hears who is on the port only once the app is out of the client, the server ends later still.
     let between = Between::before(&hub, port, Duration::from_millis(4500));
     let _chat = hub.connect("fake");
+    wait_for("the chat to look for its server", || (!between.ends.lock().unwrap().is_empty()).then_some(()));
     hub.run(&["off", "fake"]);
     drop(between);
     let said = || Some(log(&hub, "fake-client")).filter(|said| said.contains("starting it") || said.contains("The server is gone: closing"));
