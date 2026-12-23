@@ -10,7 +10,7 @@ impl Workspace {
         match (id, method) {
             // An answer: to our own initialize, or to a session's request.
             (Some(id), None) => {
-                if id == "hub-init" {
+                if id == ENGINE_INIT_ID {
                     if let Some(error) = message.get("error") {
                         *lock(&self.exit_note) = Some(format!("The engine refused to initialize: {error}"));
                         self.kill_engine();
@@ -18,7 +18,7 @@ impl Workspace {
                     }
                     let init = message.get("result").and_then(Value::as_object).cloned().unwrap_or_default();
                     let label = rpc::server_label(&init);
-                    self.send_to_engine(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }).to_string());
+                    self.send_to_engine(&initialized().to_string());
                     if self.common.spec.live.is_some() {
                         self.remember_engine(&init);
                     }
@@ -37,7 +37,7 @@ impl Workspace {
                     self.log(&format!("Engine ready: {label}"));
                     return;
                 }
-                if let Some(method) = id.as_str().and_then(|id| id.strip_prefix("hub-list:")) {
+                if let Some(method) = listed(&id) {
                     if let Some(result) = message.get("result") {
                         self.remember_list(method, result.clone());
                     }
@@ -116,13 +116,13 @@ impl Workspace {
         };
         let client = match client {
             Ok(Some(client)) => client,
-            Ok(None) => return refuse(-32000, &route::Unrouted::Finished.message()),
-            Err(why) => return refuse(-32000, &why.message()),
+            Ok(None) => return refuse(rpc::FAILED, &route::Unrouted::Finished.message()),
+            Err(why) => return refuse(rpc::FAILED, &why.message()),
         };
         let session = format!("session {} ({})", client.id, lock(&client.name));
         if let Some(capability) = route::needed_capability(method) {
             if !route::declares(&lock(&client.capabilities), capability) {
-                return refuse(-32601, &format!("The AI client {session} this request is for did not declare {capability} when it connected"));
+                return refuse(rpc::NO_METHOD, &format!("The AI client {session} this request is for did not declare {capability} when it connected"));
             }
         }
         let n = self.common.next_asked.fetch_add(1, Ordering::Relaxed) + 1;
@@ -130,7 +130,7 @@ impl Workspace {
             let mut asked = lock(&self.asked);
             if !client.connected.load(Ordering::Relaxed) {
                 drop(asked);
-                return refuse(-32000, &format!("The AI client {session} this request is for has disconnected"));
+                return refuse(rpc::FAILED, &format!("The AI client {session} this request is for has disconnected"));
             }
             asked.insert(n, Asked { client: client.clone(), engine_id });
         }
@@ -192,7 +192,7 @@ impl Workspace {
     pub(super) fn forward(&self, client: &Arc<Client>, id: Value, mut message: Map<String, Value>, add_tools: bool) -> bool {
         // A request that arrives while the engine starts (or is woken from idle) waits for it.
         if let Err(why) = self.wait_ready(START_TIMEOUT) {
-            client.send_value(&rpc::error(&id, -32000, &why));
+            client.send_value(&rpc::error(&id, rpc::FAILED, &why));
             return false;
         }
         let n = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
@@ -207,7 +207,7 @@ impl Workspace {
         message.insert("id".to_string(), json!(n));
         if !self.send_to_engine(&Value::Object(message).to_string()) {
             lock(&self.pending).remove(&n);
-            client.send_value(&rpc::error(&id, -32000, &format!("The {} engine is not answering", self.common.spec.app)));
+            client.send_value(&rpc::error(&id, rpc::FAILED, &format!("The {} engine is not answering", self.common.spec.app)));
         }
         true
     }
@@ -229,7 +229,7 @@ impl Workspace {
             });
         }
         for engine_id in unanswered {
-            self.send_to_engine(&rpc::error(&engine_id, -32000, "The AI client session this request was put to has disconnected").to_string());
+            self.send_to_engine(&rpc::error(&engine_id, rpc::FAILED, "The AI client session this request was put to has disconnected").to_string());
         }
     }
 }

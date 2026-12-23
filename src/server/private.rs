@@ -182,7 +182,7 @@ impl Server {
             from
         };
         // The bridge keeps it, to put the session back in it after the server restarts.
-        client.send_value(&json!({ "jsonrpc": "2.0", "method": "hub/workspace", "params": { "name": to.name } }));
+        client.send_value(&json!({ "jsonrpc": "2.0", "method": HubMethod::Workspace.as_str(), "params": { "name": to.name } }));
         // The quiet times start again: the one the session left may now have nobody.
         from.touch();
         to.touch();

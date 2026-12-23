@@ -21,6 +21,13 @@ pub fn line_text(mut buf: Vec<u8>) -> String {
     String::from_utf8_lossy(&buf).into_owned()
 }
 
+/// The request failed (the first of the codes JSON-RPC leaves to servers).
+pub const FAILED: i64 = -32000;
+/// There is no such method, or whoever was asked can't do it.
+pub const NO_METHOD: i64 = -32601;
+/// The line isn't JSON.
+pub const NOT_JSON: i64 = -32700;
+
 pub fn result(id: &Value, result: Value) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "result": result })
 }

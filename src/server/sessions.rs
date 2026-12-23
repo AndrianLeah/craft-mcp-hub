@@ -48,9 +48,9 @@ impl Server {
         let _ = reader.get_ref().set_read_timeout(Some(Duration::from_secs(5)));
         // Read with a size limit: whoever hasn't shown the token yet can't make us buffer more than this.
         let hello = read_line(&mut (&mut reader).take(HELLO_LIMIT)).and_then(|line| serde_json::from_str::<Value>(&line).ok());
-        let allowed = hello.is_some_and(|h| h.get("hub") == Some(&json!("hello")) && h.get("token").and_then(Value::as_str).is_some_and(token::matches));
+        let allowed = hello.as_ref().and_then(protocol::token_of).is_some_and(token::matches);
         if !allowed {
-            let _ = (&stream).write_all(b"{\"hub\":\"denied\"}\n");
+            let _ = (&stream).write_all(format!("{}\n", protocol::DENIED).as_bytes());
             // A client may send its next line before it reads the refusal. Arriving after the
             // connection is closed, that line is answered with a reset, and Windows then drops the
             // refusal the client hadn't read yet: the client would blame "another program". So the
@@ -105,7 +105,7 @@ impl Server {
                         }
                     }
                 }
-                _ => client.send_value(&rpc::error(&Value::Null, -32700, "Invalid JSON")),
+                _ => client.send_value(&rpc::error(&Value::Null, rpc::NOT_JSON, "Invalid JSON")),
             }
         }
 
@@ -142,8 +142,8 @@ impl Server {
             let _ = self.workspaces().iter().any(|workspace| workspace.answer_engine(client, &message));
             return;
         };
-        if let Some(own) = method.strip_prefix("hub/") {
-            self.handle_own(client, id, own, message.get("params"));
+        if method.starts_with(HubMethod::PREFIX) {
+            self.handle_own(client, id, &method, message.get("params"));
             return;
         }
         // Only work counts as use, for the engine's idle stop: a session connecting, its requests,
@@ -155,7 +155,7 @@ impl Server {
                 return self.initialize_client(client, id, &message);
             }
             // The engine's roots are the hub's, not any one session's.
-            "notifications/initialized" | "notifications/roots/list_changed" => return,
+            INITIALIZED | "notifications/roots/list_changed" => return,
             "notifications/cancelled" => {
                 workspace.touch();
                 let _ = self.workspaces().iter().any(|workspace| workspace.cancel(client, &message));
@@ -176,7 +176,7 @@ impl Server {
         // it, as it answers `initialize`: it would otherwise wake the engine, or open a live
         // server's app, for every client that starts.
         if method == "server/discover" {
-            client.send_value(&rpc::error(&id, -32601, "Method not found: server/discover. This server speaks MCP through initialize."));
+            client.send_value(&rpc::error(&id, rpc::NO_METHOD, "Method not found: server/discover. This server speaks MCP through initialize."));
             return;
         }
         workspace.touch();
@@ -240,14 +240,14 @@ impl Server {
                         let (server, client, workspace) = (self.clone(), client.clone(), workspace.clone());
                         thread::spawn(move || {
                             if let Err(why) = server.ask_to_let_agents_in(&client) {
-                                client.send_value(&rpc::error(&id, -32000, &why));
+                                client.send_value(&rpc::error(&id, rpc::FAILED, &why));
                                 return;
                             }
                             server.forward_work(&client, &workspace, id, message, &method, first_page);
                         });
                         return;
                     }
-                    client.send_value(&rpc::error(&id, -32000, &why));
+                    client.send_value(&rpc::error(&id, rpc::FAILED, &why));
                     return;
                 }
             }
@@ -288,14 +288,14 @@ impl Server {
                 Ok(engine) => engine.init.clone().unwrap_or_default(),
                 Err(why) => {
                     self.common.log.write(&format!("Session {} refused. {why}", client.id));
-                    client.send_value(&rpc::error(&id, -32000, &why));
+                    client.send_value(&rpc::error(&id, rpc::FAILED, &why));
                     return;
                 }
             }
         };
         let asked = params.and_then(|p| p.get("protocolVersion")).and_then(Value::as_str);
         let offered = reply.get("protocolVersion").and_then(Value::as_str).unwrap_or("");
-        if let Some(asked) = asked.filter(|asked| PROTOCOL_VERSIONS.contains(asked) && *asked < offered) {
+        if let Some(asked) = asked.filter(|asked| MCP_VERSIONS.contains(asked) && *asked < offered) {
             reply.insert("protocolVersion".to_string(), json!(asked));
         }
         if let Some(capabilities) = reply.get_mut("capabilities").and_then(Value::as_object_mut) {
@@ -336,11 +336,11 @@ impl Server {
 
     pub(super) fn handle_own(self: &Arc<Self>, client: &Arc<Client>, id: Option<Value>, method: &str, params: Option<&Value>) {
         let id = id.unwrap_or(Value::Null);
-        match method {
-            "status" => client.send_value(&rpc::result(&id, self.status())),
-            "workspace" => client.send_value(&rpc::result(&id, self.rejoin(client, params))),
+        match HubMethod::parse(method) {
+            Some(HubMethod::Status) => client.send_value(&rpc::result(&id, self.status())),
+            Some(HubMethod::Workspace) => client.send_value(&rpc::result(&id, self.rejoin(client, params))),
             // The desktop app wants the library: whichever engine has it lets it go.
-            "closeLibrary" => {
+            Some(HubMethod::CloseLibrary) => {
                 let mut outcome = Ok(());
                 for workspace in self.workspaces() {
                     let open = lock(&workspace.engine).library.is_some();
@@ -350,7 +350,7 @@ impl Server {
                 }
                 client.send_value(&rpc::result(&id, json!({ "ok": outcome.is_ok(), "error": outcome.err() })));
             }
-            "shutdown" => {
+            Some(HubMethod::Shutdown) => {
                 client.send_value(&rpc::result(&id, json!({ "stopping": true })));
                 self.common.log.write("Shutdown requested");
                 self.stop_engines(SHUTDOWN_GRACE);
@@ -359,7 +359,10 @@ impl Server {
                     std::process::exit(0);
                 });
             }
-            _ => client.send_value(&rpc::error(&id, -32601, &format!("Unknown hub method: {method}"))),
+            None => {
+                let name = method.strip_prefix(HubMethod::PREFIX).unwrap_or(method);
+                client.send_value(&rpc::error(&id, rpc::NO_METHOD, &format!("Unknown hub method: {name}")));
+            }
         }
     }
 

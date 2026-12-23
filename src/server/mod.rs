@@ -27,6 +27,7 @@
 use crate::control::{self, Probe};
 use crate::logger::Logger;
 use crate::paths::{inside, same_path, same_place, trim_path};
+use crate::protocol::{self, ask_id, initialized, list_id, listed, HubMethod, ENGINE_INIT_ID, INITIALIZED, MCP_VERSION, MCP_VERSIONS, ONCE, SHARED};
 use crate::route;
 use crate::rpc::{self, clip, read_line};
 use crate::sync::lock;
@@ -158,10 +159,6 @@ const START_TIMEOUT: Duration = Duration::from_secs(25);
 /// use it to be told (see `busy_notice`).
 const BUSY_WINDOW: Duration = Duration::from_secs(2 * 60);
 
-/// The MCP versions a session may ask for: one older than the engine's gets its own back (they
-/// are dates, so they compare as text).
-const PROTOCOL_VERSIONS: [&str; 3] = ["2024-11-05", "2025-03-26", "2025-06-18"];
-
 /// How many lines may wait for a session that doesn't read them before it is disconnected.
 const SESSION_QUEUE: usize = 1024;
 
@@ -188,9 +185,6 @@ const EXIT_GRACE: Duration = Duration::from_secs(5);
 /// How long engines asked to exit have when the server itself stops (turned off, restarted, a
 /// signal): shorter, as someone is waiting.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
-
-/// The workspace every session starts in: the engine they all share.
-const SHARED: &str = "shared";
 
 /// How long a private workspace may have no session before it ends, when engines are never stopped
 /// for being idle.
@@ -318,10 +312,6 @@ struct Common {
     /// A live server's: what its engine answered last time.
     cache: Mutex<Cache>,
 }
-
-/// How the notice that another session is working ends: it comes once per session, and a check of
-/// the hub's own sends its call again after it.
-pub const ONCE: &str = "this notice comes only once";
 
 /// An engine, and what is under way with it: the requests sent to it and those it put to sessions.
 /// The server's own is [`SHARED`]; a session can open a private one, which ends some time after

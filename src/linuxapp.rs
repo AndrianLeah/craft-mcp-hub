@@ -7,8 +7,7 @@
 //! takes the same name as its app id (Wayland) and class (X11): that is how the desktop knows the
 //! window belongs to the entry, and shows the entry's icon for it.
 
-use crate::macapp::APP_NAME;
-use crate::{paths, proc};
+use crate::{paths, proc, APP_NAME};
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};

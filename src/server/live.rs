@@ -112,7 +112,7 @@ impl Workspace {
         self.save_cache();
         for (method, capability, _) in LISTS {
             if declared.contains_key(capability) {
-                self.send_to_engine(&json!({ "jsonrpc": "2.0", "id": format!("hub-list:{method}"), "method": method, "params": {} }).to_string());
+                self.send_to_engine(&json!({ "jsonrpc": "2.0", "id": list_id(method), "method": method, "params": {} }).to_string());
             }
         }
     }
@@ -168,7 +168,7 @@ impl Server {
             live.name
         );
         let init = json!({
-            "protocolVersion": "2025-06-18",
+            "protocolVersion": MCP_VERSION,
             "capabilities": { "tools": { "listChanged": true } },
             "serverInfo": { "name": self.common.spec.app, "version": VERSION },
             "instructions": instructions,
@@ -322,7 +322,7 @@ impl Server {
     pub(super) fn ask_to_let_agents_in(&self, client: &Client) -> Result<(), String> {
         let live = self.common.spec.live.as_ref().expect("a live server");
         let name = &live.name;
-        let id = format!("hub-ask-{}", self.next_ask.fetch_add(1, Ordering::SeqCst) + 1);
+        let id = ask_id(self.next_ask.fetch_add(1, Ordering::SeqCst) + 1);
         let (answered, answer) = mpsc::channel();
         lock(&self.own_asks).insert(id.clone(), answered);
         self.common.log.write(&format!("Asking session {} to let agents use {name}'s window", client.id));

@@ -226,7 +226,7 @@ pub fn hub_exe() -> PathBuf {
 /// named after the app.
 pub fn panel_exe() -> PathBuf {
     let panel = sibling("crafthub-panel");
-    let in_app = panel.with_file_name(crate::macapp::APP_NAME);
+    let in_app = panel.with_file_name(crate::APP_NAME);
     if cfg!(target_os = "macos") && !panel.is_file() && in_app.is_file() {
         in_app
     } else {

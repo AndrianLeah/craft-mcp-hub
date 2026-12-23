@@ -1,9 +1,10 @@
 //! Talking to a hub server from outside: is it up, what is it doing, start it, stop it.
 
+use crate::protocol::{self, HubMethod, MCP_VERSION, ONCE};
 use crate::rpc::read_line;
-use crate::{logger, paths, proc, rpc, token};
+use crate::{logger, paths, proc, rpc, token, VERSION};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::io::{BufReader, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::thread;
@@ -140,9 +141,13 @@ impl Conn {
     /// Connects to the server on the port and presents the hub token.
     pub fn open(port: u16, timeout: Duration) -> Option<Conn> {
         let stream = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), timeout).ok()?;
+        let mut conn = Conn::over(stream)?;
+        conn.send_line(&protocol::hello(token::get()).to_string()).then_some(conn)
+    }
+
+    fn over(stream: TcpStream) -> Option<Conn> {
         let _ = stream.set_nodelay(true);
-        let mut conn = Conn { reader: BufReader::new(stream.try_clone().ok()?), stream };
-        conn.send_line(&json!({ "hub": "hello", "token": token::get(), "v": 1 }).to_string()).then_some(conn)
+        Some(Conn { reader: BufReader::new(stream.try_clone().ok()?), stream })
     }
 
     pub fn send_line(&mut self, line: &str) -> bool {
@@ -163,7 +168,7 @@ impl Conn {
     }
 
     /// Sends a request and returns its answer, skipping anything else that arrives meanwhile.
-    /// `None` when no answer comes in time. A refused token comes back as `{"hub":"denied"}`.
+    /// `None` when no answer comes in time. A refused token comes back as [`protocol::DENIED`].
     pub fn call(&mut self, id: &str, method: &str, params: Option<Value>, timeout: Duration) -> Option<Value> {
         let mut request = json!({ "jsonrpc": "2.0", "id": id, "method": method });
         if let Some(params) = params {
@@ -188,6 +193,22 @@ impl Conn {
         let _ = self.reader.get_ref().set_read_timeout(None);
         answer
     }
+
+    /// Begins as a client session does: `initialize`, whose result it returns, then the word that
+    /// it was heard.
+    fn handshake(&mut self) -> Result<Map<String, Value>, String> {
+        let params = json!({ "protocolVersion": MCP_VERSION, "capabilities": {}, "clientInfo": { "name": "crafthub-check", "version": VERSION } });
+        let answer = self.call("check-1", "initialize", Some(params), Duration::from_secs(30)).ok_or("no answer to initialize")?;
+        if protocol::is_denied(&answer) {
+            return Err("the server refused the hub token".to_string());
+        }
+        if let Some(why) = failure(&answer) {
+            return Err(why);
+        }
+        let Some(init) = answer.get("result").and_then(Value::as_object) else { return Err("no answer to initialize".to_string()) };
+        self.send_line(&protocol::initialized().to_string());
+        Ok(init.clone())
+    }
 }
 
 /// What is on the port.
@@ -206,10 +227,8 @@ pub fn status(port: u16) -> Probe {
         conn = Conn::open(port, Duration::from_millis(700));
     }
     let Some(mut conn) = conn else { return Probe::Foreign("a program that does not answer".to_string()) };
-    match conn.call("hub-status", "hub/status", None, Duration::from_secs(3)) {
-        Some(answer) if answer.get("hub") == Some(&json!("denied")) => {
-            Probe::Foreign("a hub server started from another hub folder (its token differs)".to_string())
-        }
+    match conn.call("hub-status", HubMethod::Status.as_str(), None, Duration::from_secs(3)) {
+        Some(answer) if protocol::is_denied(&answer) => Probe::Foreign("a hub server started from another hub folder (its token differs)".to_string()),
         Some(answer) => match answer.get("result").cloned().and_then(|r| serde_json::from_value::<Status>(r).ok()) {
             Some(status) if !status.app.is_empty() => Probe::Up(Box::new(status)),
             _ => Probe::Foreign("another program".to_string()),
@@ -262,7 +281,7 @@ pub fn shutdown(port: u16, app: &str) -> bool {
         return false;
     }
     if let Some(mut conn) = Conn::open(port, Duration::from_millis(700)) {
-        conn.call("hub-stop", "hub/shutdown", None, Duration::from_secs(3));
+        conn.call("hub-stop", HubMethod::Shutdown.as_str(), None, Duration::from_secs(3));
     }
     let deadline = Instant::now() + Duration::from_secs(5);
     while port_in_use(port) && Instant::now() < deadline {
@@ -280,7 +299,7 @@ pub fn close_library(port: u16) -> Result<(), String> {
         return Ok(());
     }
     let mut conn = Conn::open(port, Duration::from_secs(1)).ok_or("the server does not answer")?;
-    let answer = conn.call("hub-close", "hub/closeLibrary", None, Duration::from_secs(100)).ok_or("no answer from the server")?;
+    let answer = conn.call("hub-close", HubMethod::CloseLibrary.as_str(), None, Duration::from_secs(100)).ok_or("no answer from the server")?;
     let result = answer.get("result").ok_or("the server refused the request")?;
     if result.get("ok").and_then(Value::as_bool) == Some(true) {
         Ok(())
@@ -301,20 +320,7 @@ pub struct CheckOk {
 /// the tools.
 pub fn check(port: u16) -> Result<CheckOk, String> {
     let started = Instant::now();
-    if !port_in_use(port) {
-        return Err(format!("no server is running on port {port}"));
-    }
-    let mut conn = Conn::open(port, Duration::from_secs(1)).ok_or_else(|| format!("the program on port {port} does not answer"))?;
-    let failure = |answer: &Value| answer.get("error").map(|e| e.get("message").and_then(Value::as_str).unwrap_or("error").to_string());
-    let params = json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "crafthub-check", "version": crate::VERSION } });
-    let init = conn.call("check-1", "initialize", Some(params), Duration::from_secs(30)).ok_or("no answer to initialize")?;
-    if init.get("hub").is_some() {
-        return Err("the server refused the hub token".to_string());
-    }
-    if let Some(why) = failure(&init) {
-        return Err(why);
-    }
-    conn.send_line(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }).to_string());
+    let (mut conn, init) = checking(port)?;
     let tools = conn.call("check-2", "tools/list", Some(json!({})), Duration::from_secs(30)).ok_or("no answer to tools/list")?;
     if let Some(why) = failure(&tools) {
         return Err(why);
@@ -324,23 +330,20 @@ pub fn check(port: u16) -> Result<CheckOk, String> {
         tools: listed.len(),
         names: listed.iter().filter_map(|tool| tool.get("name").and_then(Value::as_str).map(String::from)).collect(),
         millis: started.elapsed().as_millis(),
-        server: init.get("result").and_then(Value::as_object).map(rpc::server_label).unwrap_or_default(),
+        server: rpc::server_label(&init),
     })
 }
 
 /// One call of a tool that takes no arguments through the server, as a session would make it: for
 /// a live server, one that reaches the open app. The tool's text, or why it failed.
 pub fn call_tool(port: u16, tool: &str) -> Result<String, String> {
-    let mut conn = Conn::open(port, Duration::from_secs(1)).ok_or_else(|| format!("the program on port {port} does not answer"))?;
-    let params = json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "crafthub-check", "version": crate::VERSION } });
-    conn.call("call-1", "initialize", Some(params), Duration::from_secs(30)).ok_or("no answer to initialize")?;
-    conn.send_line(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }).to_string());
+    let (mut conn, _) = checking(port)?;
     let mut call = |id: &str| -> Result<String, String> {
         let answer = conn
             .call(id, "tools/call", Some(json!({ "name": tool, "arguments": {} })), Duration::from_secs(60))
             .ok_or_else(|| format!("no answer to {tool}"))?;
-        if let Some(error) = answer.get("error") {
-            return Err(error.get("message").and_then(Value::as_str).unwrap_or("error").to_string());
+        if let Some(why) = failure(&answer) {
+            return Err(why);
         }
         let result = answer.get("result").cloned().unwrap_or_default();
         let text: Vec<&str> =
@@ -353,7 +356,71 @@ pub fn call_tool(port: u16, tool: &str) -> Result<String, String> {
     };
     match call("call-2") {
         // Another session is working: told once, and the check is no work of a person's.
-        Err(why) if why.contains(crate::server::ONCE) => call("call-3"),
+        Err(why) if why.contains(ONCE) => call("call-3"),
         answered => answered,
+    }
+}
+
+/// A connection for one of the hub's own checks, once the server has answered its `initialize`,
+/// with that answer.
+fn checking(port: u16) -> Result<(Conn, Map<String, Value>), String> {
+    if !port_in_use(port) {
+        return Err(format!("no server is running on port {port}"));
+    }
+    let mut conn = Conn::open(port, Duration::from_secs(1)).ok_or_else(|| format!("the program on port {port} does not answer"))?;
+    let init = conn.handshake()?;
+    Ok((conn, init))
+}
+
+/// What an answer says went wrong, when it is an error.
+fn failure(answer: &Value) -> Option<String> {
+    answer.get("error").map(|error| error.get("message").and_then(Value::as_str).unwrap_or("error").to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    /// A connection to a server that takes one line at a time and answers each with the next of
+    /// `answers` (none: it says nothing), then closes. The lines it was sent come back.
+    fn server(answers: &[Option<Value>]) -> (Conn, mpsc::Receiver<Value>) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (sent, lines) = mpsc::channel();
+        let answers = answers.to_vec();
+        thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            for answer in answers {
+                let Some(line) = read_line(&mut reader) else { return };
+                let _ = sent.send(serde_json::from_str(&line).unwrap());
+                if let Some(answer) = answer {
+                    (&stream).write_all(format!("{answer}\n").as_bytes()).unwrap();
+                }
+            }
+        });
+        (Conn::over(stream).unwrap(), lines)
+    }
+
+    #[test]
+    fn a_check_of_the_hubs_own_begins_as_a_session_does() {
+        let init = json!({ "protocolVersion": "2025-06-18", "serverInfo": { "name": "wordcraft", "version": "1.2" } });
+        let (mut conn, lines) = server(&[Some(json!({ "jsonrpc": "2.0", "id": "check-1", "result": init })), None]);
+        assert_eq!(conn.handshake().map(|init| rpc::server_label(&init)), Ok("wordcraft 1.2".to_string()));
+        let asked = lines.recv().unwrap();
+        assert_eq!((&asked["method"], &asked["params"]["protocolVersion"]), (&json!("initialize"), &json!("2025-06-18")));
+        assert_eq!(asked["params"]["clientInfo"]["name"], "crafthub-check");
+        assert_eq!(lines.recv().unwrap(), json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+    }
+
+    /// Whatever the check goes on to ask: calling a tool used to blame the tool.
+    #[test]
+    fn a_check_says_why_the_server_did_not_let_it_in() {
+        let said = |answer: Option<Value>| server(&[answer]).0.handshake().unwrap_err();
+        assert_eq!(said(Some(serde_json::from_str(protocol::DENIED).unwrap())), "the server refused the hub token");
+        let failed = json!({ "jsonrpc": "2.0", "id": "check-1", "error": { "code": -32000, "message": "The engine exited (code 3)" } });
+        assert_eq!(said(Some(failed)), "The engine exited (code 3)");
+        assert_eq!(said(None), "no answer to initialize");
     }
 }

@@ -695,10 +695,10 @@ fn install_app(link: Option<&std::path::Path>) -> bool {
     let installed = if cfg!(target_os = "linux") {
         match link {
             Some(_) => Err("--link is for the macOS app: on Linux the programs stay where they are.".to_string()),
-            None => linuxapp::install().map(|entry| format!("Installed {} (in the app menu as \"{}\").", entry.display(), macapp::APP_NAME)),
+            None => linuxapp::install().map(|entry| format!("Installed {} (in the app menu as \"{}\").", entry.display(), crafthub::APP_NAME)),
         }
     } else {
-        macapp::install(link).map(|bundle| format!("Installed {} (in Launchpad and Spotlight as \"{}\").", bundle.display(), macapp::APP_NAME))
+        macapp::install(link).map(|bundle| format!("Installed {} (in Launchpad and Spotlight as \"{}\").", bundle.display(), crafthub::APP_NAME))
     };
     report(installed)
 }

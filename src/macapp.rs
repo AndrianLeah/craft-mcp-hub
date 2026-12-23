@@ -6,11 +6,10 @@
 //! it, as the panel expects. `crafthub install-app --link <dir>` also points `<dir>/crafthub` and
 //! `<dir>/crafthub-panel` at them, so there is one copy of each and an update replaces both.
 
-use crate::{paths, proc, VERSION};
+use crate::{paths, proc, APP_NAME, VERSION};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const APP_NAME: &str = "Craft MCP Hub";
 const BUNDLE_ID: &str = "io.github.andrianleah.craft-mcp-hub";
 const ICON: &[u8] = include_bytes!("../assets/icons/macos/craft-mcp-hub.icns");
 /// Each program: its usual name, and its name inside the app.

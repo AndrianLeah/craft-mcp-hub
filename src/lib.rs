@@ -22,6 +22,7 @@ pub mod orphans;
 pub mod paths;
 pub mod proc;
 pub mod profiles;
+pub mod protocol;
 pub mod route;
 pub mod rpc;
 pub mod server;
@@ -33,3 +34,6 @@ pub mod uninstall;
 pub mod update_check;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The hub's name, as people see it.
+pub const APP_NAME: &str = "Craft MCP Hub";

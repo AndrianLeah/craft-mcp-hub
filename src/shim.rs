@@ -12,6 +12,7 @@ use crate::config::Config;
 use crate::control::{self, Conn};
 use crate::hub::Hub;
 use crate::logger::Logger;
+use crate::protocol::{self, HubMethod, SHARED};
 use crate::rpc;
 use crate::sync::lock;
 use serde::Deserialize;
@@ -124,7 +125,7 @@ impl Shim {
 
     fn answer_error(&self, id: &Value, why: &str) {
         lock(&self.pending).remove(&id.to_string());
-        self.to_client(&rpc::error(id, -32000, why).to_string());
+        self.to_client(&rpc::error(id, rpc::FAILED, why).to_string());
     }
 
     /// One line from the client, on to the server.
@@ -164,7 +165,7 @@ impl Shim {
             while let Some(line) = conn.read_line() {
                 let head = Head::of(&line);
                 // The server saying which workspace the session is in now: for the bridge only.
-                if head.id.is_none() && head.method.as_deref() == Some("hub/workspace") {
+                if head.id.is_none() && head.method.as_deref() == Some(HubMethod::Workspace.as_str()) {
                     self.keep_workspace(&line);
                     continue;
                 }
@@ -207,7 +208,7 @@ impl Shim {
     fn keep_workspace(&self, line: &str) {
         let said = serde_json::from_str::<Value>(line).ok();
         let name = said.as_ref().and_then(|said| said.get("params")).and_then(|params| params.get("name")).and_then(Value::as_str);
-        *lock(&self.workspace) = name.filter(|name| *name != "shared").map(str::to_owned);
+        *lock(&self.workspace) = name.filter(|name| *name != SHARED).map(str::to_owned);
     }
 
     /// Puts the session back in its private workspace on a server that has just restarted. The
@@ -215,11 +216,11 @@ impl Shim {
     fn rejoin(&self, conn: &mut Conn) {
         let Some(name) = lock(&self.workspace).clone() else { return };
         // As long as a private engine may take to start.
-        let answer = conn.call("hub-rejoin", "hub/workspace", Some(json!({ "name": name })), Duration::from_secs(60));
+        let answer = conn.call("hub-rejoin", HubMethod::Workspace.as_str(), Some(json!({ "name": name })), Duration::from_secs(60));
         match answer.as_ref().and_then(|answer| answer.get("result")).and_then(|result| result.get("workspace")).and_then(Value::as_str) {
             Some(now) => {
                 self.log.write(&format!("Back in workspace {now} (was in {name})"));
-                *lock(&self.workspace) = Some(now.to_string()).filter(|now| now != "shared");
+                *lock(&self.workspace) = Some(now.to_string()).filter(|now| now != SHARED);
             }
             None => {
                 self.log.write(&format!("Could not put the session back in workspace {name}: it is on the shared engine"));
@@ -266,7 +267,7 @@ impl Shim {
                 if !answer.is_some_and(|a| a.get("result").is_some()) {
                     continue;
                 }
-                conn.send_line(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }).to_string());
+                conn.send_line(&protocol::initialized().to_string());
             }
             self.rejoin(&mut conn);
             return Some(conn);

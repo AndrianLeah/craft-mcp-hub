@@ -296,9 +296,9 @@ impl Workspace {
 
         self.send_to_engine(
             &json!({
-                "jsonrpc": "2.0", "id": "hub-init", "method": "initialize",
+                "jsonrpc": "2.0", "id": ENGINE_INIT_ID, "method": "initialize",
                 "params": {
-                    "protocolVersion": "2025-06-18",
+                    "protocolVersion": MCP_VERSION,
                     "capabilities": route::hub_capabilities(),
                     "clientInfo": { "name": "craft-mcp-hub", "version": VERSION }
                 }
@@ -433,7 +433,7 @@ impl Workspace {
     pub(super) fn drop_pending(&self, why: &str) {
         let dropped: Vec<Pending> = lock(&self.pending).drain().map(|(_, pending)| pending).collect();
         for pending in dropped {
-            pending.client.send_value(&rpc::error(&pending.orig_id, -32000, why));
+            pending.client.send_value(&rpc::error(&pending.orig_id, rpc::FAILED, why));
         }
         // What the engine had asked the sessions is moot: nobody is left to take the answer.
         let moot: Vec<(u64, Asked)> = lock(&self.asked).drain().collect();
