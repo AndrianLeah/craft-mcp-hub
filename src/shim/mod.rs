@@ -165,6 +165,8 @@ impl Bridge {
                     return;
                 }
             }
+            // On this side too: a server that is stopping waits for that, to go once all it said is read.
+            drop(conn);
             let lost = lock(&self.session).lost();
             for line in lost {
                 self.to_client(&line);

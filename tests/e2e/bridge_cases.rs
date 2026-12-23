@@ -18,6 +18,7 @@ pub const ALL: &[Test] = &[
     ("a_chat_with_an_app_that_was_uninstalled_is_told_so_at_once", a_chat_with_an_app_that_was_uninstalled_is_told_so_at_once),
     ("an_engine_slow_to_start_ends_no_open_session", an_engine_slow_to_start_ends_no_open_session),
     ("a_server_too_busy_to_say_who_it_is_gets_its_sessions_back", a_server_too_busy_to_say_who_it_is_gets_its_sessions_back),
+    ("a_session_ends_a_connection_that_its_server_has_ended", a_session_ends_a_connection_that_its_server_has_ended),
     ("a_server_that_dies_is_started_again_for_a_client_set_up_by_hand", a_server_that_dies_is_started_again_for_a_client_set_up_by_hand),
     ("a_chat_hears_that_its_tools_may_have_changed_with_a_new_server", a_chat_hears_that_its_tools_may_have_changed_with_a_new_server),
 ];
@@ -171,6 +172,25 @@ fn a_server_too_busy_to_say_who_it_is_gets_its_sessions_back() {
     busy.store(true, Ordering::SeqCst);
     let lost = a.call("tools/call", json!({ "name": "crash" }));
     assert!(error_of(&lost).contains("lost during"), "{lost}");
+    echo_once_back(&mut a);
+}
+
+/// A server that is stopping waits for its sessions to have read all it sent them, which it knows
+/// by their ending the connection too. This one says who it is only then.
+fn a_session_ends_a_connection_that_its_server_has_ended() {
+    let hub = TestHub::new("a_session_ends_a_connection_that_its_server_has_ended");
+    let waits = Arc::new(AtomicBool::new(false));
+    let (asked, ended) = (waits.clone(), waits.clone());
+    let before = move || {
+        while asked.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let _server = server_on(hub.add_app("fake"), before, move || ended.store(false, Ordering::SeqCst));
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    waits.store(true, Ordering::SeqCst);
+    a.call("tools/call", json!({ "name": "crash" }));
     echo_once_back(&mut a);
 }
 
