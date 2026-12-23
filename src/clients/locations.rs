@@ -1,6 +1,8 @@
 //! Where each AI client keeps its MCP servers, on each system.
 
-use super::*;
+use crate::paths;
+use std::fs;
+use std::path::PathBuf;
 
 /// Claude Code's user settings file.
 pub(super) fn claude_config_file() -> PathBuf {

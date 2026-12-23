@@ -1,7 +1,7 @@
 //! `crafthub`: the command-line tool, the shared server, and the bridge AI clients launch.
 
 use clap::{Parser, Subcommand};
-use crafthub::clients::Snapshot;
+use crafthub::clients::{Format, Snapshot};
 use crafthub::config::{self, Config};
 use crafthub::hub::{self, AddOptions, App, Hub, Origin, StateKind};
 use crafthub::{catalog, clients, doctor, guide, linuxapp, macapp, paths, shim, token, uninstall, update_check};
@@ -122,8 +122,8 @@ enum Command {
         /// One app (default: every app that is on)
         app: Option<String>,
         /// `json` for an mcpServers object, `toml` for [mcp_servers.<app>] tables
-        #[arg(long, default_value = "json")]
-        format: String,
+        #[arg(long, value_enum, ignore_case = true, default_value_t = Format::Json)]
+        format: Format,
     },
     /// Open the control panel window
     Panel,
@@ -180,9 +180,9 @@ enum ClientAction {
         /// Display name
         #[arg(long)]
         name: Option<String>,
-        /// The file's format: json or toml
-        #[arg(long, default_value = "json")]
-        format: String,
+        /// The file's format. For any other, paste into it what `crafthub snippet` prints
+        #[arg(long, value_enum, ignore_case = true, default_value_t = Format::Json)]
+        format: Format,
         /// The object or table holding the servers (default: mcpServers for json, mcp_servers for toml)
         #[arg(long)]
         key: Option<String>,
@@ -222,7 +222,7 @@ fn main() -> ExitCode {
         Command::Clients { action: Some(ClientAction::On { client }), .. } => set_client(&client, true),
         Command::Clients { action: Some(ClientAction::Off { client }), .. } => set_client(&client, false),
         Command::Clients { action: Some(ClientAction::Add { id, file, name, format, key, typed, restart }), .. } => {
-            let options = hub::ClientOptions { name, file, format: Some(format), key, typed, restart };
+            let options = hub::ClientOptions { name, file, format, key, typed, restart };
             report(hub::add_client(&id, options).map(|registered| match registered.as_deref() {
                 None => format!("{id}: added. `crafthub clients on {id}` registers the apps that are on with it."),
                 Some([]) => format!("{id}: described anew."),
@@ -235,7 +235,7 @@ fn main() -> ExitCode {
             print!("{}", guide::text());
             true
         }
-        Command::Snippet { app, format } => snippet(app, &format),
+        Command::Snippet { app, format } => snippet(app, format),
         Command::Panel => panel(),
         Command::Tools { app } => tools(app.as_deref()),
         Command::Uninstall { yes } => uninstall_hub(yes),
@@ -579,7 +579,7 @@ fn control_port(id: &str, port: u16) -> bool {
 }
 
 /// `crafthub snippet`: the servers as text, for a client whose settings the hub can't edit.
-fn snippet(app: Option<String>, format: &str) -> bool {
+fn snippet(app: Option<String>, format: Format) -> bool {
     match servers_to_paste(app, format) {
         Ok(text) => {
             print!("{text}");
@@ -592,7 +592,7 @@ fn snippet(app: Option<String>, format: &str) -> bool {
     }
 }
 
-fn servers_to_paste(app: Option<String>, format: &str) -> Result<String, String> {
+fn servers_to_paste(app: Option<String>, format: Format) -> Result<String, String> {
     let apps: Vec<String> = match app {
         Some(app) => vec![app],
         None => {
@@ -638,6 +638,9 @@ fn list_clients(as_json: bool) -> bool {
     }
     if is_enabled(clients::CLAUDE_CODE) && !clients::claude_found() {
         println!("\n{}.", clients::NO_CLAUDE);
+    }
+    for problem in clients::all_in(&config).iter().filter_map(|client| client.problem()) {
+        println!("\n{problem}");
     }
     println!("\n`crafthub clients on <client>` registers the apps that are on with it; `off` takes them out again.");
     println!("A client that isn't listed: `crafthub clients add <id> --file <its MCP settings file>` (see `crafthub guide`).");

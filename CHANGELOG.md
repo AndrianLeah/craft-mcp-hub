@@ -31,6 +31,9 @@
 - **`crafthub on all`, `off all`, `restart all` and `check` say when they can't tell which apps you have.** After a typo in `~/.crafthub/config.toml` they said that no app had been added, or that none was on, and ended as if all was done, with every app still on. They stop and say what is wrong with the file, as do `crafthub setup` and `crafthub snippet`; the commands that only show things say it too.
 - **A client you describe again takes its servers along.** `crafthub clients add` for a client already described, to correct its file or its key, left the hub's servers in the old place, where nothing could take them out any more. They go to the new one now.
 - **A server of yours stays when Claude Code refuses the hub's.** An app turned on takes the place of a server of the same name. In Claude Code yours had to go first, and it stayed gone when the hub's was then refused, as a company's policy may do. It is put back now, and the message says so.
+- **Codex's settings keep their Windows line endings.** Turning an app on or off rewrote a `config.toml` saved with Windows line endings with Unix ones, every line of it.
+- **A settings file that has the servers' key twice is left alone, and the hub says so.** In one with comments, as Zed's and VS Code's may be, the hub added the app to the first and the client read the second: the app was said to be on, and the client didn't have it.
+- **A client whose settings have comments can be described.** `crafthub clients add` takes `--format jsonc`, which keeps the comments. A format written by hand in the hub's settings that the hub doesn't know was taken for JSON: `crafthub clients` says it now, and the file is left alone. Two clients described on one file, each with a key of its own, no longer show each other's servers.
 - **Decimal numbers keep their last digit.** A number with 16 or 17 digits, in an app's answer or in an AI client's settings file, could come out one unit off at the end.
 
 ## 1.2.2

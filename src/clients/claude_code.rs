@@ -1,7 +1,8 @@
 //! Claude Code, which changes its settings itself: the hub registers apps through its `claude`
 //! program, because running sessions rewrite that file all the time.
 
-use super::{backup, entry, from_before, get, CLAUDE_CODE};
+use super::formats::{Bridge, Shape};
+use super::{backup, from_before, Client, CLAUDE_CODE};
 use crate::{paths, proc, timefmt};
 use serde_json::{json, Value};
 use std::fs;
@@ -40,8 +41,8 @@ pub(super) fn remove(app: &str) -> Result<(), String> {
 
 /// Registers the app. Claude Code doesn't replace a server: the one that has the app's name is kept
 /// in the backup folder and taken out first, and put back when the hub's is refused.
-pub(super) fn register(app: &str) -> Result<(), String> {
-    let client = get(CLAUDE_CODE).expect("Claude Code is a known client");
+pub(super) fn register(client: &Client, bridge: &Bridge) -> Result<(), String> {
+    let (app, ours) = (bridge.app, bridge.entry(Shape::ClaudeCode));
     let existing = match client.registered() {
         Some(servers) => servers.get(app).cloned(),
         // The settings couldn't be read: taken out blindly, a failure just means there was nothing.
@@ -50,11 +51,11 @@ pub(super) fn register(app: &str) -> Result<(), String> {
             None
         }
     };
-    let Some(existing) = existing else { return add(app, &entry(app)) };
+    let Some(existing) = existing else { return add(app, &ours) };
     let copy = keep_a_copy(app, &existing)?;
     // One it can't take out keeps its name, and the hub's is refused below for that.
     let _ = remove(app);
-    let Err(why) = add(app, &entry(app)) else { return Ok(()) };
+    let Err(why) = add(app, &ours) else { return Ok(()) };
     let still_there = client.registered().is_some_and(|servers| servers.get(app) == Some(&existing));
     Err(if still_there || add(app, &existing).is_ok() {
         format!("{why}\nThe {app} server it had is as it was.")

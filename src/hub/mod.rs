@@ -2,7 +2,7 @@
 //! another port, check.
 
 use crate::catalog::{self, Catalog, CatalogApp};
-use crate::clients::{self, Snapshot};
+use crate::clients::{self, Format, Snapshot};
 use crate::config::{self, AppConfig, Config, CustomClient, LiveConfig, PortOwner, ServerId, LIVE_SUFFIX};
 use crate::control::{self, CheckError, CheckOk, EngineState, Occupant, Status, Stranger};
 use crate::profiles::{self, LiveProfile, Profile, Start};

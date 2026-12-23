@@ -16,8 +16,7 @@
 
 use crate::config::{Config, CustomClient};
 use crate::{files, paths, sync, timefmt};
-use serde::Serialize;
-use serde_json::{json, Map, Value};
+use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -27,9 +26,14 @@ mod backup;
 mod claude_code;
 mod formats;
 mod locations;
+mod snapshot;
+mod table;
 pub use claude_code::{claude_found, NO_CLAUDE};
-use formats::*;
-use locations::*;
+pub use formats::Format;
+use formats::{command_and_args, Bridge, Servers, Shape};
+pub use snapshot::{Snapshot, Summary};
+use table::BUILT_IN;
+pub use table::CLAUDE_CODE;
 
 /// What a client's settings say about one of our app names.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,40 +46,12 @@ pub enum Registration {
 }
 
 enum Kind {
+    /// Claude Code, whose own program changes its settings.
     ClaudeCode,
-    /// A JSON file with the servers in the object under `key`, each written as `entry` says.
-    /// `comments`: the client reads comments and trailing commas in it (JSONC), so a file that has
-    /// them is edited too, keeping them; otherwise such a file is left alone.
-    Json {
-        key: &'static str,
-        entry: Entry,
-        comments: bool,
-    },
-    /// A TOML file with one `[<key>.<name>]` table per server.
-    Toml {
-        key: &'static str,
-    },
-}
-
-/// What a JSON client's entry for an app holds besides `command` and `args`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Entry {
-    /// Nothing else: the client tells a local server by its `command`.
-    Plain,
-    /// `"type": "stdio"`.
-    Typed,
-    /// `"type": "local"` and `"tools": ["*"]`, as GitHub Copilot CLI writes its own.
-    Copilot,
-}
-
-impl Entry {
-    fn server(self, command: &str, app: &str) -> Value {
-        match self {
-            Entry::Plain => json!({ "command": command, "args": ["connect", app] }),
-            Entry::Typed => json!({ "type": "stdio", "command": command, "args": ["connect", app] }),
-            Entry::Copilot => json!({ "type": "local", "command": command, "args": ["connect", app], "tools": ["*"] }),
-        }
-    }
+    /// A file with the servers under `key`, each an entry of this shape.
+    File { format: Format, key: &'static str, shape: Shape },
+    /// A client described in a format the hub doesn't know: why its file can't be used.
+    Unknown(String),
 }
 
 /// Where a client's settings file is.
@@ -104,128 +80,6 @@ pub struct Client {
     pub needs_restart: bool,
 }
 
-pub const CLAUDE_CODE: &str = "claude-code";
-
-/// The clients the hub knows by itself. Each one's settings file, the key of its servers, the
-/// shape of an entry and whether it needs a restart come from the page cited next to it.
-static BUILT_IN: [Client; 12] = [
-    Client {
-        id: CLAUDE_CODE,
-        name: "Claude Code",
-        kind: Kind::ClaudeCode,
-        file: Location::Known(claude_config_file),
-        found: Found::Folder,
-        needs_restart: false,
-    },
-    Client {
-        id: "claude-desktop",
-        name: "Claude Desktop",
-        kind: Kind::Json { key: "mcpServers", entry: Entry::Plain, comments: false },
-        file: Location::Known(claude_desktop_file),
-        found: Found::Folder,
-        needs_restart: true,
-    },
-    Client {
-        id: "cursor",
-        name: "Cursor",
-        kind: Kind::Json { key: "mcpServers", entry: Entry::Typed, comments: false },
-        file: Location::Known(cursor_file),
-        found: Found::Folder,
-        needs_restart: false,
-    },
-    Client {
-        id: "vscode",
-        name: "VS Code",
-        // VS Code reads mcp.json as JSON with comments (extensions/configuration-editing).
-        kind: Kind::Json { key: "servers", entry: Entry::Typed, comments: true },
-        file: Location::Known(vscode_file),
-        found: Found::Folder,
-        needs_restart: false,
-    },
-    Client {
-        id: "codex",
-        name: "Codex",
-        kind: Kind::Toml { key: "mcp_servers" },
-        file: Location::Known(codex_file),
-        found: Found::Folder,
-        needs_restart: true,
-    },
-    // Devin Desktop is the new name of Windsurf (https://docs.devin.ai/desktop/devin-desktop-faq),
-    // and it reads the same user file as Devin CLI: https://docs.devin.ai/desktop/cascade/mcp and
-    // https://docs.devin.ai/cli/extensibility/mcp/configuration.md (the Windows path). Neither says
-    // whether a running app picks up a new server, so it is told to restart.
-    Client {
-        id: "devin",
-        name: "Devin (Windsurf)",
-        kind: Kind::Json { key: "mcpServers", entry: Entry::Plain, comments: false },
-        file: Location::Known(devin_file),
-        found: Found::Folder,
-        needs_restart: true,
-    },
-    // https://geminicli.com/docs/reference/configuration and
-    // https://github.com/google-gemini/gemini-cli/blob/main/docs/tools/mcp-server.md: servers are
-    // found when the CLI starts. Antigravity uses ~/.gemini too, so only the file says Gemini CLI.
-    Client {
-        id: "gemini-cli",
-        name: "Gemini CLI",
-        // Gemini CLI strips comments from settings.json (packages/cli/src/config/settings.ts).
-        kind: Kind::Json { key: "mcpServers", entry: Entry::Plain, comments: true },
-        file: Location::Known(gemini_file),
-        found: Found::File,
-        needs_restart: false,
-    },
-    // https://antigravity.google/docs/mcp: one file for the IDE and the CLI, whose `/mcp` has to
-    // reload it.
-    Client {
-        id: "antigravity",
-        name: "Antigravity",
-        kind: Kind::Json { key: "mcpServers", entry: Entry::Plain, comments: false },
-        file: Location::Known(antigravity_file),
-        found: Found::Folder,
-        needs_restart: true,
-    },
-    // https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-mcp-servers, and
-    // COPILOT_HOME from https://docs.github.com/en/copilot/how-tos/use-copilot-agents/use-copilot-cli
-    Client {
-        id: "copilot-cli",
-        name: "GitHub Copilot CLI",
-        kind: Kind::Json { key: "mcpServers", entry: Entry::Copilot, comments: false },
-        file: Location::Known(copilot_file),
-        found: Found::Folder,
-        needs_restart: false,
-    },
-    // https://kiro.dev/docs/mcp/configuration: "Changes to MCP configuration apply automatically
-    // when you save the file."
-    Client {
-        id: "kiro",
-        name: "Kiro",
-        kind: Kind::Json { key: "mcpServers", entry: Entry::Plain, comments: false },
-        file: Location::Known(kiro_file),
-        found: Found::Folder,
-        needs_restart: false,
-    },
-    // https://lmstudio.ai/docs/app/mcp ("follows Cursor's mcp.json notation"); where the file is
-    // and that it is loaded when saved: https://lmstudio.ai/blog/lmstudio-v0.3.17
-    Client {
-        id: "lm-studio",
-        name: "LM Studio",
-        kind: Kind::Json { key: "mcpServers", entry: Entry::Plain, comments: false },
-        file: Location::Known(lm_studio_file),
-        found: Found::Folder,
-        needs_restart: false,
-    },
-    // https://zed.dev/docs/ai/mcp: `context_servers` in the settings file, which Zed starts with
-    // comments (assets/settings/initial_user_settings.json in its repository).
-    Client {
-        id: "zed",
-        name: "Zed",
-        kind: Kind::Json { key: "context_servers", entry: Entry::Plain, comments: true },
-        file: Location::Known(zed_file),
-        found: Found::Folder,
-        needs_restart: false,
-    },
-];
-
 pub fn is_built_in(id: &str) -> bool {
     BUILT_IN.iter().any(|client| client.id == id)
 }
@@ -241,11 +95,14 @@ fn custom(id: &str, described: &CustomClient) -> &'static Client {
         return client;
     }
     let keep = |text: &str| -> &'static str { Box::leak(text.to_string().into_boxed_str()) };
-    let key = |default: &str| keep(if described.key.is_empty() { default } else { &described.key });
-    let kind = if described.format == "toml" {
-        Kind::Toml { key: key("mcp_servers") }
-    } else {
-        Kind::Json { key: key("mcpServers"), entry: if described.typed { Entry::Typed } else { Entry::Plain }, comments: false }
+    // The settings may have been written by hand.
+    let format = if described.format.is_empty() { Ok(Format::Json) } else { described.format.parse::<Format>() };
+    let kind = match format {
+        Ok(format) => {
+            let key = keep(if described.key.is_empty() { format.usual_key() } else { &described.key });
+            Kind::File { format, key, shape: if described.typed { Shape::Typed } else { Shape::Plain } }
+        }
+        Err(why) => Kind::Unknown(why),
     };
     let client: &'static Client = Box::leak(Box::new(Client {
         id: keep(id),
@@ -316,18 +173,6 @@ pub fn enabled(config: &Config) -> Vec<&'static Client> {
 
 // ---------------------------------------------------------------- one client
 
-/// What a client must be given to reach the app, in the common `mcpServers` shape.
-pub fn entry(app: &str) -> Value {
-    json!({ "type": "stdio", "command": paths::hub_exe().to_string_lossy(), "args": ["connect", app], "env": {} })
-}
-
-/// An entry's program and its arguments; empty when it has none.
-fn command_and_args(server: &Value) -> (&str, Vec<&str>) {
-    let command = server.get("command").and_then(Value::as_str).unwrap_or("");
-    let args = server.get("args").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
-    (command, args)
-}
-
 /// An entry of a hub that has since moved (reinstalled elsewhere, or a copy that is gone): its
 /// program is called `crafthub` and it connects to the app.
 fn hub_entry_elsewhere(server: &Value, app: &str) -> bool {
@@ -339,15 +184,15 @@ fn hub_entry_elsewhere(server: &Value, app: &str) -> bool {
 }
 
 /// Whether a client had these servers before the hub was in it: none is the hub's.
-fn from_before(servers: &Map<String, Value>) -> bool {
+fn from_before(servers: &Servers) -> bool {
     !servers.iter().any(|(app, server)| hub_entry_elsewhere(server, app))
 }
 
-pub fn registration(servers: &Map<String, Value>, app: &str) -> Registration {
+pub fn registration(servers: &Servers, app: &str) -> Registration {
     registration_for(servers, app, &paths::hub_exe())
 }
 
-fn registration_for(servers: &Map<String, Value>, app: &str, hub: &Path) -> Registration {
+fn registration_for(servers: &Servers, app: &str, hub: &Path) -> Registration {
     let Some(server) = servers.get(app) else { return Registration::Missing };
     let (command, args) = command_and_args(server);
     // Also the same program by another path: a link to it, as in a folder on PATH pointing into the app.
@@ -377,35 +222,44 @@ impl Client {
         }
     }
 
+    /// Why the hub can't use the client as it is described in the settings, when it can't.
+    pub fn problem(&self) -> Option<String> {
+        match &self.kind {
+            Kind::Unknown(why) => Some(format!("{why}: describe {} again with `crafthub clients add`.", self.id)),
+            Kind::ClaudeCode | Kind::File { .. } => None,
+        }
+    }
+
     /// The servers registered in the client, by name, each with its `command` and `args`.
     /// `None` when the settings can't be read right now; an empty map when there are none.
-    pub fn registered(&self) -> Option<Map<String, Value>> {
+    pub fn registered(&self) -> Option<Servers> {
         // The panel asks every couple of seconds: a file is parsed again only when it has changed.
-        type Cached = HashMap<PathBuf, (paths::FileStamp, Map<String, Value>)>;
+        // Two clients may be described on one file, each with a key of its own.
+        type Cached = HashMap<(PathBuf, Format, &'static str), (paths::FileStamp, Servers)>;
         static CACHE: Mutex<Option<Cached>> = Mutex::new(None);
 
         let file = self.settings_file();
-        let Some(stamp) = paths::file_stamp(&file) else { return (!file.exists()).then(Map::new) };
+        let Some(stamp) = paths::file_stamp(&file) else { return (!file.exists()).then(Servers::new) };
+        let (format, key) = self.written()?;
+        let place = (file, format, key);
         let mut cache = sync::lock(&CACHE);
         let cache = cache.get_or_insert_with(HashMap::new);
-        if let Some((cached_stamp, servers)) = cache.get(&file) {
+        if let Some((cached_stamp, servers)) = cache.get(&place) {
             if *cached_stamp == stamp {
                 return Some(servers.clone());
             }
         }
-        let text = fs::read_to_string(&file).ok()?;
-        let servers = self.servers_in(&text)?;
-        cache.insert(file, (stamp, servers.clone()));
+        let servers = format.read(&fs::read_to_string(&place.0).ok()?, key)?;
+        cache.insert(place, (stamp, servers.clone()));
         Some(servers)
     }
 
-    /// The servers in the text of its settings; `None` when it can't be parsed.
-    fn servers_in(&self, text: &str) -> Option<Map<String, Value>> {
+    /// How the settings file is written, and what its servers are under.
+    fn written(&self) -> Option<(Format, &'static str)> {
         match self.kind {
-            Kind::ClaudeCode => json_servers(text, "mcpServers"),
-            Kind::Json { key, comments: false, .. } => json_servers(text, key),
-            Kind::Json { key, comments: true, .. } => jsonc_servers(text, key),
-            Kind::Toml { key } => toml_servers(text, key),
+            Kind::ClaudeCode => Some((Format::Json, Format::Json.usual_key())),
+            Kind::File { format, key, .. } => Some((format, key)),
+            Kind::Unknown(_) => None,
         }
     }
 
@@ -422,12 +276,11 @@ impl Client {
             return Ok(());
         }
         let command = paths::hub_exe().to_string_lossy().into_owned();
-        self.edit_each(&missing, claude_code::register, |text, app| match self.kind {
-            Kind::ClaudeCode => Ok(text.to_string()),
-            Kind::Json { key, entry, comments: false } => add_to_json(text, key, app, &command, entry),
-            Kind::Json { key, entry, comments: true } => add_to_jsonc(text, key, app, &command, entry),
-            Kind::Toml { key } => add_to_toml(text, key, app, &command),
-        })
+        match &self.kind {
+            Kind::ClaudeCode => one_by_one(&missing, |app| claude_code::register(self, &Bridge { app, command: &command })),
+            Kind::File { format, key, shape } => self.edit(&missing, |text, app| format.set(text, key, &Bridge { app, command: &command }, *shape)),
+            Kind::Unknown(_) => Err(self.problem().unwrap_or_default()),
+        }
     }
 
     /// Removes the apps from the client, those this hub registered there, in one change to its
@@ -443,44 +296,26 @@ impl Client {
         if ours.is_empty() {
             return Ok(());
         }
-        self.edit_each(&ours, claude_code::remove, |text, app| match self.kind {
-            Kind::ClaudeCode => Ok(text.to_string()),
-            Kind::Json { key, comments: false, .. } => remove_from_json(text, key, app),
-            Kind::Json { key, comments: true, .. } => remove_from_jsonc(text, key, app),
-            Kind::Toml { key } => remove_from_toml(text, key, app),
-        })
-    }
-
-    /// Makes the same change for each app: through its own program for Claude Code (`by_program`,
-    /// app by app), in one edit of the settings file for the others.
-    fn edit_each(
-        &self,
-        apps: &[&str],
-        by_program: impl Fn(&str) -> Result<(), String>,
-        change: impl Fn(&str, &str) -> Result<String, String>,
-    ) -> Result<(), String> {
-        if !matches!(self.kind, Kind::ClaudeCode) {
-            return self.edit(|text| apps.iter().try_fold(text.to_string(), |text, app| change(&text, app)));
-        }
-        let failures: Vec<String> =
-            apps.iter().filter_map(|app| by_program(app).err().map(|why| if apps.len() == 1 { why } else { format!("{app}: {why}") })).collect();
-        if failures.is_empty() {
-            Ok(())
-        } else {
-            Err(failures.join("\n"))
+        match &self.kind {
+            Kind::ClaudeCode => one_by_one(&ours, claude_code::remove),
+            Kind::File { format, key, .. } => self.edit(&ours, |text, app| format.remove(text, key, app)),
+            Kind::Unknown(_) => Ok(()),
         }
     }
 
-    /// Changes the client's settings file: reads it, applies `change` to its text, keeps a copy
-    /// of the old file, writes the new one.
-    fn edit(&self, change: impl FnOnce(&str) -> Result<String, String>) -> Result<(), String> {
+    /// Changes the client's settings file, once for all the apps: reads it, makes `change` to its
+    /// text for each app, keeps a copy of the old file, writes the new one.
+    fn edit(&self, apps: &[&str], change: impl Fn(&str, &str) -> Result<String, String>) -> Result<(), String> {
         let file = self.settings_file();
         let existing = match fs::read_to_string(&file) {
             Ok(text) => Some(text),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(format!("could not read {}: {e}", file.display())),
         };
-        let changed = change(existing.as_deref().unwrap_or(""))
+        let text = existing.clone().unwrap_or_default();
+        let changed = apps
+            .iter()
+            .try_fold(text, |text, app| change(&text, app))
             .map_err(|why| format!("{} {why}, so it was left as it is. `crafthub snippet <app>` prints the server to add by hand.", file.display()))?;
         if existing.as_deref() == Some(changed.as_str()) {
             return Ok(());
@@ -497,82 +332,29 @@ impl Client {
         let dir = paths::backup_dir();
         let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         backup::keep(&dir, self.id, &timefmt::file_stamp(), &name, text)?;
-        backup::prune(&dir, self.id, &name, |copy| self.servers_in(copy).is_some_and(|servers| from_before(&servers)));
+        let servers_in = |copy: &str| self.written().and_then(|(format, key)| format.read(copy, key));
+        backup::prune(&dir, self.id, &name, |copy| servers_in(copy).is_some_and(|servers| from_before(&servers)));
         Ok(())
     }
 }
 
-// ---------------------------------------------------------------- all enabled clients at once
-
-/// What the enabled clients have registered, read once for a whole list of apps.
-pub struct Snapshot {
-    entries: Vec<(&'static Client, Option<Map<String, Value>>)>,
-}
-
-#[cfg(test)]
-impl Snapshot {
-    /// The servers these clients have, as their settings files would give them.
-    pub fn of_servers(entries: Vec<(&'static Client, Map<String, Value>)>) -> Snapshot {
-        Snapshot { entries: entries.into_iter().map(|(client, servers)| (client, Some(servers))).collect() }
+/// Makes the same change for each app, and says which ones failed.
+fn one_by_one(apps: &[&str], change: impl Fn(&str) -> Result<(), String>) -> Result<(), String> {
+    let failures: Vec<String> =
+        apps.iter().filter_map(|app| change(app).err().map(|why| if apps.len() == 1 { why } else { format!("{app}: {why}") })).collect();
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
     }
 }
 
-/// Where one app stands in the enabled clients.
-#[derive(Default)]
-pub struct Summary {
-    /// Clients where this hub's bridge is registered.
-    pub ours: Vec<&'static Client>,
-    pub missing: Vec<&'static Client>,
-    /// Clients where something else is registered under the app's name, with what.
-    pub other: Vec<(&'static Client, String)>,
-}
-
-impl Snapshot {
-    pub fn take(config: &Config) -> Snapshot {
-        Snapshot { entries: enabled(config).into_iter().map(|client| (client, client.registered())).collect() }
-    }
-
-    pub fn clients(&self) -> impl Iterator<Item = &'static Client> + '_ {
-        self.entries.iter().map(|(client, _)| *client)
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
-    /// Whether clients are enabled but none of their settings could be read just now.
-    pub fn unreadable(&self) -> bool {
-        !self.entries.is_empty() && self.entries.iter().all(|(_, servers)| servers.is_none())
-    }
-
-    pub fn of(&self, app: &str) -> Summary {
-        let mut summary = Summary::default();
-        for (client, servers) in &self.entries {
-            // A client whose settings can't be read right now is left out rather than guessed at.
-            match servers.as_ref().map(|servers| registration(servers, app)) {
-                Some(Registration::Ours) => summary.ours.push(*client),
-                Some(Registration::Missing) => summary.missing.push(*client),
-                Some(Registration::Other(what)) => summary.other.push((*client, what)),
-                None => {}
-            }
-        }
-        summary
-    }
-}
-
-/// The servers for these apps as text to paste into a client's settings by hand: `json` (an
-/// `mcpServers` object) or `toml` (`[mcp_servers.<app>]` tables).
-pub fn snippet(apps: &[String], format: &str) -> Result<String, String> {
+/// The servers for these apps as text to paste into a client's settings by hand: an `mcpServers`
+/// object, or `[mcp_servers.<app>]` tables.
+pub fn snippet(apps: &[String], format: Format) -> Result<String, String> {
     let command = paths::hub_exe().to_string_lossy().into_owned();
-    let mut text = String::new();
-    for app in apps {
-        text = match format {
-            "json" => add_to_json(&text, "mcpServers", app, &command, Entry::Typed)?,
-            "toml" => add_to_toml(&text, "mcp_servers", app, &command)?,
-            other => return Err(format!("`{other}` is not a format the hub writes: use json or toml.")),
-        };
-    }
-    Ok(text)
+    let add = |text: String, app: &String| format.set(&text, format.usual_key(), &Bridge { app, command: &command }, Shape::Typed);
+    apps.iter().try_fold(String::new(), add)
 }
 
 /// Whether this hub has the app registered in any client it knows, enabled or not.
@@ -584,44 +366,7 @@ pub fn registered_anywhere(app: &str) -> bool {
 mod tests {
     use super::*;
     use crate::testing::Folder;
-
-    #[test]
-    fn a_plain_json_file_keeps_everything_else_as_it_was() {
-        // Another server with numbers, accents and nested objects; settings beside the servers,
-        // in an order of their own; Windows line endings and a last newline.
-        let text = [
-            r#"{"#,
-            r#"  "zeta": 1,"#,
-            r#"  "mcpServers": {"#,
-            r#"    "other": {"#,
-            r#"      "command": "C:\\Programmi\\caffè.exe","#,
-            r#"      "args": ["--port", "8080"],"#,
-            r#"      "env": { "TIMEOUT": 30, "RATIO": 0.75, "BIG": 9007199254740993 },"#,
-            r#"      "sizes": [90.42225290942383, 107579.99884492991],"#,
-            r#"      "disabled": false"#,
-            r#"    }"#,
-            r#"  },"#,
-            r#"  "alpha": { "nested": [1, 2, 3] }"#,
-            r#"}"#,
-            "",
-        ]
-        .join("\r\n");
-        let before: Value = serde_json::from_str(&text).unwrap();
-        let added = add_to_json(&text, "mcpServers", "fake", r"C:\hub\crafthub.exe", Entry::Plain).unwrap();
-        let back: Value = serde_json::from_str(&added).unwrap();
-        assert_eq!(back["mcpServers"]["other"], before["mcpServers"]["other"], "the other server is untouched");
-        assert_eq!(back["mcpServers"]["other"]["command"], r"C:\Programmi\caffè.exe");
-        assert_eq!(back["mcpServers"]["other"]["env"]["BIG"].as_u64(), Some(9_007_199_254_740_993), "a large number keeps every digit");
-        assert!(added.contains("90.42225290942383") && added.contains("107579.99884492991"), "a long decimal keeps its last digit: {added}");
-        assert_eq!(back["alpha"], before["alpha"]);
-        let keys: Vec<&String> = back.as_object().unwrap().keys().collect();
-        assert_eq!(keys, ["zeta", "mcpServers", "alpha"], "the keys stay in their order");
-        assert!(!added.replace("\r\n", "").contains('\n'), "Windows line endings throughout");
-        assert!(added.ends_with("\r\n"), "and the last newline kept");
-        // Taken out again: the same settings as before.
-        let removed = remove_from_json(&added, "mcpServers", "fake").unwrap();
-        assert_eq!(serde_json::from_str::<Value>(&removed).unwrap(), before);
-    }
+    use serde_json::json;
 
     #[test]
     fn a_session_s_client_is_known_by_the_name_it_gives() {
@@ -644,63 +389,14 @@ mod tests {
     const HUB: &str = "/opt/crafthub/crafthub";
 
     #[test]
-    fn adds_to_json_keeping_the_rest_as_it_was() {
-        let before = "{\n\t\"inputs\": [],\n\t\"servers\": {\n\t\t\"other\": {\n\t\t\t\"command\": \"npx\"\n\t\t}\n\t}\n}\n";
-        let after = add_to_json(before, "servers", "figcraft", HUB, Entry::Typed).unwrap();
-        let root: Value = serde_json::from_str(&after).unwrap();
-        assert_eq!(root["servers"]["figcraft"], json!({ "type": "stdio", "command": HUB, "args": ["connect", "figcraft"] }));
-        assert_eq!(root["servers"]["other"]["command"], "npx");
-        // Key order, tab indentation and the final newline are the file's own.
-        assert!(after.find("\"inputs\"").unwrap() < after.find("\"servers\"").unwrap());
-        assert!(after.contains("\n\t\t\"figcraft\": {\n\t\t\t\"type\": \"stdio\""));
-        assert!(after.ends_with("}\n"));
-        // Taking it out again gives back the file as it was.
-        assert_eq!(remove_from_json(&after, "servers", "figcraft").unwrap(), before);
-    }
-
-    #[test]
-    fn starts_a_json_file_that_does_not_exist() {
-        let after = add_to_json("", "mcpServers", "lightcraft", HUB, Entry::Plain).unwrap();
-        let servers = json_servers(&after, "mcpServers").unwrap();
-        assert_eq!(registration_for(&servers, "lightcraft", Path::new(HUB)), Registration::Ours);
-        assert_eq!(servers["lightcraft"].get("type"), None);
-    }
-
-    #[test]
-    fn keeps_windows_line_endings() {
-        let before = "{\r\n  \"mcpServers\": {}\r\n}\r\n";
-        let after = add_to_json(before, "mcpServers", "figcraft", HUB, Entry::Typed).unwrap();
-        assert!(after.contains("\r\n") && !after.replace("\r\n", "").contains('\n'));
-    }
-
-    #[test]
-    fn refuses_json_it_cannot_parse() {
-        let with_comment = "{\n  // my servers\n  \"mcpServers\": {}\n}\n";
-        assert!(add_to_json(with_comment, "mcpServers", "figcraft", HUB, Entry::Typed).is_err());
-        assert!(add_to_json("[]", "mcpServers", "figcraft", HUB, Entry::Typed).is_err());
-        assert!(json_servers(with_comment, "mcpServers").is_none());
-    }
-
-    #[test]
-    fn adds_to_codex_keeping_comments() {
-        let before = "# my settings\nmodel = \"gpt\"  # the model\n\n[windows]\nsandbox = \"x\"\n";
-        let after = add_to_toml(before, "mcp_servers", "photocraft", "C:\\hub\\crafthub.exe").unwrap();
-        assert!(after.starts_with(before));
-        assert!(after.contains("[mcp_servers.photocraft]"));
-        assert!(!after.contains("[mcp_servers]\n"));
-        let servers = toml_servers(&after, "mcp_servers").unwrap();
-        assert_eq!(registration_for(&servers, "photocraft", Path::new("C:\\hub\\crafthub.exe")), Registration::Ours);
-        assert_eq!(remove_from_toml(&after, "mcp_servers", "photocraft").unwrap(), before);
-    }
-
-    #[test]
     fn tells_our_server_from_someone_elses() {
-        let servers = json_servers(
-            // A path with forward slashes: it splits the same way on every system.
-            r#"{"mcpServers":{"figcraft":{"command":"/usr/local/bin/figcraft-cli","args":["mcp"]},"web":{"url":"https://example.com/mcp"}}}"#,
-            "mcpServers",
-        )
-        .unwrap();
+        let servers = Format::Json
+            .read(
+                // A path with forward slashes: it splits the same way on every system.
+                r#"{"mcpServers":{"figcraft":{"command":"/usr/local/bin/figcraft-cli","args":["mcp"]},"web":{"url":"https://example.com/mcp"}}}"#,
+                "mcpServers",
+            )
+            .unwrap();
         assert_eq!(registration_for(&servers, "figcraft", Path::new(HUB)), Registration::Other("figcraft-cli".to_string()));
         assert_eq!(registration_for(&servers, "lightcraft", Path::new(HUB)), Registration::Missing);
         assert!(matches!(registration_for(&servers, "web", Path::new(HUB)), Registration::Other(_)));
@@ -718,208 +414,13 @@ mod tests {
     }
 
     #[test]
-    fn a_toml_file_with_a_byte_order_mark_is_read_and_edited() {
-        let text = "\u{feff}model = \"o3\"\n";
-        assert!(toml_servers(text, "mcp_servers").is_some_and(|servers| servers.is_empty()));
-        let edited = add_to_toml(text, "mcp_servers", "figcraft", HUB).unwrap();
-        assert!(edited.contains("[mcp_servers.figcraft]") && edited.contains("model = \"o3\""), "{edited}");
-    }
-
-    fn json_shape(id: &str) -> (&'static str, Entry, bool) {
-        match BUILT_IN.iter().find(|client| client.id == id).map(|client| &client.kind) {
-            Some(Kind::Json { key, entry, comments }) => (key, *entry, *comments),
-            _ => panic!("{id} is not a built-in JSON client"),
-        }
-    }
-
-    #[test]
-    fn each_client_gets_the_entry_its_docs_show() {
-        assert_eq!(json_shape("claude-desktop"), ("mcpServers", Entry::Plain, false));
-        assert_eq!(json_shape("cursor"), ("mcpServers", Entry::Typed, false));
-        // VS Code and Gemini CLI read their files with comments, and keep them.
-        assert_eq!(json_shape("vscode"), ("servers", Entry::Typed, true));
-        assert_eq!(json_shape("devin"), ("mcpServers", Entry::Plain, false));
-        assert_eq!(json_shape("gemini-cli"), ("mcpServers", Entry::Plain, true));
-        assert_eq!(json_shape("antigravity"), ("mcpServers", Entry::Plain, false));
-        assert_eq!(json_shape("copilot-cli"), ("mcpServers", Entry::Copilot, false));
-        assert_eq!(json_shape("kiro"), ("mcpServers", Entry::Plain, false));
-        assert_eq!(json_shape("lm-studio"), ("mcpServers", Entry::Plain, false));
-        assert_eq!(json_shape("zed"), ("context_servers", Entry::Plain, true));
-
-        assert_eq!(Entry::Plain.server(HUB, "figcraft"), json!({ "command": HUB, "args": ["connect", "figcraft"] }));
-        assert_eq!(Entry::Typed.server(HUB, "figcraft"), json!({ "type": "stdio", "command": HUB, "args": ["connect", "figcraft"] }));
-        assert_eq!(Entry::Copilot.server(HUB, "figcraft"), json!({ "type": "local", "command": HUB, "args": ["connect", "figcraft"], "tools": ["*"] }));
-    }
-
-    #[test]
-    fn built_in_clients_have_distinct_ids_and_files() {
-        let ids: std::collections::HashSet<&str> = BUILT_IN.iter().map(|client| client.id).collect();
-        assert_eq!(ids.len(), BUILT_IN.len());
-        assert!(BUILT_IN.iter().all(|client| crate::hub::valid_id(client.id)));
-        let files: std::collections::HashSet<PathBuf> = BUILT_IN.iter().map(Client::settings_file).collect();
-        assert_eq!(files.len(), BUILT_IN.len());
-    }
-
-    /// Registers an app in `before` as the built-in client `id` would, checks that every server
-    /// already there is kept as it was, and that taking the app out gives back the file as it was.
-    fn register_in(id: &str, before: &str) -> String {
-        let (key, entry, comments) = json_shape(id);
-        let read = |text: &str| if comments { jsonc_servers(text, key) } else { json_servers(text, key) }.expect("the file reads");
-        let after = if comments { add_to_jsonc(before, key, "figcraft", HUB, entry) } else { add_to_json(before, key, "figcraft", HUB, entry) }.unwrap();
-        let (old, new) = (read(before), read(&after));
-        assert!(!old.is_empty());
-        for (name, server) in &old {
-            assert_eq!(new.get(name), Some(server), "{id}: {name} changed");
-        }
-        assert_eq!(new["figcraft"], entry.server(HUB, "figcraft"));
-        assert_eq!(registration_for(&new, "figcraft", Path::new(HUB)), Registration::Ours);
-        let back = if comments { remove_from_jsonc(&after, key, "figcraft") } else { remove_from_json(&after, key, "figcraft") }.unwrap();
-        assert_eq!(back, before, "{id}: taking the app out again");
-        after
-    }
-
-    #[test]
-    fn gemini_cli_keeps_its_other_settings() {
-        let before = r#"{
-  "security": {
-    "auth": {
-      "selectedType": "oauth-personal"
-    }
-  },
-  "mcpServers": {
-    "github": {
-      "command": "npx",
-      "args": [
-        "-y",
-        "@modelcontextprotocol/server-github"
-      ],
-      "env": {
-        "GITHUB_TOKEN": "$GITHUB_TOKEN"
-      },
-      "trust": false
-    }
-  },
-  "ui": {
-    "theme": "GitHub"
-  }
-}
-"#;
-        let after = register_in("gemini-cli", before);
-        assert!(after.find("\"security\"").unwrap() < after.find("\"mcpServers\"").unwrap());
-        assert!(after.find("\"mcpServers\"").unwrap() < after.find("\"ui\"").unwrap());
-    }
-
-    #[test]
-    fn copilot_cli_gets_a_local_server_with_all_its_tools() {
-        let before = r#"{
-  "mcpServers": {
-    "playwright": {
-      "type": "local",
-      "command": "npx",
-      "args": [
-        "@playwright/mcp@latest"
-      ],
-      "env": {},
-      "tools": [
-        "*"
-      ]
-    }
-  }
-}
-"#;
-        let after = register_in("copilot-cli", before);
-        assert!(after.contains("\"figcraft\": {\n      \"type\": \"local\""));
-    }
-
-    #[test]
-    fn other_clients_keep_their_servers_and_remote_ones() {
-        // A remote server, as LM Studio's docs show one.
-        let remote = r#"{
-  "mcpServers": {
-    "hf-mcp-server": {
-      "url": "https://huggingface.co/mcp",
-      "headers": {
-        "Authorization": "Bearer <YOUR_HF_TOKEN>"
-      }
-    }
-  }
-}
-"#;
-        // A local one with the fields Kiro, Devin and Antigravity add to theirs.
-        let local = "{\n\t\"mcpServers\": {\n\t\t\"fetch\": {\n\t\t\t\"command\": \"uvx\",\n\t\t\t\"args\": [\n\t\t\t\t\"mcp-server-fetch\"\n\t\t\t],\n\t\t\t\"disabled\": false,\n\t\t\t\"autoApprove\": []\n\t\t}\n\t}\n}\n";
-        for id in ["lm-studio", "kiro", "devin", "antigravity"] {
-            register_in(id, remote);
-            let after = register_in(id, local);
-            assert!(after.contains("\n\t\t\"figcraft\": {\n\t\t\t\"command\""), "{id} keeps the tabs");
-        }
-    }
-
-    const ZED_SETTINGS: &str = r#"// Zed settings
-//
-// For information on how to configure Zed, see the Zed
-// documentation: https://zed.dev/docs/configuring-zed
-{
-  "ui_font_size": 16,
-  "theme": {
-    "mode": "system",
-    "dark": "One Dark" // the one I like
-  },
-  /* my servers */
-  "context_servers": {
-    "github": {
-      "command": "npx",
-      "args": ["-y", "@modelcontextprotocol/server-github"],
-      "env": {},
-    },
-  },
-}
-"#;
-
-    #[test]
-    fn zed_keeps_its_comments_and_layout() {
-        let after = register_in("zed", ZED_SETTINGS);
-        for kept in ["// Zed settings\n", "// the one I like", "/* my servers */", "\"args\": [\"-y\", \"@modelcontextprotocol/server-github\"],"] {
-            assert!(after.contains(kept), "{kept:?} was lost:\n{after}");
-        }
-        // Only the new entry is new: the file before it is word for word the same.
-        let start = ZED_SETTINGS.find("    },\n  },\n}").unwrap();
-        assert!(after.starts_with(&ZED_SETTINGS[..start]));
-        assert!(after.ends_with("}\n"));
-        // Registering again changes nothing.
-        let (key, entry, _) = json_shape("zed");
-        assert_eq!(add_to_jsonc(&after, key, "figcraft", HUB, entry).unwrap(), after);
-    }
-
-    #[test]
-    fn zed_settings_without_servers_get_some() {
-        let before = "// Zed settings\r\n{\r\n  \"vim_mode\": true\r\n}\r\n";
-        let after = add_to_jsonc(before, "context_servers", "figcraft", HUB, Entry::Plain).unwrap();
-        assert!(after.starts_with("// Zed settings\r\n{\r\n  \"vim_mode\": true,\r\n  \"context_servers\": {"));
-        assert!(!after.replace("\r\n", "").contains('\n'), "the file's line endings are kept");
-        let servers = jsonc_servers(&after, "context_servers").unwrap();
-        assert_eq!(registration_for(&servers, "figcraft", Path::new(HUB)), Registration::Ours);
-        // A file that isn't there yet.
-        let new = add_to_jsonc("", "context_servers", "figcraft", HUB, Entry::Plain).unwrap();
-        assert_eq!(registration_for(&jsonc_servers(&new, "context_servers").unwrap(), "figcraft", Path::new(HUB)), Registration::Ours);
-        assert!(jsonc_servers("", "context_servers").unwrap().is_empty());
-    }
-
-    #[test]
-    fn zed_settings_it_cannot_read_are_left_alone() {
-        for text in ["{ 'theme': 'One Dark' }", "[]", "{ \"context_servers\": [] }", "{ \"ui_font_size\": 16"] {
-            assert!(add_to_jsonc(text, "context_servers", "figcraft", HUB, Entry::Plain).is_err(), "{text}");
-        }
-        assert!(jsonc_servers("{ 'theme': 'One Dark' }", "context_servers").is_none());
-    }
-
-    #[test]
     fn a_client_is_found_by_its_folder_or_by_its_file() {
         let dir = Folder::new("found");
         let file = dir.join("settings.json");
         let client = |found| Client {
             id: "test",
             name: "Test",
-            kind: Kind::Json { key: "mcpServers", entry: Entry::Plain, comments: false },
+            kind: Kind::File { format: Format::Json, key: "mcpServers", shape: Shape::Plain },
             file: Location::At(file.clone()),
             found,
             needs_restart: false,
@@ -928,5 +429,33 @@ mod tests {
         assert!(!client(Found::File).detected());
         fs::write(&file, "{}").unwrap();
         assert!(client(Found::File).detected());
+    }
+
+    /// Two clients described on one file, or one described again, each have the servers under their
+    /// own key, also while the file doesn't change.
+    #[test]
+    fn two_clients_on_one_file_see_their_own_servers() {
+        let dir = Folder::new("one-file");
+        let file = dir.join("settings.json");
+        fs::write(&file, r#"{ "servers": { "one": {} }, "agents": { "two": {} } }"#).unwrap();
+        for (key, server) in [("servers", "one"), ("agents", "two"), ("servers", "one")] {
+            let described = CustomClient { file: file.to_string_lossy().into_owned(), key: key.to_string(), ..Default::default() };
+            let servers = custom("one-file", &described).registered().unwrap();
+            assert_eq!(servers.keys().collect::<Vec<_>>(), [server], "{key}");
+        }
+    }
+
+    /// A format written by hand in the settings that the hub doesn't know isn't taken for JSON.
+    #[test]
+    fn a_client_in_an_unknown_format_is_left_alone() {
+        let dir = Folder::new("unknown-format");
+        let file = dir.join("settings.yaml");
+        fs::write(&file, "{}").unwrap();
+        let described = |format: &str| CustomClient { file: file.to_string_lossy().into_owned(), format: format.to_string(), ..Default::default() };
+        let client = custom("mine", &described("yaml"));
+        let why = "`yaml` is not a format the hub knows (json, jsonc or toml): describe mine again with `crafthub clients add`.";
+        assert_eq!((client.registered(), client.problem().as_deref(), client.register(&["figcraft"])), (None, Some(why), Err(why.to_string())));
+        assert_eq!(fs::read_to_string(&file).unwrap(), "{}");
+        assert!(custom("mine", &described("JSON")).registered().is_some_and(|servers| servers.is_empty()));
     }
 }

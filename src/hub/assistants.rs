@@ -58,13 +58,12 @@ pub fn disable_client(id: &str) -> Result<(), String> {
 }
 
 /// How an AI client the hub doesn't know keeps its MCP servers.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Clone)]
 pub struct ClientOptions {
     pub name: Option<String>,
     /// The client's settings file, as a full path (`~/` is the home folder).
     pub file: String,
-    /// `json` (the default) or `toml`.
-    pub format: Option<String>,
+    pub format: Format,
     /// The object or table holding the servers.
     pub key: Option<String>,
     pub typed: bool,
@@ -82,10 +81,7 @@ pub fn add_client(id: &str, options: ClientOptions) -> Result<Option<Vec<String>
     if clients::is_built_in(id) {
         return Err(format!("The hub already knows `{id}`: enable it with `crafthub clients on {id}`."));
     }
-    let format = options.format.unwrap_or_else(|| "json".to_string()).to_lowercase();
-    if !matches!(format.as_str(), "json" | "toml") {
-        return Err(format!("`{format}` is not a format the hub can edit: use json or toml, or add the servers by hand from `crafthub snippet`."));
-    }
+    let format = options.format;
     let file = match options.file.strip_prefix("~/").or_else(|| options.file.strip_prefix("~\\")) {
         Some(rest) => paths::home_dir().join(rest),
         None => PathBuf::from(&options.file),
@@ -99,7 +95,7 @@ pub fn add_client(id: &str, options: ClientOptions) -> Result<Option<Vec<String>
     let described = CustomClient {
         name: options.name.unwrap_or_default(),
         file: file.to_string_lossy().into_owned(),
-        format: format.clone(),
+        format: format.to_string(),
         key: options.key.unwrap_or_default(),
         typed: options.typed,
         restart: options.restart,

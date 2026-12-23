@@ -55,7 +55,7 @@ If you are not, tell the hub where you keep your MCP servers, then enable yourse
 
 Options of `clients add`, when your settings differ from the defaults:
 
-    --format json|toml   the file's format (default: json)
+    --format json|jsonc|toml   the file's format (default: json; jsonc: JSON with comments)
     --key <name>         the object or table that holds the servers
                          (default: mcpServers for json, mcp_servers for toml)
     --typed              your JSON entries carry "type": "stdio"

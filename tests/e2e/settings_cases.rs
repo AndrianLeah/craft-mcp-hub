@@ -32,6 +32,7 @@ pub const ALL: &[Test] = &[
     ("claude_code_gets_the_apps_through_its_own_program", claude_code_gets_the_apps_through_its_own_program),
     ("a_server_claude_code_refuses_takes_nothing_away", a_server_claude_code_refuses_takes_nothing_away),
     ("a_toml_client_gets_a_table_of_its_own", a_toml_client_gets_a_table_of_its_own),
+    ("a_described_client_keeps_its_comments_and_an_unknown_format_is_said", a_described_client_keeps_its_comments_and_an_unknown_format_is_said),
     ("an_app_started_like_another_is_given_its_folders_the_same_way", an_app_started_like_another_is_given_its_folders_the_same_way),
     ("removing_an_app_finishes_when_a_clients_file_cant_be_read", removing_an_app_finishes_when_a_clients_file_cant_be_read),
     ("the_live_server_of_an_app_uninstalled_since_can_still_be_taken_out", the_live_server_of_an_app_uninstalled_since_can_still_be_taken_out),
@@ -666,6 +667,36 @@ fn a_server_claude_code_refuses_takes_nothing_away() {
     assert!(said.contains(&format!("The fake server it had could not be put back: it is in {}.", copy.display())), "{said}");
     assert_eq!(serde_json::from_str::<Value>(&fs::read_to_string(copy).unwrap()).unwrap(), json!({ "fake": theirs }));
     assert!(!hub.server_started_on(port), "a server was started");
+}
+
+/// A client whose file has comments is described as such, and keeps them. Its format then changed by
+/// hand in the hub's settings to one the hub doesn't know, it is left alone and that is said.
+fn a_described_client_keeps_its_comments_and_an_unknown_format_is_said() {
+    let hub = TestHub::new("a_described_client_keeps_its_comments_and_an_unknown_format_is_said");
+    let file = hub.user.join("editor").join("mcp.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let before = "{\n  // my servers\n  \"mcpServers\": {\n    \"mine\": { \"command\": \"npx\" } // the first\n  }\n}\n";
+    fs::write(&file, before).unwrap();
+    let said = hub.run_failing(&["clients", "add", "editor", "--file", arg(&file)]);
+    assert!(said.contains("could not be read as json"), "{said}");
+    hub.run(&["clients", "add", "editor", "--file", arg(&file), "--format", "JSONC"]);
+    hub.run(&["clients", "on", "editor"]);
+    hub.add_app("fake");
+    hub.run(&["on", "fake"]);
+    let with_it = fs::read_to_string(&file).unwrap();
+    assert!(with_it.contains("// my servers") && with_it.contains("\"fake\": {") && with_it.contains("// the first"), "{with_it}");
+    hub.run(&["off", "fake"]);
+    assert_eq!(fs::read_to_string(&file).unwrap(), before);
+
+    let config = hub.home.join("config.toml");
+    let settings = fs::read_to_string(&config).unwrap();
+    assert_eq!(settings.matches("format = \"jsonc\"").count(), 1, "{settings}");
+    fs::write(&config, settings.replace("format = \"jsonc\"", "format = \"json5\"")).unwrap();
+    let why = "`json5` is not a format the hub knows (json, jsonc or toml): describe editor again with `crafthub clients add`.";
+    assert!(hub.run(&["clients"]).contains(why));
+    let said = hub.run_failing(&["on", "fake"]);
+    assert!(said.contains(why), "{said}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), before);
 }
 
 /// A client described as TOML, with its servers under a key of its own, gets one table per app,

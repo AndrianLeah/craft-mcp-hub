@@ -156,7 +156,7 @@ crafthub clients off vscode   # take the hub's servers out of it again
   crafthub clients on cline
   ```
 
-  `--format toml`, `--key <object holding the servers>`, `--typed` (entries carry `"type": "stdio"`) and `--restart` cover clients that differ. For a client whose settings can't be edited at all, `crafthub snippet` prints the servers to add by hand.
+  `--format toml` (or `jsonc`: JSON with comments, which are kept), `--key <object holding the servers>`, `--typed` (entries carry `"type": "stdio"`) and `--restart` cover clients that differ. For a client whose settings can't be edited at all, `crafthub snippet` prints the servers to add by hand.
 
 ## Adding apps
 
