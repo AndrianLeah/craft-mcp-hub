@@ -98,8 +98,8 @@ fn newest_below(base: &Path, depth: usize, name: &str) -> Option<PathBuf> {
 /// Claude Code's command-line program: on PATH, in its usual install folders, or the copy that
 /// ships inside the Claude desktop app.
 fn find_claude() -> Option<PathBuf> {
-    if let Some(given) = std::env::var_os("CRAFTHUB_CLAUDE").filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(given));
+    if let Some(given) = paths::env_dir("CRAFTHUB_CLAUDE") {
+        return Some(given);
     }
     if let Some(found) = paths::find_in_path("claude") {
         return Some(found);

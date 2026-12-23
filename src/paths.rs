@@ -166,7 +166,8 @@ pub fn lang_dir() -> PathBuf {
     hub_home().join("lang")
 }
 
-fn env_dir(var: &str) -> Option<PathBuf> {
+/// The folder a variable names; `None` when it isn't set, or is empty.
+pub(crate) fn env_dir(var: &str) -> Option<PathBuf> {
     std::env::var_os(var).filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 

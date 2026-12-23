@@ -17,6 +17,7 @@
 use crate::config::{Config, CustomClient};
 use crate::{paths, sync, timefmt};
 use serde_json::Value;
+use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -89,6 +90,10 @@ pub struct Client {
     found: Found,
     /// Whether the client reads its servers only when it starts.
     pub needs_restart: bool,
+    /// What the client calls itself when it connects (see [`identify`]), in small letters.
+    says: &'static [&'static str],
+    /// See [`color`].
+    color: [u8; 3],
 }
 
 pub fn is_built_in(id: &str) -> bool {
@@ -122,6 +127,8 @@ fn custom(id: &str, described: &CustomClient) -> &'static Client {
         file: Location::At(PathBuf::from(&described.file)),
         found: Found::Folder,
         needs_restart: described.restart,
+        says: &[],
+        color: UNKNOWN_COLOR,
     }));
     known.push((id.to_string(), described.clone(), client));
     client
@@ -137,35 +144,39 @@ pub fn all() -> Vec<&'static Client> {
     all_in(&Config::load())
 }
 
-/// The client a session comes from, by the name it gave as it connected (MCP's `clientInfo`, as
-/// in "claude-code 2.1.4" or "claude-ai 0.1.0"): the id of a client the hub knows, or `None`.
-/// The names are the clients' own; words that could be another's are tried after it.
+/// The client a session comes from, by the name it gave as it connected (MCP's `clientInfo`, as in
+/// "claude-code 2.1.4" or "claude-ai 0.1.0"): the id of a client the hub knows, or `None`. A client is
+/// known by its words ([`Client::says`]), whole and one after another: the longest ones, then the first
+/// ones, as "cursor-vscode" is Cursor. A described client is known by its id or its name.
 pub fn identify(client_info: &str) -> Option<&'static str> {
-    const NAMES: &[(&str, &str)] = &[
-        ("claude-code", CLAUDE_CODE),
-        ("claude code", CLAUDE_CODE),
-        // The Claude desktop app's agent sessions: "local-agent-mode-<server>".
-        ("local-agent-mode", "claude-desktop"),
-        // Cursor calls itself "cursor-vscode": before VS Code.
-        ("cursor", "cursor"),
-        // Claude Desktop is "claude-ai".
-        ("claude", "claude-desktop"),
-        ("codex", "codex"),
-        ("visual studio code", "vscode"),
-        ("vscode", "vscode"),
-        ("copilot", "copilot-cli"),
-        ("gemini", "gemini-cli"),
-        ("windsurf", "devin"),
-        ("devin", "devin"),
-        ("antigravity", "antigravity"),
-        ("kiro", "kiro"),
-        ("lm studio", "lm-studio"),
-        ("lm-studio", "lm-studio"),
-        ("lmstudio", "lm-studio"),
-        ("zed", "zed"),
-    ];
-    let name = client_info.to_lowercase();
-    NAMES.iter().find(|(word, _)| name.contains(word)).map(|(_, id)| *id)
+    identify_among(all, client_info)
+}
+
+fn identify_among(all: impl FnOnce() -> Vec<&'static Client>, client_info: &str) -> Option<&'static str> {
+    let info = words(client_info);
+    let place = |phrase: &str| -> Option<(Reverse<usize>, usize)> {
+        let phrase = words(phrase);
+        let at = info.windows(phrase.len().max(1)).position(|part| part == phrase)?;
+        Some((Reverse(phrase.len()), at))
+    };
+    let known = BUILT_IN.iter().flat_map(|client| client.says.iter().filter_map(move |phrase| Some((place(phrase)?, client.id))));
+    if let Some((_, id)) = known.min() {
+        return Some(id);
+    }
+    all().into_iter().filter(|client| !is_built_in(client.id)).find(|client| place(client.id).or_else(|| place(client.name)).is_some()).map(|client| client.id)
+}
+
+/// The words of a name, in small letters.
+fn words(name: &str) -> Vec<String> {
+    name.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).map(str::to_string).collect()
+}
+
+/// The colour of a client the hub has no colour for.
+pub const UNKNOWN_COLOR: [u8; 3] = [0x80, 0x7B, 0x72];
+
+/// The colour the panel draws a client in (red, green, blue), by its id.
+pub fn color(id: Option<&str>) -> [u8; 3] {
+    BUILT_IN.iter().find(|client| Some(client.id) == id).map_or(UNKNOWN_COLOR, |client| client.color)
 }
 
 pub fn get(id: &str) -> Option<&'static Client> {
@@ -372,6 +383,9 @@ mod tests {
 
     #[test]
     fn a_session_s_client_is_known_by_the_name_it_gives() {
+        let described = CustomClient { name: "My Agent".to_string(), file: "/x".to_string(), ..Default::default() };
+        let config = Config { custom_clients: [("cline".to_string(), described)].into(), ..Default::default() };
+        let identify = |info| identify_among(|| all_in(&config), info);
         assert_eq!(identify("claude-code 2.1.4"), Some(CLAUDE_CODE));
         assert_eq!(identify("claude-ai 0.1.0"), Some("claude-desktop"));
         assert_eq!(identify("local-agent-mode-figcraft 1.0.0"), Some("claude-desktop"));
@@ -380,12 +394,17 @@ mod tests {
         assert_eq!(identify("cursor-vscode 1.0.0"), Some("cursor"));
         assert_eq!(identify("gemini-cli-mcp-client 0.9"), Some("gemini-cli"));
         assert_eq!(identify("Zed 0.200"), Some("zed"));
+        assert_eq!(identify("codex_vscode 0.5"), Some("codex"));
+        assert_eq!(identify("lmstudio-mcp-bridge 1.0"), Some("lm-studio"));
+        assert_eq!(identify("GitHub Copilot in Visual Studio Code"), Some("vscode"));
         assert_eq!(identify("crafthub-check 1.0"), None);
-        // Every id it gives is a client the hub knows.
-        for name in ["claude-code", "claude-ai", "codex", "vscode", "cursor", "copilot", "gemini", "windsurf", "antigravity", "kiro", "lm studio", "zed"] {
-            let id = identify(name).expect("known");
-            assert!(get(id).is_some(), "{id}");
-        }
+        // Whole words only: "zed" is in many.
+        assert_eq!(identify("customized-agent 1.0"), None);
+        assert_eq!(identify(""), None);
+        // One that was described to the hub, by its id or its name.
+        assert_eq!(identify("cline 3.1"), Some("cline"));
+        assert_eq!(identify("my-agent/2.0"), Some("cline"));
+        assert_eq!(identify("my other agent"), None);
     }
 
     const HUB: &str = "/opt/crafthub/crafthub";
@@ -429,6 +448,8 @@ mod tests {
             file: Location::At(file.clone()),
             found,
             needs_restart: false,
+            says: &[],
+            color: UNKNOWN_COLOR,
         };
         assert!(client(Found::Folder).detected());
         assert!(!client(Found::File).detected());

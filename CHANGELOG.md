@@ -38,6 +38,7 @@
 - **Two changes to an AI client's file at the same moment are both kept.** The panel turning an app on while an assistant ran `crafthub on` for another could write over each other's change in the client's file, and so could the client saving its settings right then. The hub's programs change those files one at a time now, and look again just before writing.
 - **`crafthub off` no longer fails for a file that isn't its business.** An AI client you never enabled, whose settings file the hub can't read (one with a comment in it, say), made every `off`, `remove` and uninstall end with an error. It is one only when the file may have the app in it.
 - **A client you described can be forgotten when its file is broken.** `crafthub clients remove` failed each time until the file was mended. It forgets the client and says what it couldn't do.
+- **A chat is shown under the right AI client.** One that calls itself "customized-agent" appeared in the panel as Zed's, for the three letters in its name. The chats of a client you described to the hub appear under its name now.
 - **Decimal numbers keep their last digit.** A number with 16 or 17 digits, in an app's answer or in an AI client's settings file, could come out one unit off at the end.
 
 ## 1.2.2

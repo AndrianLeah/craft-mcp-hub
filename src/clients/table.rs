@@ -6,7 +6,8 @@ use super::{locations, Client, Found, Kind, Location};
 pub const CLAUDE_CODE: &str = "claude-code";
 
 /// The clients the hub knows by itself. Each one's settings file, the key of its servers, the
-/// shape of an entry and whether it needs a restart come from the page cited next to it.
+/// shape of an entry and whether it needs a restart come from the page cited next to it. A new one is
+/// an entry here, a function in `locations`, and its line in TECHNICAL.md and README.md.
 pub(super) static BUILT_IN: [Client; 12] = [
     Client {
         id: CLAUDE_CODE,
@@ -15,6 +16,8 @@ pub(super) static BUILT_IN: [Client; 12] = [
         file: Location::Known(locations::claude_config_file),
         found: Found::Folder,
         needs_restart: false,
+        says: &["claude code"],
+        color: [0x7C, 0x5C, 0xE0],
     },
     Client {
         id: "claude-desktop",
@@ -23,6 +26,9 @@ pub(super) static BUILT_IN: [Client; 12] = [
         file: Location::Known(locations::claude_desktop_file),
         found: Found::Folder,
         needs_restart: true,
+        // It is "claude-ai"; its agent sessions are "local-agent-mode-<server>".
+        says: &["claude", "local agent mode"],
+        color: [0xD0, 0x4A, 0x8E],
     },
     Client {
         id: "cursor",
@@ -31,6 +37,9 @@ pub(super) static BUILT_IN: [Client; 12] = [
         file: Location::Known(locations::cursor_file),
         found: Found::Folder,
         needs_restart: false,
+        // "cursor-vscode".
+        says: &["cursor"],
+        color: [0x5B, 0x6B, 0x86],
     },
     Client {
         id: "vscode",
@@ -40,6 +49,8 @@ pub(super) static BUILT_IN: [Client; 12] = [
         file: Location::Known(locations::vscode_file),
         found: Found::Folder,
         needs_restart: false,
+        says: &["visual studio code", "vscode"],
+        color: [0x1E, 0x9B, 0xD7],
     },
     Client {
         id: "codex",
@@ -48,6 +59,8 @@ pub(super) static BUILT_IN: [Client; 12] = [
         file: Location::Known(locations::codex_file),
         found: Found::Folder,
         needs_restart: true,
+        says: &["codex"],
+        color: [0x3E, 0x6F, 0xE0],
     },
     // Devin Desktop is the new name of Windsurf (https://docs.devin.ai/desktop/devin-desktop-faq),
     // and it reads the same user file as Devin CLI: https://docs.devin.ai/desktop/cascade/mcp and
@@ -60,6 +73,8 @@ pub(super) static BUILT_IN: [Client; 12] = [
         file: Location::Known(locations::devin_file),
         found: Found::Folder,
         needs_restart: true,
+        says: &["devin", "windsurf"],
+        color: [0x9B, 0x4D, 0xB8],
     },
     // https://geminicli.com/docs/reference/configuration and
     // https://github.com/google-gemini/gemini-cli/blob/main/docs/tools/mcp-server.md: servers are
@@ -72,6 +87,8 @@ pub(super) static BUILT_IN: [Client; 12] = [
         file: Location::Known(locations::gemini_file),
         found: Found::File,
         needs_restart: false,
+        says: &["gemini"],
+        color: [0x4A, 0x5F, 0xC8],
     },
     // https://antigravity.google/docs/mcp: one file for the IDE and the CLI, whose `/mcp` has to
     // reload it.
@@ -82,6 +99,8 @@ pub(super) static BUILT_IN: [Client; 12] = [
         file: Location::Known(locations::antigravity_file),
         found: Found::Folder,
         needs_restart: true,
+        says: &["antigravity"],
+        color: [0xB8, 0x5C, 0xA6],
     },
     // https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-mcp-servers, and
     // COPILOT_HOME from https://docs.github.com/en/copilot/how-tos/use-copilot-agents/use-copilot-cli
@@ -92,6 +111,8 @@ pub(super) static BUILT_IN: [Client; 12] = [
         file: Location::Known(locations::copilot_file),
         found: Found::Folder,
         needs_restart: false,
+        says: &["copilot"],
+        color: [0x6A, 0x5A, 0xC9],
     },
     // https://kiro.dev/docs/mcp/configuration: "Changes to MCP configuration apply automatically
     // when you save the file."
@@ -102,6 +123,8 @@ pub(super) static BUILT_IN: [Client; 12] = [
         file: Location::Known(locations::kiro_file),
         found: Found::Folder,
         needs_restart: false,
+        says: &["kiro"],
+        color: [0x8E, 0x6C, 0xD8],
     },
     // https://lmstudio.ai/docs/app/mcp ("follows Cursor's mcp.json notation"); where the file is
     // and that it is loaded when saved: https://lmstudio.ai/blog/lmstudio-v0.3.17
@@ -112,6 +135,8 @@ pub(super) static BUILT_IN: [Client; 12] = [
         file: Location::Known(locations::lm_studio_file),
         found: Found::Folder,
         needs_restart: false,
+        says: &["lm studio", "lmstudio"],
+        color: [0x5E, 0x7F, 0xB0],
     },
     // https://zed.dev/docs/ai/mcp: `context_servers` in the settings file, which Zed starts with
     // comments (assets/settings/initial_user_settings.json in its repository).
@@ -122,6 +147,8 @@ pub(super) static BUILT_IN: [Client; 12] = [
         file: Location::Known(locations::zed_file),
         found: Found::Folder,
         needs_restart: false,
+        says: &["zed"],
+        color: [0x2F, 0x5D, 0xB8],
     },
 ];
 
@@ -160,6 +187,18 @@ mod tests {
         assert_eq!(bridge("figcraft").entry(Shape::Typed), json!({ "type": "stdio", "command": command, "args": args }));
         assert_eq!(bridge("figcraft").entry(Shape::Copilot), json!({ "type": "local", "command": command, "args": args, "tools": ["*"] }));
         assert_eq!(bridge("figcraft").entry(Shape::ClaudeCode), json!({ "type": "stdio", "command": command, "args": args, "env": {} }));
+    }
+
+    #[test]
+    fn each_client_has_words_and_a_colour_of_its_own() {
+        for client in &BUILT_IN {
+            assert!(!client.says.is_empty(), "{}: its chats would be nobody's", client.id);
+            for words in client.says {
+                assert_eq!(super::super::identify(words), Some(client.id), "{words}");
+            }
+        }
+        let colours: HashSet<[u8; 3]> = BUILT_IN.iter().map(|client| client.color).chain([super::super::UNKNOWN_COLOR]).collect();
+        assert_eq!(colours.len(), BUILT_IN.len() + 1);
     }
 
     #[test]

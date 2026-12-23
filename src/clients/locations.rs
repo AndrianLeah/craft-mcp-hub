@@ -6,10 +6,7 @@ use std::path::PathBuf;
 
 /// Claude Code's user settings file.
 pub(super) fn claude_config_file() -> PathBuf {
-    match std::env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()) {
-        Some(dir) => PathBuf::from(dir).join(".claude.json"),
-        None => paths::home_dir().join(".claude.json"),
-    }
+    paths::env_dir("CLAUDE_CONFIG_DIR").unwrap_or_else(paths::home_dir).join(".claude.json")
 }
 
 pub(super) fn claude_desktop_file() -> PathBuf {
@@ -40,7 +37,7 @@ pub(super) fn vscode_file() -> PathBuf {
 }
 
 pub(super) fn codex_file() -> PathBuf {
-    let home = std::env::var_os("CODEX_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| paths::home_dir().join(".codex"));
+    let home = paths::env_dir("CODEX_HOME").unwrap_or_else(|| paths::home_dir().join(".codex"));
     home.join("config.toml")
 }
 
@@ -52,7 +49,7 @@ pub(super) fn devin_file() -> PathBuf {
 
 /// `~/.gemini/settings.json`, where `GEMINI_CLI_HOME` stands for the home folder when it is set.
 pub(super) fn gemini_file() -> PathBuf {
-    let home = std::env::var_os("GEMINI_CLI_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(paths::home_dir);
+    let home = paths::env_dir("GEMINI_CLI_HOME").unwrap_or_else(paths::home_dir);
     home.join(".gemini").join("settings.json")
 }
 
@@ -62,7 +59,7 @@ pub(super) fn antigravity_file() -> PathBuf {
 
 /// `~/.copilot/mcp-config.json`, where `COPILOT_HOME` replaces the whole `~/.copilot` when it is set.
 pub(super) fn copilot_file() -> PathBuf {
-    let home = std::env::var_os("COPILOT_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| paths::home_dir().join(".copilot"));
+    let home = paths::env_dir("COPILOT_HOME").unwrap_or_else(|| paths::home_dir().join(".copilot"));
     home.join("mcp-config.json")
 }
 
@@ -82,7 +79,7 @@ pub(super) fn zed_file() -> PathBuf {
     } else if cfg!(target_os = "macos") {
         paths::home_dir().join(".config").join("zed")
     } else {
-        std::env::var_os("FLATPAK_XDG_CONFIG_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(paths::app_config_dir).join("zed")
+        paths::env_dir("FLATPAK_XDG_CONFIG_HOME").unwrap_or_else(paths::app_config_dir).join("zed")
     };
     dir.join("settings.json")
 }

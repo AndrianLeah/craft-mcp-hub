@@ -6,6 +6,7 @@
 //! Green means on, working or the thing to do; amber, that something needs the person; red, that
 //! something failed. The AI clients each have a colour of their own, kept away from those three.
 
+use crafthub::clients;
 use eframe::egui::{self, Color32, CornerRadius, Stroke};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -164,22 +165,8 @@ pub fn preference(chosen: Option<&str>) -> egui::ThemePreference {
 
 /// The colour an AI client is drawn in, by its id; a neutral one for a client the hub doesn't know.
 pub fn client_color(id: Option<&str>) -> Color32 {
-    let rgb = |r, g, b| Color32::from_rgb(r, g, b);
-    match id {
-        Some("claude-code") => rgb(0x7C, 0x5C, 0xE0),
-        Some("claude-desktop") => rgb(0xD0, 0x4A, 0x8E),
-        Some("codex") => rgb(0x3E, 0x6F, 0xE0),
-        Some("vscode") => rgb(0x1E, 0x9B, 0xD7),
-        Some("cursor") => rgb(0x5B, 0x6B, 0x86),
-        Some("gemini-cli") => rgb(0x4A, 0x5F, 0xC8),
-        Some("devin") => rgb(0x9B, 0x4D, 0xB8),
-        Some("antigravity") => rgb(0xB8, 0x5C, 0xA6),
-        Some("copilot-cli") => rgb(0x6A, 0x5A, 0xC9),
-        Some("kiro") => rgb(0x8E, 0x6C, 0xD8),
-        Some("lm-studio") => rgb(0x5E, 0x7F, 0xB0),
-        Some("zed") => rgb(0x2F, 0x5D, 0xB8),
-        _ => rgb(0x80, 0x7B, 0x72),
-    }
+    let [r, g, b] = clients::color(id);
+    Color32::from_rgb(r, g, b)
 }
 
 /// egui's own widgets in a theme's colours: flat, nothing growing under the pointer.
