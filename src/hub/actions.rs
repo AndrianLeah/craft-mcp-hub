@@ -236,12 +236,15 @@ pub fn turn_on(id: &str) -> Result<(), String> {
     if failures.len() == enabled.len() {
         return Err(failures.join("\n"));
     }
-    start_server(&app)?;
+    let started = start_server(&app);
     if failures.is_empty() {
-        Ok(())
-    } else {
-        Err(format!("{} is on, but could not be registered everywhere.\n{}", app.name, failures.join("\n")))
+        return started;
     }
+    let failures = failures.join("\n");
+    Err(match started {
+        Ok(()) => format!("{} is on, but could not be registered everywhere.\n{failures}", app.name),
+        Err(why) => format!("{why}\nIt could not be registered everywhere either.\n{failures}"),
+    })
 }
 
 /// Makes sure an app can be started: its tool is there (fetched first, where the hub fetches it)
@@ -504,13 +507,14 @@ pub fn set_roots(id: &str, dirs: &[String], save: Option<&str>) -> Result<(), St
     })?;
     let hub = Hub::load();
     // The live server opens the desktop app with the new folders from now on. An app that is
-    // already open keeps the ones it was opened with.
-    if let Some(live) = hub.app(&live_id(id)).filter(|live| live.configured && was_running(live)) {
-        start_server(&live)?;
-    }
-    match hub.app(id) {
-        Some(changed) if was_running(&changed) => start_server(&changed),
-        _ => Ok(()),
+    // already open keeps the ones it was opened with. Each is restarted, whatever happens to the
+    // other: neither may go on with the folders of before.
+    let servers = [hub.app(id), hub.app(&live_id(id)).filter(|live| live.configured)];
+    let failures: Vec<String> = servers.iter().flatten().filter(|app| was_running(app)).filter_map(|app| start_server(app).err()).collect();
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
     }
 }
 

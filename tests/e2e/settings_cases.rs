@@ -20,6 +20,7 @@ pub const ALL: &[Test] = &[
     ("changes_made_at_the_same_time_are_all_kept", changes_made_at_the_same_time_are_all_kept),
     ("a_folder_saved_by_an_older_hub_is_still_given_and_then_written_anew", a_folder_saved_by_an_older_hub_is_still_given_and_then_written_anew),
     ("root_refuses_folders_the_engine_cant_take", root_refuses_folders_the_engine_cant_take),
+    ("folders_reach_the_engine_when_the_live_server_cant_start_again", folders_reach_the_engine_when_the_live_server_cant_start_again),
     ("a_folder_given_from_where_the_command_runs_is_kept_whole", a_folder_given_from_where_the_command_runs_is_kept_whole),
     ("someone_elses_entry_is_replaced_once_with_a_copy_kept", someone_elses_entry_is_replaced_once_with_a_copy_kept),
     ("turning_off_leaves_someone_elses_entry_alone", turning_off_leaves_someone_elses_entry_alone),
@@ -34,6 +35,7 @@ pub const ALL: &[Test] = &[
     ("a_custom_app_keeps_its_program_as_a_full_path_and_its_port", a_custom_app_keeps_its_program_as_a_full_path_and_its_port),
     ("on_starts_nothing_when_the_only_clients_file_is_broken", on_starts_nothing_when_the_only_clients_file_is_broken),
     ("on_registers_where_it_can_and_says_where_it_could_not", on_registers_where_it_can_and_says_where_it_could_not),
+    ("on_says_where_it_could_not_register_when_the_engine_fails_too", on_says_where_it_could_not_register_when_the_engine_fails_too),
     ("on_without_a_client_says_how_to_enable_one", on_without_a_client_says_how_to_enable_one),
     ("uninstall_takes_out_what_the_hub_put_there_and_nothing_else", uninstall_takes_out_what_the_hub_put_there_and_nothing_else),
     ("uninstall_with_settings_that_cant_be_read_still_cleans_the_clients", uninstall_with_settings_that_cant_be_read_still_cleans_the_clients),
@@ -278,6 +280,39 @@ fn a_folder_saved_by_an_older_hub_is_still_given_and_then_written_anew() {
     assert_eq!(fake.get("root"), None, "{}", fs::read_to_string(&file).unwrap());
     assert_eq!(fake.get("roots"), Some(&toml::Value::Array(vec![new.into()])), "{}", fs::read_to_string(&file).unwrap());
     assert_eq!(hub.engine_args(), ["mcp", "--automation-read-root", new, "--automation-write-root", new]);
+}
+
+/// An app and its live server both run, and the live one can't start again: another program takes
+/// its port as it stops. The app's own engine still gets the folders chosen, and the failure is
+/// said.
+fn folders_reach_the_engine_when_the_live_server_cant_start_again() {
+    let hub = TestHub::new("folders_reach_the_engine_when_the_live_server_cant_start_again");
+    let (port, live_port, _) = hub.add_live_app("fake");
+    hub.run(&["restart", "fake"]);
+    hub.run(&["restart", "fake-live"]);
+    hub.wait_for_server(port, "the engine", |status| status["engine"]["state"] == "ready");
+    let docs = hub.user.join("Docs");
+    fs::create_dir_all(&docs).unwrap();
+
+    let over = AtomicBool::new(false);
+    let said = thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut taken = None;
+            // (Not for ever: `run_failing` ends the test when the command does well.)
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while !over.load(Ordering::Relaxed) && Instant::now() < deadline {
+                taken = taken.or_else(|| TcpListener::bind((Ipv4Addr::LOCALHOST, live_port)).ok());
+                thread::sleep(Duration::from_millis(1));
+            }
+            assert!(taken.is_some(), "the live server never let go of its port");
+        });
+        let said = hub.run_failing(&["root", "fake", arg(&docs)]);
+        over.store(true, Ordering::Relaxed);
+        said
+    });
+    assert!(said.contains(&format!("port {live_port} is already used by another program")), "{said}");
+    hub.wait_for_server(port, "the engine", |status| status["engine"]["state"] == "ready");
+    assert!(hub.engine_args().contains(&arg(&docs).to_string()), "the engine still has the folders of before: {:?}", hub.engine_args());
 }
 
 /// What an engine can't take is refused before anything is saved or started: a folder that isn't
@@ -744,6 +779,22 @@ fn on_registers_where_it_can_and_says_where_it_could_not() {
     assert_eq!(servers_in(&good)["fake"]["args"], json!(["connect", "fake"]));
     assert_eq!(fs::read_to_string(&bad).unwrap(), broken);
     hub.wait_for_server(port, "the server", |status| status["app"] == "fake" && status["engine"]["state"] == "ready");
+}
+
+/// The engine doesn't start, and one client's file is broken: `on` says both, so that fixing the
+/// engine doesn't leave the app missing from that client without a word.
+fn on_says_where_it_could_not_register_when_the_engine_fails_too() {
+    let hub = TestHub::new("on_says_where_it_could_not_register_when_the_engine_fails_too");
+    use_test_client(&hub);
+    let bad = hub.user.join("broken-client").join("mcp.json");
+    add_client(&hub, "broken", &bad, true);
+    fs::write(&bad, "{ \"mcpServers\": ").unwrap();
+    hub.add_app("fake");
+    hub.refuse_engine_starts();
+
+    let said = hub.run_failing(&["on", "fake"]);
+    assert!(said.contains("The server is up, but the fake engine does not start: "), "{said}");
+    assert!(said.contains(&format!("\nIt could not be registered everywhere either.\nbroken: {} is not plain JSON", bad.display())), "{said}");
 }
 
 /// No client enabled: nowhere to register the app, so `on` says how to enable one, and starts
