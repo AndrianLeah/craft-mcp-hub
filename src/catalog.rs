@@ -97,7 +97,7 @@ fn usable(app: &CatalogApp) -> bool {
         && app.id.len() <= 40
         && plain(&app.id)
         && !app.id.starts_with('-')
-        && !app.id.ends_with(crate::config::LIVE_SUFFIX)
+        && !crate::config::ServerId::parse(&app.id).live
         && !app.binary.contains(['/', '\\'])
         && app.binary != ".."
 }

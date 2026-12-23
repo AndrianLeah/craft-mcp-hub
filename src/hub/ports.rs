@@ -5,27 +5,13 @@ use super::*;
 use crate::control::Stranger;
 use std::fmt;
 
-/// What each port the hub has given out is for: an app's server, a live server, or a desktop
-/// app's control server (`figcraft-live control`).
-pub(super) fn port_owners(config: &Config) -> Vec<(String, u16)> {
-    let mut owners = Vec::new();
-    for (id, app) in &config.apps {
-        owners.push((id.clone(), app.port));
-        if let Some(live) = app.live {
-            owners.push((live_id(id), live.port));
-            owners.push((format!("{} control", live_id(id)), live.control));
-        }
-    }
-    owners
-}
-
 /// Why a port can't be an app's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PortConflict {
     /// The system keeps the ports below 1024.
     Reserved(u16),
     /// The hub has already given it out, to this.
-    Given { port: u16, to: String },
+    Given { port: u16, to: PortOwner },
     /// Something is on it that isn't the app's server.
     Used { port: u16, by: Stranger },
 }
@@ -46,23 +32,19 @@ impl From<PortConflict> for String {
     }
 }
 
-/// Why this port can't be given to `owner` (a server, or a live server's `<id> control`), from the
-/// ports the hub has already given out; `None` when it can.
-pub(super) fn port_taken(config: &Config, owner: &str, port: u16) -> Option<PortConflict> {
+/// Why this port can't be given to `owner`, from the ports the hub has already given out; `None`
+/// when it can.
+pub(super) fn port_taken(config: &Config, owner: &PortOwner, port: u16) -> Option<PortConflict> {
     if port < 1024 {
         return Some(PortConflict::Reserved(port));
     }
-    let (other, _) = port_owners(config).into_iter().find(|(other, given)| other != owner && *given == port)?;
-    let to = match other.strip_suffix(" control") {
-        Some(live) => format!("the desktop app of {live} (its control port)"),
-        None => other,
-    };
+    let (to, _) = config.port_owners().into_iter().find(|(other, given)| other != owner && *given == port)?;
     Some(PortConflict::Given { port, to })
 }
 
 /// Why this app can't use the port, or `None` when it can.
 pub fn port_conflict(config: &Config, id: &str, port: u16) -> Option<PortConflict> {
-    if let Some(taken) = port_taken(config, id, port) {
+    if let Some(taken) = port_taken(config, &PortOwner::Server(config.server(id)), port) {
         return Some(taken);
     }
     match control::occupant(id, port) {
@@ -74,8 +56,8 @@ pub fn port_conflict(config: &Config, id: &str, port: u16) -> Option<PortConflic
 /// A port for an app: the one it would prefer if no other app has it, else the first one from
 /// 7830 that no app has, no known app uses by default and nothing is listening on.
 pub fn free_port(config: &Config, preferred: Option<u16>) -> u16 {
-    let given = config.ports();
-    let taken = |port: u16| given.contains(&port);
+    let given = config.port_owners();
+    let taken = |port: u16| given.iter().any(|(_, given)| *given == port);
     if let Some(port) = preferred.filter(|p| !taken(*p) && !control::port_in_use(*p)) {
         return port;
     }
@@ -93,14 +75,16 @@ mod tests {
             toml::from_str("[apps.figcraft]\nport = 7805\n\n[apps.figcraft.live]\nport = 7905\ncontrol = 7705\n\n[apps.wordcraft]\nport = 7806\n").unwrap();
         assert_eq!(preferred_live_ports(7806), (Some(7906), Some(7706)));
         assert_eq!(preferred_live_ports(1100), (Some(1200), None));
-        let why = |owner: &str, port: u16| port_taken(&config, owner, port).map(|conflict| conflict.to_string());
-        assert_eq!(why("wordcraft-live", 7905).as_deref(), Some("Port 7905 is already given to figcraft-live."));
-        assert_eq!(why("wordcraft-live control", 7705).as_deref(), Some("Port 7705 is already given to the desktop app of figcraft-live (its control port)."));
-        assert_eq!(why("wordcraft", 80).as_deref(), Some("Port 80 is reserved by the system: use 1024 or higher."));
+        let server = |name: &str| PortOwner::Server(config.server(name));
+        let desktop = |app: &str| PortOwner::Desktop(app.to_string());
+        let why = |owner: &PortOwner, port: u16| port_taken(&config, owner, port).map(|conflict| conflict.to_string());
+        assert_eq!(why(&server("wordcraft-live"), 7905).as_deref(), Some("Port 7905 is already given to figcraft-live."));
+        assert_eq!(why(&desktop("wordcraft"), 7705).as_deref(), Some("Port 7705 is already given to the desktop app of figcraft-live (its control port)."));
+        assert_eq!(why(&server("wordcraft"), 80).as_deref(), Some("Port 80 is reserved by the system: use 1024 or higher."));
         // Its own ports are its own.
-        assert_eq!(port_taken(&config, "figcraft-live", 7905), None);
-        assert_eq!(port_taken(&config, "figcraft-live control", 7705), None);
-        assert_eq!(port_taken(&config, "wordcraft-live", 7906), None);
+        assert_eq!(port_taken(&config, &server("figcraft-live"), 7905), None);
+        assert_eq!(port_taken(&config, &desktop("figcraft"), 7705), None);
+        assert_eq!(port_taken(&config, &server("wordcraft-live"), 7906), None);
         // A new app doesn't get them either.
         assert_eq!(free_port(&config, Some(7905)), free_port(&config, None));
         // Nor one another program listens on.

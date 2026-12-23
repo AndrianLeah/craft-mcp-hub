@@ -264,3 +264,19 @@ fn a_button_in_the_chosen_card_takes_its_click() {
     frame(vec![press(true)]);
     assert!(frame(vec![press(false)]).1, "the card took the button's click");
 }
+
+/// "Live" may be part of an app's own name: only what the hub adds for its window is left out.
+#[test]
+fn a_window_is_called_by_its_apps_own_name() {
+    let config = |name: &str| {
+        format!(
+            "[apps.studio]\nname = \"{name}\"\nport = 7830\ncli = [\"studio-cli\"]\ncustom = true\n\n[apps.studio.attach]\nargs = [\"mcp\", \"--attach\", \"{{port}}\"]\n"
+        )
+    };
+    for name in ["Studio", "Studio Live One", "My Live Set", "Ableton Live"] {
+        let hub = Hub::made_up(toml::from_str(&config(name)).unwrap(), catalog::Catalog { apps: Vec::new(), ..catalog::load() });
+        let live = hub.app("studio-live").expect("its window");
+        assert_eq!(model::name_in_details(&live), format!("{name} · in its window"));
+        assert_eq!(model::name_in_details(&hub.app("studio").expect("the app")), name);
+    }
+}

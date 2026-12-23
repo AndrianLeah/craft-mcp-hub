@@ -220,10 +220,8 @@ impl Panel {
             self.clear_details_filters();
         }
         // In alphabetical order, an app's window right after it.
-        let base_name =
-            |row: &Row| rows.iter().find(|other| other.app.id == row.app.base_id()).map_or_else(|| row.app.name.clone(), |base| base.app.name.clone());
         let mut present: Vec<&Row> = rows.iter().filter(|row| model::present(row)).collect();
-        present.sort_by_key(|row| (base_name(row).to_lowercase(), row.app.live.is_some()));
+        present.sort_by_key(|row| (row.app.base_name().to_lowercase(), row.app.live.is_some()));
         self.details_filters(ui, &present, overview);
         ui.add_space(12.0);
         let (search, states, by) = (self.details_search.clone(), self.details_show.clone(), self.details_by.clone());
@@ -385,7 +383,7 @@ impl Panel {
                 ui.spacing_mut().item_spacing.y = 3.0;
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    let name = if app.live.is_some() { tr!("{app} · in its window", app = app.name.replace(" Live", "")) } else { app.name.clone() };
+                    let name = model::name_in_details(app);
                     ui.label(words(name, 15.5, th().strong));
                     match app.origin {
                         Origin::Custom => drop(ui.label(words(tr!("custom"), SMALL_SIZE, th().caption))),
@@ -433,7 +431,7 @@ impl Panel {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     let (word, _) = state_in_details(row);
                     let state_width = if wait { 14.0 } else { galley(ui, &word, 13.0, th().text).size().x } + 10.0 + 34.0;
-                    let name = if app.live.is_some() { tr!("{app} · in its window", app = app.name.replace(" Live", "")) } else { app.name.clone() };
+                    let name = model::name_in_details(app);
                     label_up_to(ui, ui.available_width() - state_width - 8.0, words(name, 15.5, th().strong));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.state_and_menu(ui, row, wait, busy));
                 });

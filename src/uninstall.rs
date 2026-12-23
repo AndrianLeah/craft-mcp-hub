@@ -132,8 +132,9 @@ pub fn run_with(mut progress: impl FnMut(Stage)) -> Vec<(Stage, String, Result<(
     for app in hub.apps().into_iter().filter(|app| app.configured || unreadable.is_some()) {
         let what = if app.configured { format!("{} turned off", app.name) } else { format!("{} taken out of the AI clients", app.name) };
         done.push((Stage::Apps, what, hub::turn_off(&app.id)));
-        if unreadable.is_some() && hub.app(&hub::live_id(&app.id)).is_some() {
-            done.push((Stage::Apps, format!("{} Live taken out of the AI clients", app.name), hub::turn_off(&hub::live_id(&app.id))));
+        let live = if unreadable.is_some() { hub.app(&hub::live_id(&app.id)) } else { None };
+        if let Some(live) = live {
+            done.push((Stage::Apps, format!("{} taken out of the AI clients", live.name), hub::turn_off(&live.id)));
         }
     }
     progress(Stage::Programs);

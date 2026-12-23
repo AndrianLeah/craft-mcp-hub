@@ -4,6 +4,7 @@ use crate::profiles::Start;
 use crate::{files, paths};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -18,6 +19,46 @@ pub const QUIET_STOP_MINUTES: f64 = 30.0;
 
 /// What an app's live server is called, after the app's id: `figcraft-live`.
 pub const LIVE_SUFFIX: &str = "-live";
+
+/// Whose server it is, by the name it is registered under in the AI clients: an app's own
+/// (`figcraft`), or its live server (`figcraft-live`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerId {
+    pub app: String,
+    pub live: bool,
+}
+
+impl ServerId {
+    pub fn parse(name: &str) -> ServerId {
+        match name.strip_suffix(LIVE_SUFFIX) {
+            Some(app) => ServerId { app: app.to_string(), live: true },
+            None => ServerId { app: name.to_string(), live: false },
+        }
+    }
+}
+
+impl fmt::Display for ServerId {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "{}{}", self.app, if self.live { LIVE_SUFFIX } else { "" })
+    }
+}
+
+/// What the hub gives a port to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PortOwner {
+    Server(ServerId),
+    /// The desktop app that this app's live server opens: its control server.
+    Desktop(String),
+}
+
+impl fmt::Display for PortOwner {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            PortOwner::Server(server) => server.fmt(f),
+            PortOwner::Desktop(app) => write!(f, "the desktop app of {app}{LIVE_SUFFIX} (its control port)"),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Config {
@@ -156,18 +197,40 @@ impl Config {
         toml::from_str(files::without_bom(text)).map_err(|e| e.to_string().lines().next().unwrap_or("").to_string())
     }
 
-    /// The port of a server, by the name it is registered under: an app's, or its live server's.
-    pub fn port_of(&self, server: &str) -> Option<u16> {
-        if let Some(saved) = self.apps.get(server) {
-            return Some(saved.port);
+    /// The server registered under this name. (An app may have been added under a name like a live
+    /// server's, by hand or before there were any: it is that app's.)
+    pub fn server(&self, name: &str) -> ServerId {
+        if self.apps.contains_key(name) {
+            ServerId { app: name.to_string(), live: false }
+        } else {
+            ServerId::parse(name)
         }
-        let base = server.strip_suffix(LIVE_SUFFIX)?;
-        Some(self.apps.get(base)?.live?.port)
     }
 
-    /// Every port the hub has given out: the apps', their live servers' and their desktop apps'.
-    pub fn ports(&self) -> Vec<u16> {
-        self.apps.values().flat_map(|app| [Some(app.port), app.live.map(|live| live.port), app.live.map(|live| live.control)]).flatten().collect()
+    /// The port of a server, by the name it is registered under: an app's, or its live server's.
+    pub fn port_of(&self, name: &str) -> Option<u16> {
+        let server = self.server(name);
+        let saved = self.apps.get(&server.app)?;
+        if server.live {
+            Some(saved.live?.port)
+        } else {
+            Some(saved.port)
+        }
+    }
+
+    /// Every port the hub has given out, and what to: the apps' servers, their live servers and
+    /// the control servers of their desktop apps.
+    pub fn port_owners(&self) -> Vec<(PortOwner, u16)> {
+        let mut owners = Vec::new();
+        for (id, app) in &self.apps {
+            let server = |live: bool| PortOwner::Server(ServerId { app: id.clone(), live });
+            owners.push((server(false), app.port));
+            if let Some(live) = app.live {
+                owners.push((server(true), live.port));
+                owners.push((PortOwner::Desktop(id.clone()), live.control));
+            }
+        }
+        owners
     }
 
     /// Whether these settings may be written back: not when the file was there but couldn't be
@@ -458,13 +521,26 @@ port = 7806
         // Set up for the app alone: no live server yet.
         assert_eq!(config.port_of("wordcraft-live"), None);
         assert_eq!(config.port_of("nothing-live"), None);
-        let mut ports = config.ports();
-        ports.sort_unstable();
-        assert_eq!(ports, [7705, 7805, 7806, 7905]);
+        let owners: Vec<(String, u16)> = config.port_owners().into_iter().map(|(owner, port)| (owner.to_string(), port)).collect();
+        let owners: Vec<(&str, u16)> = owners.iter().map(|(owner, port)| (owner.as_str(), *port)).collect();
+        assert_eq!(owners, [("figcraft", 7805), ("figcraft-live", 7905), ("the desktop app of figcraft-live (its control port)", 7705), ("wordcraft", 7806)]);
         // Written back as it was read.
         let back: Config = toml::from_str(&toml::to_string_pretty(&config).unwrap()).unwrap();
         assert_eq!(back.apps["figcraft"].live, Some(LiveConfig { port: 7905, control: 7705 }));
         assert!(!toml::to_string_pretty(&back).unwrap().contains("[apps.wordcraft.live]"));
+    }
+
+    #[test]
+    fn a_server_is_told_by_its_name() {
+        for (name, app, live) in [("figcraft", "figcraft", false), ("figcraft-live", "figcraft", true), ("live", "live", false)] {
+            let server = ServerId::parse(name);
+            assert_eq!((server.app.as_str(), server.live), (app, live), "{name}");
+            assert_eq!(server.to_string(), name);
+        }
+        // An app that was given such a name is an app: its port is its own.
+        let config: Config = toml::from_str("[apps.my-live]\nport = 7830\n").unwrap();
+        assert_eq!(config.server("my-live"), ServerId { app: "my-live".into(), live: false });
+        assert_eq!(config.port_of("my-live"), Some(7830));
     }
 
     #[test]

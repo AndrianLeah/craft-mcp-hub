@@ -3,7 +3,7 @@
 
 use crate::catalog::{self, Catalog, CatalogApp};
 use crate::clients::{self, Snapshot};
-use crate::config::{self, AppConfig, Config, CustomClient, LiveConfig, LIVE_SUFFIX};
+use crate::config::{self, AppConfig, Config, CustomClient, LiveConfig, PortOwner, ServerId, LIVE_SUFFIX};
 use crate::control::{self, CheckError, CheckOk, EngineState, Occupant, Status, Stranger};
 use crate::profiles::{self, LiveProfile, Profile, Start};
 use crate::{agent_link, discover, fetch, paths, proc, timefmt, VERSION};
@@ -104,6 +104,8 @@ impl Files {
 pub struct Live {
     /// The app this is the live server of.
     pub base: String,
+    /// That app's name.
+    pub base_name: String,
     /// The port of the desktop app's control server.
     pub control: u16,
     /// How to start the desktop app; `None` when it wasn't found.
@@ -146,6 +148,11 @@ impl App {
     /// The app whose settings this server uses: the app itself, or the one this is the live server of.
     pub fn base_id(&self) -> &str {
         self.live.as_ref().map_or(&self.id, |live| &live.base)
+    }
+
+    /// That app's name.
+    pub fn base_name(&self) -> &str {
+        self.live.as_ref().map_or(&self.name, |live| &live.base_name)
     }
 
     /// Whether the app's tool can also drive its desktop app, through a live server.
@@ -336,10 +343,9 @@ impl Hub {
     }
 
     fn resolve(&self, id: &str) -> Option<App> {
-        if let Some(live) = id.strip_suffix(LIVE_SUFFIX).and_then(|base| self.resolve_live(base)) {
-            return Some(live);
-        }
-        self.resolve_app(id)
+        let server = ServerId::parse(id);
+        let live = if server.live { self.resolve_live(&server.app) } else { None };
+        live.or_else(|| self.resolve_app(id))
     }
 
     /// An app's live server: there is one for every app whose tool can attach to its desktop app;
@@ -369,7 +375,14 @@ impl Hub {
             tagline: format!("Drives the {} window open on your screen", app.name),
             port: ports.map_or(port.unwrap_or(0), |ports| ports.port),
             configured: ports.is_some(),
-            live: Some(Live { base: base.to_string(), control: ports.map_or(control.unwrap_or(0), |ports| ports.control), desktop, attach, window }),
+            live: Some(Live {
+                base: base.to_string(),
+                base_name: app.name.clone(),
+                control: ports.map_or(control.unwrap_or(0), |ports| ports.control),
+                desktop,
+                attach,
+                window,
+            }),
             ..app
         })
     }
@@ -705,6 +718,7 @@ custom = true
             port: 7905,
             live: Some(Live {
                 base: "figcraft".into(),
+                base_name: "FigCraft".into(),
                 control: 7705,
                 desktop: Some(vec!["/apps/figcraft".into()]),
                 attach: base.profile.live.clone().unwrap(),

@@ -166,6 +166,14 @@ pub fn problem(row: &Row) -> Option<Problem> {
     (!state.missing_from.is_empty()).then(|| Problem::Missing(state.missing_from.clone()))
 }
 
+/// What an app is called in the details: its window by the app's own name, not by its live server's.
+pub fn name_in_details(app: &App) -> String {
+    match &app.live {
+        Some(live) => tr!("{app} · in its window", app = live.base_name),
+        None => app.name.clone(),
+    }
+}
+
 /// Whether the panel shows the app: it is installed (or can be fetched when turned on), or it was
 /// uninstalled but some AI client still has it, which is something to fix. One uninstalled after
 /// it was added waits with the apps not installed; its settings are kept for when it comes back.

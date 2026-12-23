@@ -237,7 +237,7 @@ fn desktop(app: &App, out: &mut Vec<String>, checks: &mut Vec<Check>, todo: &mut
         }
         (None, false) => {
             out.push("[!!]  App       not open, and its desktop app was not found next to its command-line tool, so the server can't open it".to_string());
-            let name = Hub::load().app(&live.base).map_or_else(|| live.base.clone(), |base| base.name);
+            let name = &live.base_name;
             todo.push(format!(
                 "Open {name} yourself with `--control {}` (in the ArtCraft launcher: its launch options), or tell the hub where it is: crafthub add {} --app <path>.",
                 live.control, live.base
@@ -253,7 +253,7 @@ fn desktop(app: &App, out: &mut Vec<String>, checks: &mut Vec<Check>, todo: &mut
 /// For a live server whose tool has the agent link: whether the app's window lets agents use it.
 fn window(app: &App, dirs: &[PathBuf], out: &mut Vec<String>, checks: &mut Vec<Check>, todo: &mut Vec<String>) {
     let Some(live) = &app.live else { return };
-    let name = Hub::load().app(&live.base).map_or_else(|| live.base.clone(), |base| base.name);
+    let name = &live.base_name;
     let running = live
         .desktop
         .as_ref()
@@ -267,7 +267,7 @@ fn window(app: &App, dirs: &[PathBuf], out: &mut Vec<String>, checks: &mut Vec<C
         }
         None if running => {
             out.push("[!!]  App       open, but its window doesn't let agents use it: the server's commands are refused until it does".to_string());
-            todo.push(agent_link::consent_steps(&name));
+            todo.push(agent_link::consent_steps(name));
             checks.push(Check::new(Topic::App, "App", Mark::Warn, "open, but not letting agents in"));
         }
         None if live.desktop.is_some() => {

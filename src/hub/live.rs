@@ -4,7 +4,7 @@ use super::*;
 
 /// The server name of an app's live server: `figcraft-live`.
 pub fn live_id(base: &str) -> String {
-    format!("{base}{LIVE_SUFFIX}")
+    ServerId { app: base.to_string(), live: true }.to_string()
 }
 
 /// The control token a live server gives its desktop app and the tool in their environment: the
@@ -59,7 +59,7 @@ pub(super) fn set_up_live(base: &str, port: Option<u16>, control: Option<u16>) -
             Some(port) => port,
             None => free_port(config, preferred_port.filter(|port| !control::port_in_use(*port))),
         };
-        if let Some(conflict) = port_taken(config, &id, port) {
+        if let Some(conflict) = port_taken(config, &PortOwner::Server(ServerId { app: base.to_string(), live: true }), port) {
             return Err(conflict.into());
         }
         // Given out before the control port is chosen, so that the two can't be the same.
@@ -74,7 +74,7 @@ pub(super) fn set_up_live(base: &str, port: Option<u16>, control: Option<u16>) -
             // The desktop app may already be open on that port: being in use doesn't rule it out.
             None => free_port(config, preferred_control),
         };
-        if let Some(conflict) = port_taken(config, &format!("{id} control"), control) {
+        if let Some(conflict) = port_taken(config, &PortOwner::Desktop(base.to_string()), control) {
             return Err(conflict.into());
         }
         keep(config, LiveConfig { port, control });

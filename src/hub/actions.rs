@@ -37,7 +37,7 @@ pub fn add(id: &str, options: AddOptions) -> Result<App, String> {
     if !valid_id(id) {
         return Err(format!("`{id}` can't be an app id: use lowercase letters, digits and dashes."));
     }
-    if id.ends_with(LIVE_SUFFIX) {
+    if ServerId::parse(id).live {
         return Err(format!("`{id}` can't be an app id: names ending in {LIVE_SUFFIX} are for the apps' live servers (`crafthub on <app>{LIVE_SUFFIX}`)."));
     }
     let hub = Hub::load();
