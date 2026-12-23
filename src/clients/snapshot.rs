@@ -3,6 +3,8 @@
 use super::formats::Servers;
 use super::{enabled, registration, Client, Registration};
 use crate::config::Config;
+use crate::paths;
+use std::path::Path;
 
 /// What the enabled clients have registered, read once for a whole list of apps.
 pub struct Snapshot {
@@ -20,8 +22,9 @@ impl Snapshot {
 /// Where one app stands in the enabled clients.
 #[derive(Default)]
 pub struct Summary {
-    /// Clients where this hub's bridge is registered.
+    /// Clients where the hub's bridge is registered.
     pub ours: Vec<&'static Client>,
+    /// Clients that don't have it, or can't start the one they have.
     pub missing: Vec<&'static Client>,
     /// Clients where something else is registered under the app's name, with what.
     pub other: Vec<(&'static Client, String)>,
@@ -51,11 +54,23 @@ impl Snapshot {
             // A client whose settings can't be read right now is left out rather than guessed at.
             match servers.as_ref().map(|servers| registration(servers, app)) {
                 Some(Registration::Ours) => summary.ours.push(*client),
+                // It goes on working from there, until that copy of the hub is taken away.
+                Some(Registration::OursElsewhere(hub)) if is_there(&hub) => summary.ours.push(*client),
+                Some(Registration::OursElsewhere(_)) => summary.missing.push(*client),
                 Some(Registration::Missing) => summary.missing.push(*client),
                 Some(Registration::Other(what)) => summary.other.push((*client, what)),
                 None => {}
             }
         }
         summary
+    }
+}
+
+/// Whether the program of an entry is there: a path, or a name found on PATH.
+fn is_there(program: &str) -> bool {
+    if program.contains(['/', '\\']) {
+        Path::new(program).is_file()
+    } else {
+        paths::find_in_path(program).is_some()
     }
 }

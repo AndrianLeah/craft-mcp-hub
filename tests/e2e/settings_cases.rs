@@ -31,6 +31,7 @@ pub const ALL: &[Test] = &[
     ("a_client_described_again_takes_its_servers_along", a_client_described_again_takes_its_servers_along),
     ("claude_code_gets_the_apps_through_its_own_program", claude_code_gets_the_apps_through_its_own_program),
     ("a_server_claude_code_refuses_takes_nothing_away", a_server_claude_code_refuses_takes_nothing_away),
+    ("an_app_registered_by_the_hub_from_elsewhere_is_on", an_app_registered_by_the_hub_from_elsewhere_is_on),
     ("a_toml_client_gets_a_table_of_its_own", a_toml_client_gets_a_table_of_its_own),
     ("a_described_client_keeps_its_comments_and_an_unknown_format_is_said", a_described_client_keeps_its_comments_and_an_unknown_format_is_said),
     ("an_app_started_like_another_is_given_its_folders_the_same_way", an_app_started_like_another_is_given_its_folders_the_same_way),
@@ -459,6 +460,38 @@ fn someone_elses_entry_is_replaced_once_with_a_copy_kept() {
     assert_eq!(fs::read(&client).unwrap(), registered);
     assert_eq!(fs::metadata(&client).and_then(|meta| meta.modified()).unwrap(), written, "the file was written again");
     assert_eq!(backups(&hub, "e2e"), copies);
+}
+
+/// The apps were registered by the hub from another folder, as before it was reinstalled: they are on
+/// while that copy is there, the diagnosis says which one a client starts, and turning one on again
+/// moves it to this hub, with what the person added to it.
+fn an_app_registered_by_the_hub_from_elsewhere_is_on() {
+    let hub = TestHub::new("an_app_registered_by_the_hub_from_elsewhere_is_on");
+    let client = use_test_client(&hub);
+    hub.add_app("fake");
+    let old = hub.user.join("Old place").join(hub.program().file_name().unwrap());
+    fs::create_dir_all(old.parent().unwrap()).unwrap();
+    fs::write(&old, "").unwrap();
+    let from_old = json!({ "command": arg(&old), "args": ["connect", "fake"], "autoApprove": ["echo"] });
+    fs::write(&client, json!({ "mcpServers": { "fake": from_old } }).to_string()).unwrap();
+
+    assert_eq!(listed(&hub, "fake")["state"], "Ready");
+    assert!(hub.run(&["doctor", "fake"]).contains(&format!("e2e: registered, but it starts the crafthub at {}", old.display())));
+    // It counts as one that is on, for another client too.
+    let other = hub.user.join("other-client").join("mcp.json");
+    add_client(&hub, "other", &other, true);
+    assert_eq!(servers_in(&other)["fake"]["command"], arg(hub.program()));
+
+    // With that copy gone, this client can't start it.
+    fs::remove_file(&old).unwrap();
+    assert_eq!(listed(&hub, "fake")["missingIn"], "not in e2e", "{}", listed(&hub, "fake"));
+    hub.run(&["on", "fake"]);
+    assert_eq!(servers_in(&client), json!({ "fake": { "command": arg(hub.program()), "args": ["connect", "fake"], "autoApprove": ["echo"] } }));
+
+    // Taken out from there too.
+    fs::write(&client, json!({ "mcpServers": { "fake": from_old } }).to_string()).unwrap();
+    hub.run(&["off", "fake"]);
+    assert_eq!(servers_in(&client), json!({}));
 }
 
 /// Turning an app off takes out only the hub's own entry: a server of someone else's under the

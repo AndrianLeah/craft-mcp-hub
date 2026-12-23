@@ -89,6 +89,28 @@ pub(super) fn command_and_args(server: &Value) -> (&str, Vec<&str>) {
     (command, args)
 }
 
+/// Whether an entry is the app's bridge, of this hub or of one elsewhere (it was reinstalled in
+/// another place, or that copy is gone): its program is called `crafthub` and it connects to the app.
+pub(super) fn is_bridge(server: &Value, app: &str) -> bool {
+    let (command, args) = command_and_args(server);
+    // The program's name, after the last separator of either kind: a path is split the same way
+    // whatever system reads it (a backslash is no separator to `Path` on macOS and Linux).
+    let name = command.rsplit(['/', '\\']).next().unwrap_or(command).to_ascii_lowercase();
+    matches!(name.as_str(), "crafthub" | "crafthub.exe") && args == ["connect", app]
+}
+
+/// The app's bridge from elsewhere, made to start the program that `entry` starts. What the person added
+/// to it (a time limit, a tool allowed) stays, and so does how it is written.
+pub(super) fn updated(bridge: &Value, entry: &Value) -> Value {
+    let mut fields = bridge.as_object().cloned().unwrap_or_default();
+    for (name, value) in entry.as_object().into_iter().flatten() {
+        if name == "command" || !fields.contains_key(name) {
+            fields.insert(name.clone(), value.clone());
+        }
+    }
+    Value::Object(fields)
+}
+
 impl Format {
     /// The key the servers are under, unless the client says otherwise.
     pub(super) fn usual_key(self) -> &'static str {
@@ -109,10 +131,13 @@ impl Format {
         }
     }
 
-    /// The text with the app's bridge under its name, in place of what was there. Why not, when it
-    /// can't be done: a few words that follow the file's name.
+    /// The text with the app's bridge under its name, in place of what was there; its bridge from
+    /// elsewhere is only updated (see [`updated`]). Why not, when it can't be done: a few words that
+    /// follow the file's name.
     pub(super) fn set(self, text: &str, key: &str, bridge: &Bridge, shape: Shape) -> Result<String, String> {
-        let changed = self.change(text, key, |servers| servers.set(bridge.app, &bridge.entry(shape)))?;
+        let entry = bridge.entry(shape);
+        let from_elsewhere = self.read(text, key).and_then(|servers| servers.get(bridge.app).map(|server| is_bridge(server, bridge.app))).unwrap_or(false);
+        let changed = self.change(text, key, |servers| if from_elsewhere { servers.update(bridge.app, &entry) } else { servers.set(bridge.app, &entry) })?;
         self.took(changed, key, bridge.app, |server| server.is_some_and(|server| bridge.is_in(server)))
     }
 
@@ -149,6 +174,8 @@ impl Format {
 /// The entries of a file being changed.
 trait Entries {
     fn set(&mut self, app: &str, server: &Value);
+    /// As [`updated`] does.
+    fn update(&mut self, app: &str, server: &Value);
     fn remove(&mut self, app: &str);
 }
 
@@ -209,6 +236,11 @@ fn change_json(text: &str, key: &str, change: impl FnOnce(&mut dyn Entries)) -> 
 impl Entries for Servers {
     fn set(&mut self, app: &str, server: &Value) {
         self.insert(app.to_string(), server.clone());
+    }
+
+    fn update(&mut self, app: &str, server: &Value) {
+        let existing = self.get(app).cloned().unwrap_or_default();
+        Entries::set(self, app, &updated(&existing, server));
     }
 
     fn remove(&mut self, app: &str) {
@@ -275,6 +307,19 @@ impl Entries for jsonc_parser::cst::CstObject {
         }
     }
 
+    fn update(&mut self, app: &str, server: &Value) {
+        let Some(existing) = self.object_value(app) else { return };
+        for (name, value) in server.as_object().into_iter().flatten() {
+            match existing.get(name) {
+                Some(field) if name == "command" => field.set_value(cst_value(value)),
+                Some(_) => {}
+                None => {
+                    existing.append(name, cst_value(value));
+                }
+            }
+        }
+    }
+
     fn remove(&mut self, app: &str) {
         if let Some(existing) = self.get(app) {
             existing.remove();
@@ -331,6 +376,16 @@ impl Entries for toml_edit::Table {
         table.insert("command", toml_edit::value(command));
         table.insert("args", toml_edit::value(args.into_iter().collect::<toml_edit::Array>()));
         self.insert(app, toml_edit::Item::Table(table));
+    }
+
+    fn update(&mut self, app: &str, server: &Value) {
+        let command = self.get_mut(app).and_then(|item| item.as_table_like_mut()?.get_mut("command")?.as_value_mut());
+        if let Some(command) = command {
+            // With the comment after it.
+            let decor = command.decor().clone();
+            *command = command_and_args(server).0.into();
+            *command.decor_mut() = decor;
+        }
     }
 
     fn remove(&mut self, app: &str) {
@@ -511,5 +566,57 @@ pub(super) mod tests {
             assert_eq!((name.parse(), name.to_uppercase().parse(), <Format as ValueEnum>::from_str(&name, true)), (Ok(format), Ok(format), Ok(format)));
         }
         assert_eq!("yaml".parse::<Format>().unwrap_err(), "`yaml` is not a format the hub knows (json, jsonc or toml)");
+    }
+
+    /// The hub was somewhere else when it registered the app, and the person added to its entry since:
+    /// only what it runs changes.
+    #[test]
+    fn a_bridge_from_elsewhere_keeps_what_was_added_to_it() {
+        let json = r#"{
+  "servers": {
+    "figcraft": {
+      "command": "C:\\Old place\\crafthub.exe",
+      "args": [
+        "connect",
+        "figcraft"
+      ],
+      "autoApprove": [
+        "get_node"
+      ]
+    }
+  }
+}
+"#;
+        let jsonc = r#"{
+  "servers": {
+    "figcraft": {
+      "command": "C:\\Old place\\crafthub.exe", // the hub
+      "args": ["connect", "figcraft"],
+      "autoApprove": ["get_node"] // it only reads
+    }
+  }
+}
+"#;
+        let toml = r#"[servers.figcraft]
+command = 'C:\Old place\crafthub.exe' # the hub
+args = ["connect", "figcraft"]
+tool_timeout_sec = 300
+
+[servers.figcraft.env]
+KEY = "value"
+"#;
+        let inline = r#"servers.figcraft = { command = 'C:\Old place\crafthub.exe', args = ["connect", "figcraft"], tool_timeout_sec = 300 }
+"#;
+        for (format, before) in [(Format::Json, json), (Format::Jsonc, jsonc), (Format::Toml, toml), (Format::Toml, inline)] {
+            let after = format.set(before, "servers", &bridge("figcraft"), Shape::Plain).unwrap();
+            let expected = before.replace(r#""C:\\Old place\\crafthub.exe""#, &format!("{HUB:?}")).replace(r"'C:\Old place\crafthub.exe'", &format!("{HUB:?}"));
+            assert!(expected.contains(HUB));
+            assert_eq!(after, expected, "{format}");
+        }
+        // One that isn't the hub's is replaced whole.
+        let theirs = json.replace("crafthub.exe", "figcraft-cli.exe");
+        assert!(!Format::Json.set(&theirs, "servers", &bridge("figcraft"), Shape::Plain).unwrap().contains("autoApprove"));
+        // A field an entry has now and the old one didn't is added.
+        assert!(Format::Json.set(json, "servers", &bridge("figcraft"), Shape::Typed).unwrap().contains(r#""type": "stdio""#));
     }
 }

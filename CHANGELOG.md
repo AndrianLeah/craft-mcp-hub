@@ -34,6 +34,7 @@
 - **Codex's settings keep their Windows line endings.** Turning an app on or off rewrote a `config.toml` saved with Windows line endings with Unix ones, every line of it.
 - **A settings file that has the servers' key twice is left alone, and the hub says so.** In one with comments, as Zed's and VS Code's may be, the hub added the app to the first and the client read the second: the app was said to be on, and the client didn't have it.
 - **A client whose settings have comments can be described.** `crafthub clients add` takes `--format jsonc`, which keeps the comments. A format written by hand in the hub's settings that the hub doesn't know was taken for JSON: `crafthub clients` says it now, and the file is left alone. Two clients described on one file, each with a key of its own, no longer show each other's servers.
+- **Apps registered by the hub from another folder count as on.** After the hub was reinstalled in another place, the AI clients' entries for its apps were taken for someone else's: every app showed as another setup, and turning on one more client registered nothing in it. Turning such an app on again now changes only which program is started, and keeps what you added to the entry, such as a time limit.
 - **Decimal numbers keep their last digit.** A number with 16 or 17 digits, in an app's answer or in an AI client's settings file, could come out one unit off at the end.
 
 ## 1.2.2

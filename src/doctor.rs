@@ -392,6 +392,11 @@ fn client(app: &App, out: &mut Vec<String>, checks: &mut Vec<Check>, todo: &mut 
                 checks.push(Check::new(Topic::Client, client.name, Mark::Ok, "has it"));
                 registered = true;
             }
+            Some(Registration::OursElsewhere(hub)) => {
+                out.push(format!("[!!]  Client    {}: registered, but it starts the crafthub at {hub}", client.name));
+                checks.push(Check::new(Topic::Client, client.name, Mark::Warn, format!("starts the hub at {hub}")).fix(Fix::TurnOn));
+                (registered, turn_on) = (true, true);
+            }
             Some(Registration::Missing) => {
                 out.push(format!("[--]  Client    {}: not registered", client.name));
                 checks.push(Check::new(Topic::Client, client.name, Mark::Off, "doesn't have it").fix(Fix::TurnOn));

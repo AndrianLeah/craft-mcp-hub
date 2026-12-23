@@ -1,7 +1,7 @@
 //! Claude Code, which changes its settings itself: the hub registers apps through its `claude`
 //! program, because running sessions rewrite that file all the time.
 
-use super::formats::{Bridge, Shape};
+use super::formats::{is_bridge, updated, Bridge, Shape};
 use super::{backup, from_before, Client, CLAUDE_CODE};
 use crate::{paths, proc, timefmt};
 use serde_json::{json, Value};
@@ -52,6 +52,7 @@ pub(super) fn register(client: &Client, bridge: &Bridge) -> Result<(), String> {
         }
     };
     let Some(existing) = existing else { return add(app, &ours) };
+    let ours = if is_bridge(&existing, app) { updated(&existing, &ours) } else { ours };
     let copy = keep_a_copy(app, &existing)?;
     // One it can't take out keeps its name, and the hub's is refused below for that.
     let _ = remove(app);

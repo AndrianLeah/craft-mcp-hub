@@ -30,7 +30,7 @@ mod snapshot;
 mod table;
 pub use claude_code::{claude_found, NO_CLAUDE};
 pub use formats::Format;
-use formats::{command_and_args, Bridge, Servers, Shape};
+use formats::{command_and_args, is_bridge, Bridge, Servers, Shape};
 pub use snapshot::{Snapshot, Summary};
 use table::BUILT_IN;
 pub use table::CLAUDE_CODE;
@@ -41,8 +41,18 @@ pub enum Registration {
     Missing,
     /// Registered to launch this hub's bridge.
     Ours,
+    /// Registered to launch the bridge of a hub elsewhere, this program: this hub was there before it
+    /// was reinstalled, or it is another copy of it. It is the hub's own entry all the same.
+    OursElsewhere(String),
     /// Registered by something else; the text describes it.
     Other(String),
+}
+
+impl Registration {
+    /// Whether the hub registered it, also from another place.
+    pub fn is_ours(&self) -> bool {
+        matches!(self, Registration::Ours | Registration::OursElsewhere(_))
+    }
 }
 
 enum Kind {
@@ -173,19 +183,9 @@ pub fn enabled(config: &Config) -> Vec<&'static Client> {
 
 // ---------------------------------------------------------------- one client
 
-/// An entry of a hub that has since moved (reinstalled elsewhere, or a copy that is gone): its
-/// program is called `crafthub` and it connects to the app.
-fn hub_entry_elsewhere(server: &Value, app: &str) -> bool {
-    let (command, args) = command_and_args(server);
-    // The program's name, after the last separator of either kind: a path is split the same way
-    // whatever system reads it (a backslash is no separator to `Path` on macOS and Linux).
-    let name = command.rsplit(['/', '\\']).next().unwrap_or(command).to_ascii_lowercase();
-    matches!(name.as_str(), "crafthub" | "crafthub.exe") && args == ["connect", app]
-}
-
 /// Whether a client had these servers before the hub was in it: none is the hub's.
 fn from_before(servers: &Servers) -> bool {
-    !servers.iter().any(|(app, server)| hub_entry_elsewhere(server, app))
+    !servers.iter().any(|(app, server)| is_bridge(server, app))
 }
 
 pub fn registration(servers: &Servers, app: &str) -> Registration {
@@ -198,6 +198,9 @@ fn registration_for(servers: &Servers, app: &str, hub: &Path) -> Registration {
     // Also the same program by another path: a link to it, as in a folder on PATH pointing into the app.
     if paths::same_place(command, &hub.to_string_lossy()) && args == ["connect", app] {
         return Registration::Ours;
+    }
+    if is_bridge(server, app) {
+        return Registration::OursElsewhere(command.to_string());
     }
     let what = if command.is_empty() { server.get("url").and_then(Value::as_str).unwrap_or("another server") } else { command };
     let name = Path::new(what).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| what.to_string());
@@ -268,7 +271,8 @@ impl Client {
     }
 
     /// Registers the apps' bridges in the client, replacing whatever was registered under their
-    /// names: one change to its settings, whatever the number of apps.
+    /// names (a bridge from elsewhere is updated, see [`formats::updated`]): one change to its
+    /// settings, whatever the number of apps.
     pub fn register(&self, apps: &[&str]) -> Result<(), String> {
         let servers = self.registered().unwrap_or_default();
         let missing: Vec<&str> = apps.iter().copied().filter(|app| registration(&servers, app) != Registration::Ours).collect();
@@ -290,9 +294,7 @@ impl Client {
             let entries = if let [app] = apps { format!("the {app} entry") } else { "the hub's entries".to_string() };
             return Err(format!("could not read {}: {entries} may still be in it", self.settings_file().display()));
         };
-        // The hub's own entry, also when it names the hub where it was before it moved.
-        let ours = |app: &str| registration(&servers, app) == Registration::Ours || servers.get(app).is_some_and(|server| hub_entry_elsewhere(server, app));
-        let ours: Vec<&str> = apps.iter().copied().filter(|app| ours(app)).collect();
+        let ours: Vec<&str> = apps.iter().copied().filter(|app| registration(&servers, app).is_ours()).collect();
         if ours.is_empty() {
             return Ok(());
         }
@@ -357,9 +359,9 @@ pub fn snippet(apps: &[String], format: Format) -> Result<String, String> {
     apps.iter().try_fold(String::new(), add)
 }
 
-/// Whether this hub has the app registered in any client it knows, enabled or not.
+/// Whether the hub has the app registered in any client it knows, enabled or not.
 pub fn registered_anywhere(app: &str) -> bool {
-    all().into_iter().any(|client| client.registration(app) == Some(Registration::Ours))
+    all().into_iter().any(|client| client.registration(app).is_some_and(|registration| registration.is_ours()))
 }
 
 #[cfg(test)]
@@ -403,14 +405,17 @@ mod tests {
     }
 
     #[test]
-    fn an_entry_of_the_hub_from_where_it_was_before_is_still_ours_to_remove() {
+    fn an_entry_of_the_hub_from_where_it_was_before_is_still_ours() {
         let moved = json!({ "command": "C:\\Old place\\crafthub.exe", "args": ["connect", "figcraft"] });
-        assert!(hub_entry_elsewhere(&moved, "figcraft"));
-        assert!(hub_entry_elsewhere(&json!({ "command": "/opt/old/crafthub", "args": ["connect", "figcraft"] }), "figcraft"));
+        let servers = Servers::from_iter([("figcraft".to_string(), moved.clone())]);
+        let elsewhere = registration_for(&servers, "figcraft", Path::new(HUB));
+        assert_eq!(elsewhere, Registration::OursElsewhere("C:\\Old place\\crafthub.exe".to_string()));
+        assert!(elsewhere.is_ours() && !from_before(&servers));
+        assert!(is_bridge(&json!({ "command": "/opt/old/crafthub", "args": ["connect", "figcraft"] }), "figcraft"));
         // Not for another app, another program, or other arguments.
-        assert!(!hub_entry_elsewhere(&moved, "vectorcraft"));
-        assert!(!hub_entry_elsewhere(&json!({ "command": "/usr/local/bin/figcraft-cli", "args": ["connect", "figcraft"] }), "figcraft"));
-        assert!(!hub_entry_elsewhere(&json!({ "command": "/opt/old/crafthub", "args": ["serve", "figcraft"] }), "figcraft"));
+        assert!(!is_bridge(&moved, "vectorcraft"));
+        assert!(!is_bridge(&json!({ "command": "/usr/local/bin/figcraft-cli", "args": ["connect", "figcraft"] }), "figcraft"));
+        assert!(!is_bridge(&json!({ "command": "/opt/old/crafthub", "args": ["serve", "figcraft"] }), "figcraft"));
     }
 
     #[test]
