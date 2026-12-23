@@ -2,7 +2,7 @@
 //! its session goes on.
 
 use crate::scenarios::Test;
-use crate::support::{arg, kill_hard, listed, servers_in, use_test_client, wait_for, Program, Session, TestHub};
+use crate::support::{arg, kill_hard, listed, log, servers_in, use_test_client, wait_for, Program, Session, TestHub};
 use serde_json::{json, Value};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -27,11 +27,6 @@ pub const ALL: &[Test] = &[
     ("a_server_slow_to_say_who_it_is_is_stopped_all_the_same", a_server_slow_to_say_who_it_is_is_stopped_all_the_same),
     ("what_may_be_a_server_that_says_nothing_is_not_said_to_be_stopped", what_may_be_a_server_that_says_nothing_is_not_said_to_be_stopped),
 ];
-
-/// What the app's bridges wrote in their log.
-fn bridge_log(hub: &TestHub) -> String {
-    fs::read_to_string(hub.home.join("logs").join("fake-client.log")).unwrap_or_default()
-}
 
 fn call(id: &str, tool: &str, text: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": tool, "arguments": { "text": text } } })
@@ -201,23 +196,36 @@ fn a_session_ends_a_connection_that_its_server_has_ended() {
 }
 
 /// A client the hub can't edit is given the app from `crafthub snippet`: no settings file the hub
-/// knows says that the app is on, and that doesn't mean that it was turned off.
+/// knows says that the app is on, and that doesn't mean that it was turned off. When it is, that holds
+/// for that client's chats too: they used to start its server again two seconds later.
 fn a_server_that_dies_is_started_again_for_a_client_set_up_by_hand() {
     let hub = TestHub::new("a_server_that_dies_is_started_again_for_a_client_set_up_by_hand");
-    let port = hub.add_app("fake");
-    let mut a = hub.connect("fake");
-    a.initialize("client-a");
-    let before = hub.status(port).expect("the server answers");
-    kill_hard(before["pid"].as_u64().unwrap());
-    hub.wait_for_server(port, "the bridge to start the server again", |status| {
-        status["sessions"] == 1 && status["startedAt"].as_u64() > before["startedAt"].as_u64()
-    });
-    echo_once_back(&mut a);
+    let ports = ["fake", "other"].map(|id| hub.add_app(id));
+    let mut chats = ["fake", "other"].map(|id| hub.connect(id));
+    let started_again = |port: u16, chat: &mut Session| {
+        let before = hub.status(port).expect("the server answers");
+        kill_hard(before["pid"].as_u64().unwrap());
+        hub.wait_for_server(port, "the bridge to start the server again", |status| status["sessions"] == 1 && status["pid"] != before["pid"]);
+        echo_once_back(chat);
+    };
+    for (port, chat) in ports.into_iter().zip(&mut chats) {
+        chat.initialize("client-a");
+        started_again(port, chat);
+    }
+    // Turned off and started again, it is on for a chat of before too.
+    hub.run(&["off", "other"]);
+    hub.run(&["restart", "other"]);
+    echo_once_back(&mut chats[1]);
+    started_again(ports[1], &mut chats[1]);
+    let starts = hub.engine_starts().len();
 
+    hub.run(&["off", "other"]);
     // One that has been taken out of the hub meanwhile has nothing to be started from.
     hub.run(&["remove", "fake"]);
-    wait_for("the bridge to give up", || bridge_log(&hub).contains("The server is gone: closing").then_some(()));
-    assert_eq!(hub.engine_starts().len(), 2);
+    for app in ["fake", "other"] {
+        wait_for("the bridge to give up", || log(&hub, &format!("{app}-client")).contains("The server is gone: closing").then_some(()));
+    }
+    assert_eq!((hub.engine_starts().len(), ports.map(|port| hub.status(port))), (starts, [None, None]));
 }
 
 /// After an update and `crafthub restart all`, an open chat went on with the tools of before.

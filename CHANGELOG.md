@@ -23,7 +23,7 @@
 - **A private engine that is slow to start can be opened.** One that needed more than 25 seconds was ended just before it was ready, each time it was asked for.
 - **A server that stops delivers what it had answered.** A big answer, such as an image, that a chat was still reading when the app's server was restarted or stopped by itself could be cut in the middle.
 - **An engine that doesn't start always says why.** When an engine exited as soon as it started, the hub could report it before it had read the engine's last lines: "The engine exited (code 3)", without the reason or with an earlier line in its place. The reason is waited for now.
-- **A server that crashes comes back also for a client set up by hand.** With an app used only from a client added with `crafthub snippet`, its open chats took it for turned off.
+- **A server that crashes comes back also for a client set up by hand, and one you turned off doesn't.** With an app used only from a client added with `crafthub snippet`, its open chats took it for turned off after a crash. And after `crafthub off`, or while the hub was being uninstalled, they started its server again two seconds later. They hear of it now.
 - **A chat with an app you uninstalled is told so at once.** While the app was still added to an AI client, each new chat waited 20 seconds for its server, and was told only that it didn't start. A server that ends as it starts for another reason is no longer waited for either, and the reason is given.
 - **Decimal numbers keep their last digit.** A number with 16 or 17 digits, in an app's answer or in an AI client's settings file, could come out one unit off at the end.
 

@@ -214,6 +214,7 @@ pub fn turn_off(id: &str) -> Result<(), ActionError> {
     // Every client the hub knows, not only the enabled ones: nothing of ours is left behind.
     let left_in: Vec<_> = clients::all().iter().filter_map(|client| Some((client.name, client.unregister(&[&app.id]).err()?))).collect();
     let mut problems = if left_in.is_empty() { Vec::new() } else { vec![Problem::Clients(left_in)] };
+    note_off(&app.id);
     let stopped = stop_server(&app);
     let done = stopped.is_ok().then_some(Done::TurnedOff);
     problems.extend(stopped.err());

@@ -10,7 +10,7 @@
 use crate::clients;
 use crate::config::Config;
 use crate::control::{self, Conn, Occupant};
-use crate::hub::Hub;
+use crate::hub::{self, Hub};
 use crate::logger::Logger;
 use crate::protocol::{self, HubMethod};
 use crate::rpc;
@@ -21,7 +21,7 @@ use std::io::{self, BufReader, Write as _};
 use std::net::TcpStream;
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 mod session;
 
@@ -50,22 +50,24 @@ const GONE_FOR: Duration = Duration::from_secs(20);
 const TO_HEAR_SO: Duration = Duration::from_secs(10);
 
 /// What says that an app is on. A client set up by hand is one the hub knows nothing of: then the
-/// app being registered nowhere doesn't mean that it was turned off.
+/// app being registered nowhere doesn't mean that it was turned off, and only what was noted says so.
 struct On {
     /// It is registered in a client the hub knows.
     registered: bool,
     /// It is in the hub's settings.
     saved: bool,
+    /// When it was last turned off.
+    off_at: Option<SystemTime>,
 }
 
 impl On {
     fn now(app: &str) -> On {
-        On { registered: clients::registered_anywhere(app), saved: Config::load().port_of(app).is_some() }
+        On { registered: clients::registered_anywhere(app), saved: Config::load().port_of(app).is_some(), off_at: hub::turned_off_at(app) }
     }
 
     /// Whether the app has been turned off since, or taken out of the hub.
     fn ended_by(&self, now: &On) -> bool {
-        (self.registered && !now.registered) || (self.saved && !now.saved)
+        (self.registered && !now.registered) || (self.saved && !now.saved) || (now.off_at.is_some() && now.off_at != self.off_at)
     }
 }
 
