@@ -6,7 +6,7 @@ pub use crate::status::{ChatStatus, EngineState, EngineStatus, LiveStatus, Progr
 use crate::{logger, paths, proc, rpc, token, VERSION};
 use serde_json::{json, Map, Value};
 use std::fmt;
-use std::io::{BufReader, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -58,10 +58,16 @@ pub fn port_in_use(port: u16) -> bool {
     TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_err()
 }
 
+/// The longest line taken for an answer. A hub server's are far shorter, and what comes from
+/// another program on the port must end somewhere.
+const LONGEST_ANSWER: usize = 32 << 20;
+
 /// Why a request got no answer.
 enum Unanswered {
-    /// Nothing came in time, or the connection closed.
+    /// It didn't come in time.
     Silence,
+    /// The connection closed.
+    Closed,
     /// What came isn't what a hub server says.
     Gibberish,
 }
@@ -99,7 +105,7 @@ impl Conn {
     }
 
     /// Sends a request and returns its answer, skipping anything else that arrives meanwhile.
-    /// `None` when no answer comes in time. A refused token comes back as [`protocol::DENIED`].
+    /// `None` when no answer comes within `timeout`, which is for the whole of it. A refused token comes back as [`protocol::DENIED`].
     pub fn call(&mut self, id: &str, method: &str, params: Option<Value>, timeout: Duration) -> Option<Value> {
         self.exchange(id, method, params, timeout).ok()
     }
@@ -111,23 +117,53 @@ impl Conn {
             request["params"] = params;
         }
         if !self.send_line(&request.to_string()) {
-            return Err(Unanswered::Silence);
+            return Err(Unanswered::Closed);
         }
         let deadline = Instant::now() + timeout;
-        // On the handle that reads: on Windows a copy of a socket has a wait of its own.
-        let _ = self.reader.get_ref().set_read_timeout(Some(timeout));
         let answer = loop {
-            let Some(line) = self.read_line() else { break Err(Unanswered::Silence) };
+            let line = match self.read_line_by(deadline) {
+                Ok(line) => line,
+                Err(why) => break Err(why),
+            };
             let Ok(value) = serde_json::from_str::<Value>(&line) else { break Err(Unanswered::Gibberish) };
             if value.get("id").and_then(Value::as_str) == Some(id) || value.get("hub").is_some() {
                 break Ok(value);
             }
-            if Instant::now() >= deadline {
-                break Err(Unanswered::Silence);
-            }
         };
         let _ = self.reader.get_ref().set_read_timeout(None);
         answer
+    }
+
+    /// The next line, all of it by `deadline`, however little of it comes at a time.
+    fn read_line_by(&mut self, deadline: Instant) -> Result<String, Unanswered> {
+        let mut line = Vec::new();
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            // On the handle that reads: on Windows a copy of a socket has a wait of its own. (None
+            // of zero can be set.)
+            if left.is_zero() || self.reader.get_ref().set_read_timeout(Some(left)).is_err() {
+                return Err(Unanswered::Silence);
+            }
+            let (used, whole) = match self.reader.fill_buf() {
+                Ok([]) => return Err(Unanswered::Closed),
+                Ok(come) => {
+                    let end = come.iter().position(|byte| *byte == b'\n');
+                    let used = end.map_or(come.len(), |at| at + 1);
+                    line.extend_from_slice(&come[..used]);
+                    (used, end.is_some())
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => return Err(Unanswered::Silence),
+                Err(_) => return Err(Unanswered::Closed),
+            };
+            self.reader.consume(used);
+            if whole {
+                return Ok(rpc::line_text(line));
+            }
+            if line.len() > LONGEST_ANSWER {
+                return Err(Unanswered::Gibberish);
+            }
+        }
     }
 
     /// As [`Conn::call`], for one of the hub's own checks: the answer's result, or why there is none.
@@ -191,7 +227,7 @@ fn on_port(port: u16, wait: Duration) -> Option<Result<Box<Status>, Stranger>> {
     let answer = match conn.exchange("hub-status", HubMethod::Status.as_str(), None, wait) {
         Ok(answer) if protocol::is_denied(&answer) => return program("a hub server started from another hub folder (its token differs)"),
         Ok(answer) => answer,
-        Err(Unanswered::Silence) => return Some(Err(Stranger::Silent)),
+        Err(Unanswered::Silence | Unanswered::Closed) => return Some(Err(Stranger::Silent)),
         Err(Unanswered::Gibberish) => return program("another program"),
     };
     match answer.get("result").cloned().and_then(|result| serde_json::from_value::<Status>(result).ok()) {
@@ -432,5 +468,37 @@ mod tests {
         assert_eq!(CheckError::Unreachable { port: 7802 }.to_string(), "the program on port 7802 does not answer");
         assert_eq!(CheckError::NoAnswer { to: "tools/list".into() }.to_string(), "no answer to tools/list");
         assert_eq!(CheckError::from("The engine refused to initialize: no answer".to_string()).to_string(), "The engine refused to initialize: no answer");
+    }
+
+    /// A connection to a server that takes a line, then sends `data` over and over, with `pause`
+    /// between, for as long as it is heard.
+    fn server_that_never_ends(data: Vec<u8>, pause: Duration) -> Conn {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            while stream.write_all(&data).is_ok() {
+                thread::sleep(pause);
+            }
+        });
+        Conn::over(stream).unwrap()
+    }
+
+    /// The time given used to start again at each byte.
+    #[test]
+    fn an_answer_that_never_ends_is_waited_for_only_as_long_as_it_was_given() {
+        let started = Instant::now();
+        let mut conn = server_that_never_ends(b"x".to_vec(), Duration::from_millis(50));
+        assert_eq!(conn.call("1", "hub/status", None, Duration::from_millis(400)), None);
+        // Whole lines that aren't the answer.
+        let mut conn = server_that_never_ends(b"{}\n".to_vec(), Duration::from_millis(50));
+        assert_eq!(conn.call("1", "hub/status", None, Duration::from_millis(400)), None);
+        assert!(started.elapsed() < Duration::from_secs(5), "took {:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_line_no_server_would_send_is_not_kept_in_memory() {
+        let mut conn = server_that_never_ends(vec![b'x'; 1 << 20], Duration::ZERO);
+        assert!(matches!(conn.exchange("1", "hub/status", None, Duration::from_secs(60)), Err(Unanswered::Gibberish)));
     }
 }
