@@ -321,7 +321,7 @@ LightCraft-style engines pick their library when they start, and a library can b
 
 The panel is in English and Italian, and follows the system's language. Its **···** menu switches it; the choice is kept as `language` in `~/.crafthub/config.toml`, and `CRAFTHUB_LANG=it` sets it for one run. The theme, light or dark, follows the system's too until one is chosen in the same menu (`theme` in the settings). The command-line tool is in English.
 
-To add a language, copy [`assets/lang/it.toml`](assets/lang/it.toml) to `~/.crafthub/lang/<code>.toml` (**Another language…** in the panel's **···** menu opens the folder), set `name`, and replace the Italian on the right of each `=`, keeping words in braces like `{name}`. Lines you haven't translated show in English. A pull request adding the file to `assets/lang` is welcome (it also needs a line in `BUILT_IN` in [`src/bin/crafthub-panel/lang.rs`](src/bin/crafthub-panel/lang.rs)).
+To add a language, copy [`assets/lang/it.toml`](assets/lang/it.toml) to `~/.crafthub/lang/<code>.toml` (**Another language…** in the panel's **···** menu opens the folder), set `name`, and replace the Italian on the right of each `=`, keeping words in braces like `{name}`. Lines you haven't translated show in English; a file with a mistake in it is greyed in the menu, with the line to look at. A pull request adding the file to `assets/lang` is welcome (it also needs a line in `BUILT_IN` in [`src/bin/crafthub-panel/lang.rs`](src/bin/crafthub-panel/lang.rs)).
 
 ## Troubleshooting
 

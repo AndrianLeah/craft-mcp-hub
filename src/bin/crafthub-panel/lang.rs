@@ -36,6 +36,22 @@ struct File {
 pub struct Language {
     pub code: String,
     pub name: String,
+    /// What is wrong with its file, when it can't be read, and on which line.
+    pub broken: Option<Broken>,
+}
+
+impl Language {
+    /// Whether the panel can be put in it: a broken file of one's own leaves the built-in one.
+    pub fn usable(&self) -> bool {
+        self.broken.is_none() || BUILT_IN.iter().any(|(code, _)| *code == self.code)
+    }
+}
+
+/// What is wrong with a language file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Broken {
+    pub line: usize,
+    pub why: String,
 }
 
 /// A part of a text with words to fill in.
@@ -84,24 +100,36 @@ fn files_in(folder: &Path) -> Vec<(String, PathBuf)> {
     files
 }
 
-fn read(code: &str, folder: &Path) -> Option<File> {
+/// A language file of one's own.
+fn read_own(file: &Path) -> Result<File, Broken> {
+    let text = fs::read_to_string(file).map_err(|error| Broken { line: 1, why: error.to_string() })?;
+    toml::from_str(&text).map_err(|error| {
+        let at = error.span().map_or(0, |span| span.start);
+        Broken { line: text.bytes().take(at).filter(|byte| *byte == b'\n').count() + 1, why: error.message().to_string() }
+    })
+}
+
+/// The language with this code, and what is wrong with a file of one's own for it.
+fn read(code: &str, folder: &Path) -> (Option<File>, Option<Broken>) {
     let built_in = BUILT_IN.iter().find(|(known, _)| *known == code).and_then(|(_, text)| toml::from_str::<File>(text).ok());
-    // A file of one's own adds to the built-in one, or puts its own words in place of them.
-    let own = files_in(folder).into_iter().find(|(own, _)| own == code).and_then(|(_, file)| fs::read_to_string(file).ok());
-    let own = own.and_then(|text| toml::from_str::<File>(&text).ok());
+    let own = files_in(folder).into_iter().find(|(own, _)| own == code).map(|(_, file)| read_own(&file));
     match (built_in, own) {
-        (Some(mut file), Some(own)) => {
+        // A file of one's own adds to the built-in one, or puts its own words in place of them.
+        (Some(mut file), Some(Ok(own))) => {
             file.text.extend(own.text);
             if !own.name.is_empty() {
                 file.name = own.name;
             }
-            Some(file)
+            (Some(file), None)
         }
-        (file, None) | (None, file) => file,
+        (file, Some(Err(broken))) => (file, Some(broken)),
+        (None, Some(Ok(own))) => (Some(own), None),
+        (file, None) => (file, None),
     }
 }
 
-/// The languages there are: English, the built-in ones, and the files in [`folder`].
+/// The languages there are: English, the built-in ones, and the files in [`folder`]; those that
+/// can't be read too, with what is wrong.
 pub fn available() -> Vec<Language> {
     available_in(&folder())
 }
@@ -115,10 +143,14 @@ fn available_in(folder: &Path) -> Vec<Language> {
     }
     let mut languages: Vec<Language> = codes
         .into_iter()
-        .filter_map(|code| read(&code, folder).map(|file| Language { name: if file.name.is_empty() { code.clone() } else { file.name }, code }))
+        .map(|code| {
+            let (file, broken) = read(&code, folder);
+            let name = file.map(|file| file.name).filter(|name| !name.is_empty()).unwrap_or_else(|| code.clone());
+            Language { code, name, broken }
+        })
         .collect();
     languages.sort_by_key(|language| language.name.to_lowercase());
-    languages.insert(0, Language { code: "en".to_string(), name: "English".to_string() });
+    languages.insert(0, Language { code: "en".to_string(), name: "English".to_string(), broken: None });
     languages
 }
 
@@ -126,7 +158,7 @@ fn available_in(folder: &Path) -> Vec<Language> {
 /// hub's settings), else the system's first language there is a translation for, else English.
 pub fn initial() -> String {
     let chosen = std::env::var("CRAFTHUB_LANG").ok().filter(|code| !code.is_empty()).or_else(|| Config::load().language);
-    let there: Vec<String> = available().into_iter().map(|language| language.code).collect();
+    let there: Vec<String> = available().into_iter().filter(Language::usable).map(|language| language.code).collect();
     match chosen {
         Some(code) => closest(&code, &there),
         None => sys_locale::get_locales().find_map(|locale| closest(&locale, &there)),
@@ -151,7 +183,7 @@ fn closest(locale: &str, there: &[String]) -> Option<String> {
 
 /// Puts the panel in the language with this code; English when there is no such language.
 pub fn choose(code: &str) {
-    let catalog = read(code, &folder()).filter(|_| code != "en").map(|file| {
+    let catalog = read(code, &folder()).0.filter(|_| code != "en").map(|file| {
         let mut patterns: Vec<Pattern> = file
             .text
             .iter()
@@ -345,7 +377,29 @@ mod tests {
         let languages: Vec<(String, String)> = available_in(&folder).into_iter().map(|language| (language.code, language.name)).collect();
         let expected = [("en", "English"), ("it", "Italiano"), ("pt-br", "Português do Brasil")];
         assert_eq!(languages, expected.map(|(code, name)| (code.to_string(), name.to_string())));
-        assert_eq!(read("pt-br", &folder).expect("its file").text["Off"], "Desligado");
+        assert_eq!(read("pt-br", &folder).0.expect("its file").text["Off"], "Desligado");
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// A file with a mistake in it is listed all the same, with what is wrong and where; one that
+    /// adds to a language that comes with the panel leaves it as it comes.
+    #[test]
+    fn a_broken_language_file_says_what_is_wrong() {
+        let broken = "name = \"Deutsch\"\n[text]\n\"Off\" = \"Aus\" \"\n";
+        let folder = a_folder_with("broken", &[("de.toml", broken), ("it.toml", broken)]);
+        let languages = available_in(&folder);
+        for (code, name, usable) in [("de", "de", false), ("it", "Italiano", true)] {
+            let language = languages.iter().find(|language| language.code == code).expect(code);
+            assert_eq!((language.name.as_str(), language.usable()), (name, usable));
+            assert!(language.broken.as_ref().is_some_and(|broken| broken.line == 3 && !broken.why.is_empty()), "{language:?}");
+        }
+        // Mended, and one more added: both are found the next time.
+        fs::write(folder.join("de.toml"), broken.replace(" \"\n", "\n")).unwrap();
+        fs::write(folder.join("fr.toml"), "name = \"Français\"\n").unwrap();
+        let languages = available_in(&folder);
+        for (code, name) in [("de", "Deutsch"), ("fr", "Français")] {
+            assert!(languages.contains(&Language { code: code.into(), name: name.into(), broken: None }), "{languages:?}");
+        }
         fs::remove_dir_all(&folder).unwrap();
     }
 

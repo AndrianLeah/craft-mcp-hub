@@ -977,6 +977,22 @@ fn a_custom_app_never_takes_another_apps_name() {
     assert!(enabled(&panel), "{:?}", panel.names());
 }
 
+/// The language menu follows the folder people put languages in, and says which file has a mistake
+/// and where.
+#[test]
+fn the_language_menu_says_which_file_is_broken() {
+    let mut panel = Driver::new("languages", 1000.0, 1100.0);
+    let broken = Some(lang::Broken { line: 12, why: "invalid basic string".into() });
+    let found = lang::Language { code: "de".into(), name: "de".into(), broken };
+    lock(&panel.panel.shared).languages.push(found);
+    panel.settle();
+    assert!(panel.node(Role::Button, "de").is_disabled(), "{:?}", panel.names());
+    assert_eq!(panel.said_of("de"), "its file has a mistake on line 12");
+    assert!(!panel.node(Role::Button, "Italiano").is_disabled());
+    panel.click(Role::Button, "Another language…");
+    assert_eq!(panel.jobs(), ["OpenLanguageFolder"]);
+}
+
 /// A form whose job can't be done comes back as it was filled in, with the reason; one that was
 /// done is gone.
 #[test]

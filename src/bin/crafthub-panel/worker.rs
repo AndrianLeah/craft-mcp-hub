@@ -277,6 +277,7 @@ impl Work<'_> {
                 self.hub.disable_client(id).map(|()| Some(Note::done(tr!("{client} no longer has your apps.", client = name), "")))
             }
             Job::SetLanguage(code) => keep(|config| config.language = Some(code.clone())),
+            Job::OpenLanguageFolder => self.hub.open_language_folder().map(|()| None),
             Job::SetTheme(theme) => keep(|config| config.theme = theme.clone()),
             // These two have a window of their own, which says it all.
             Job::Diagnose(id) => {
@@ -598,6 +599,9 @@ mod tests {
         fn diagnose(&self, id: &str, _: &mut dyn FnMut(&[Check])) -> Diagnosis {
             let _ = self.does(format!("diagnose {id}"));
             Diagnosis { checks: Vec::new(), report: format!("the report of {id}") }
+        }
+        fn open_language_folder(&self) -> Result<(), String> {
+            self.does("open languages".into())
         }
         fn uninstall(&self, progress: &mut dyn FnMut(Stage)) -> (Vec<Removed>, Option<String>) {
             progress(Stage::Programs);

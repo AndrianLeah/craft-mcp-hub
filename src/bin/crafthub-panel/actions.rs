@@ -1,12 +1,15 @@
 //! What the worker asks the hub for, all in one place: the tests put a hub there that answers as
 //! they say, and touches nothing.
 
+use crate::lang;
 use crate::shared::Shared;
 use crafthub::catalog;
 use crafthub::control::CheckOk;
 use crafthub::doctor::{self, Check, Diagnosis};
 use crafthub::hub::{self, AddOptions, App};
+use crafthub::sync::lock;
 use crafthub::uninstall::{self, Stage};
+use std::process::Command;
 use std::sync::Mutex;
 
 /// What was done of a part of uninstalling: the step, and why it couldn't be done.
@@ -32,6 +35,8 @@ pub trait Actions {
     /// Returns the apps found there.
     fn set_app_folders(&self, folders: &[String]) -> Result<Vec<String>, String>;
     fn diagnose(&self, id: &str, progress: &mut dyn FnMut(&[Check])) -> Diagnosis;
+    /// Opens the folder for the languages people add, made if need be, in the system's file manager.
+    fn open_language_folder(&self) -> Result<(), String>;
     /// Returns what was done, and what is left to do by hand.
     fn uninstall(&self, progress: &mut dyn FnMut(Stage)) -> (Vec<Removed>, Option<String>);
 }
@@ -42,6 +47,8 @@ pub struct ThisHub;
 impl Actions for ThisHub {
     fn refresh(&self, shared: &Mutex<Shared>) {
         crate::worker::refresh(shared);
+        let languages = lang::available();
+        lock(shared).languages = languages;
     }
 
     fn turn_on(&self, id: &str) -> Result<(), String> {
@@ -98,6 +105,19 @@ impl Actions for ThisHub {
 
     fn diagnose(&self, id: &str, progress: &mut dyn FnMut(&[Check])) -> Diagnosis {
         doctor::diagnose(id, progress)
+    }
+
+    fn open_language_folder(&self) -> Result<(), String> {
+        let folder = lang::folder();
+        std::fs::create_dir_all(&folder).map_err(|error| format!("{}: {error}", folder.display()))?;
+        let opener = if cfg!(windows) {
+            "explorer"
+        } else if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        Command::new(opener).arg(&folder).spawn().map(drop).map_err(|error| format!("{opener}: {error}"))
     }
 
     fn uninstall(&self, progress: &mut dyn FnMut(Stage)) -> (Vec<Removed>, Option<String>) {

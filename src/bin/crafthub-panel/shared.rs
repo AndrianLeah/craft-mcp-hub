@@ -3,6 +3,7 @@
 
 use crate::actions::Removed;
 use crate::jobs::{Doing, Job};
+use crate::lang::Language;
 use crafthub::config::LIVE_SUFFIX;
 use crafthub::doctor::{Check, Topic};
 use crafthub::hub::{App, AppState};
@@ -177,6 +178,8 @@ pub struct Shared {
     pub uninstalling: Option<Uninstalling>,
     /// A newer Craft MCP Hub on GitHub, once the check has found one.
     pub newer: Option<Newer>,
+    /// The languages the panel can be in, and those whose file is broken.
+    pub languages: Vec<Language>,
     /// The folders the hub also looks in for apps, as the settings have them.
     pub app_folders: Vec<String>,
 }

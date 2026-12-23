@@ -794,13 +794,14 @@ impl Popup<'_> {
     }
 }
 
-/// A line of a menu, lit up under the pointer, with a note under it when it can't be used.
+/// A line of a menu, lit up under the pointer, with a note under it.
 pub fn menu_item(ui: &mut Ui, text: &str, color: Color32, note: Option<&str>, enabled: bool) -> egui::Response {
     let words = galley(ui, text, BODY_SIZE, color);
-    let note = note.map(|note| galley(ui, note, 10.5, th().caption));
     let height = if note.is_some() { 42.0 } else { 31.0 };
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), if enabled { Sense::click() } else { Sense::hover() });
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, text));
+    describe(&response, note.unwrap_or_default());
+    let note = note.map(|note| galley(ui, note, 10.5, th().caption));
     let response = if enabled { response.on_hover_cursor(egui::CursorIcon::PointingHand) } else { response };
     if enabled && response.hovered() {
         ui.painter().rect_filled(rect, CornerRadius::same(6), th().button);

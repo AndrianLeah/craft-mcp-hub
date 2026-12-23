@@ -27,6 +27,8 @@ pub enum Job {
     MoveAndTurnOn(String, u16),
     /// Keeps the panel's language, by its code, in the hub's settings.
     SetLanguage(String),
+    /// Opens the folder where people put the languages they add.
+    OpenLanguageFolder,
     /// Keeps the panel's theme (`light`, `dark`, or none for the system's) in the hub's settings.
     SetTheme(Option<String>),
     SetUpNew,
@@ -59,7 +61,7 @@ impl Job {
             Job::AddCustom { .. } => None,
             Job::SetUpNew | Job::AllOn | Job::AllOff | Job::CheckAll => None,
             Job::UpdateCatalog | Job::LookAgain | Job::SetAppFolders(_) => None,
-            Job::SetClient(..) | Job::SetLanguage(_) | Job::SetTheme(_) | Job::Uninstall => None,
+            Job::SetClient(..) | Job::SetLanguage(_) | Job::OpenLanguageFolder | Job::SetTheme(_) | Job::Uninstall => None,
         }
     }
 
@@ -72,7 +74,7 @@ impl Job {
             Job::AddCustom { .. } => false,
             Job::SetUpNew | Job::AllOn | Job::AllOff | Job::CheckAll => false,
             Job::UpdateCatalog | Job::LookAgain | Job::SetAppFolders(_) => false,
-            Job::SetClient(..) | Job::SetLanguage(_) | Job::SetTheme(_) | Job::Uninstall => false,
+            Job::SetClient(..) | Job::SetLanguage(_) | Job::OpenLanguageFolder | Job::SetTheme(_) | Job::Uninstall => false,
         }
     }
 
@@ -94,7 +96,7 @@ impl Job {
             | Job::Diagnose(id)
             | Job::MoveAndTurnOn(id, _) => *id == row.app.id,
             Job::AddCustom { .. } | Job::UpdateCatalog | Job::LookAgain | Job::SetAppFolders(_) => false,
-            Job::SetClient(..) | Job::SetLanguage(_) | Job::SetTheme(_) | Job::Uninstall => false,
+            Job::SetClient(..) | Job::SetLanguage(_) | Job::OpenLanguageFolder | Job::SetTheme(_) | Job::Uninstall => false,
         }
     }
 
@@ -120,7 +122,7 @@ impl Job {
             Job::SetAppFolders(_) => status(tr!("Looking for apps in these folders…")),
             Job::Uninstall => status(tr!("Uninstalling Craft MCP Hub…")),
             // Over at once.
-            Job::SetLanguage(_) | Job::SetTheme(_) => None,
+            Job::SetLanguage(_) | Job::OpenLanguageFolder | Job::SetTheme(_) => None,
         }
     }
 
@@ -144,6 +146,7 @@ impl Job {
             Job::UpdateCatalog => tr!("The list of apps couldn't be fetched."),
             Job::SetAppFolders(_) => tr!("The folders couldn't be kept."),
             Job::SetLanguage(_) => tr!("The language couldn't be kept for next time."),
+            Job::OpenLanguageFolder => tr!("The folder for the languages couldn't be opened."),
             Job::SetTheme(_) => tr!("The theme couldn't be kept for next time."),
             Job::Diagnose(_) | Job::CheckAll | Job::LookAgain | Job::Uninstall => return None,
         })

@@ -255,19 +255,22 @@ impl Panel {
             ui.separator();
             menu_heading(ui, &tr!("LANGUAGE"));
             let current = lang::current();
-            for language in self.languages.clone() {
+            for language in &now.languages {
                 let chosen = language.code == current;
                 let color = if chosen { th().jade_text } else { th().text };
-                if menu_item(ui, &language.name, color, None, true).clicked() && !chosen {
+                let note = language.broken.as_ref().map(|broken| tr!("its file has a mistake on line {line}", line = broken.line));
+                let mut item = menu_item(ui, &language.name, color, note.as_deref(), language.usable());
+                if let Some(broken) = &language.broken {
+                    item = item.on_hover_text(&broken.why);
+                }
+                if item.clicked() && !chosen {
                     lang::choose(&language.code);
                     self.send(Job::SetLanguage(language.code.clone()));
                 }
             }
-            let folder = lang::folder();
-            let note = tr!("put its file in {folder}", folder = home_as_tilde(&folder));
+            let note = tr!("put its file in {folder}", folder = home_as_tilde(&lang::folder()));
             if menu_item(ui, &tr!("Another language…"), th().text, Some(&note), true).clicked() {
-                let _ = std::fs::create_dir_all(&folder);
-                ui.ctx().open_url(egui::OpenUrl::new_tab(format!("file:///{}", folder.display())));
+                self.send(Job::OpenLanguageFolder);
             }
             ui.separator();
             menu_heading(ui, &tr!("THEME"));

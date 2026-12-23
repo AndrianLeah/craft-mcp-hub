@@ -48,6 +48,7 @@ pub struct Now {
     /// What Check all found, by app, for as long as it is news.
     pub checks: HashMap<String, CheckResult>,
     pub newer: Option<Newer>,
+    pub languages: Vec<lang::Language>,
 }
 
 impl Now {
@@ -67,6 +68,7 @@ impl Now {
             note: shared.note.clone(),
             checks: shared.checks.clone(),
             newer: shared.newer.clone(),
+            languages: shared.languages.clone(),
             rows,
             clients,
         }
@@ -120,8 +122,6 @@ pub struct Panel {
     pub refused: Option<Failure>,
     /// The diagnosis shows its full report.
     pub show_report: bool,
-    /// The languages there are, as the language menu last found them.
-    pub languages: Vec<lang::Language>,
     /// The new-version notice was put away until the panel is next opened.
     pub newer_dismissed: bool,
     /// The apps that aren't installed are unfolded, and all of them are listed.
@@ -177,6 +177,7 @@ impl Panel {
         if let Some(scene) = scene {
             *lock(&shared) = demo::shared(scene);
         }
+        lock(&shared).languages = lang::available();
         let theme = match scene {
             Some(_) => std::env::var("CRAFTHUB_PANEL_THEME").ok(),
             None => Config::load().theme,
@@ -197,7 +198,6 @@ impl Panel {
             sent: None,
             refused: None,
             show_report: false,
-            languages: lang::available(),
             newer_dismissed: false,
             absent_open: false,
             absent_all: false,
