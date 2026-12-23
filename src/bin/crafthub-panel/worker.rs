@@ -530,6 +530,7 @@ mod tests {
     use super::*;
     use crate::actions::{Removed, ThisHub};
     use crate::demo::{self, Scene};
+    use crate::model::Badge;
     use crate::shared::{DiagnosisView, Removal, Tone};
     use crate::testing::Folder;
     use crafthub::config::{Config, PortOwner, Theme};
@@ -814,8 +815,8 @@ mod tests {
             let hub = PretendHub::failing(asks);
             let shared = worked(&hub, demo::shared(Scene::Main), std::slice::from_ref(&job));
             let failure = shared.failure.expect("the window");
-            assert_eq!((failure.title.as_str(), failure.text), (failed, format!("{asks} failed")), "{job:?}");
-            assert!(!failure.in_part && failure.fix.is_none() && failure.app.as_deref() == job.about(), "{job:?}");
+            assert_eq!((failure.title.as_str(), failure.text.as_str()), (failed, format!("{asks} failed").as_str()), "{job:?}");
+            assert!(failure.badge() == Badge::Problem && failure.fix.is_none() && failure.app.as_deref() == job.about(), "{job:?}");
             assert!(shared.note.is_some_and(|note| note.tone == Tone::Problem) && shared.busy.is_none(), "{job:?}");
         }
     }
@@ -883,7 +884,7 @@ mod tests {
             let hub = PretendHub::with(asks, ActionError { done: Some(done), problems });
             let shared = worked(&hub, demo::shared(Scene::Main), std::slice::from_ref(&job));
             let failure = shared.failure.expect("the window");
-            assert_eq!((failure.title.as_str(), failure.text.as_str(), failure.in_part), (title, text, true), "{job:?}");
+            assert_eq!((failure.title.as_str(), failure.text.as_str(), failure.badge()), (title, text, Badge::Notice), "{job:?}");
             assert_eq!(failure.app.as_deref(), job.about().filter(|_| !gone), "{job:?}: what is out of the hub has no diagnosis");
             let note = shared.note.expect("a note");
             assert_eq!(note.text, format!("{title}."), "{job:?}");
@@ -1045,6 +1046,58 @@ mod tests {
             done(Job::SetPort("testcraft".into(), 17999), &shared);
             let title = lock(&shared).failure.as_ref().map(|failure| failure.title.clone());
             assert_eq!(title.as_deref(), Some("testcraft couldn't move to port 17999"));
+        });
+    }
+
+    /// What the hub itself says it did when one assistant's settings can't be written: each of these
+    /// jobs was done.
+    #[test]
+    fn a_hub_that_cant_write_one_assistants_settings_says_what_it_did() {
+        in_a_scratch_hub("a_hub_that_cant_write_one_assistants_settings_says_what_it_did", || {
+            let file = |client: &str| {
+                let file = clients::get(client).expect("a client the hub knows").settings_file();
+                assert!(file.starts_with(paths::home_dir()), "{}", file.display());
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                file
+            };
+            let (cursor, codex) = (file("cursor"), file("codex"));
+            let program = paths::home_dir().join("fork-cli");
+            std::fs::write(&program, "").unwrap();
+            let settings = format!(
+                "clients = [\"cursor\"]\n[apps.fork]\nname = \"My Fork\"\nport = 17802\ncustom = true\ncli = ['{}']\nargs = [\"mcp\"]\n",
+                program.display()
+            );
+            std::fs::write(paths::config_file(), settings).unwrap();
+            std::fs::write(cursor, r#"{ "mcpServers": { "fork": { "command": "crafthub", "args": ["connect", "fork"] } } }"#).unwrap();
+            std::fs::write(codex, "fork = \n").unwrap();
+            for (job, title) in [
+                (Job::SetClient("codex", true), "Codex is on, but your apps couldn't be added to it"),
+                (Job::SetClient("codex", false), "Codex is off, but it may still have your apps"),
+                (Job::TurnOff("fork".into()), "My Fork is off, but some assistants may still have it"),
+                (Job::Remove("fork".into()), "My Fork is out of the hub, but some assistants may still have it"),
+            ] {
+                let shared = Mutex::new(Shared::default());
+                refresh(&shared);
+                done(job.clone(), &shared);
+                let failure = lock(&shared).failure.clone().expect("the window");
+                assert_eq!((failure.title.as_str(), failure.badge()), (title, Badge::Notice), "{job:?}: {}", failure.text);
+                assert!(failure.text.contains("config.toml"), "{job:?}: {}", failure.text);
+            }
+        });
+    }
+
+    /// A program that isn't an app's tool: this test's, whose help has no `mcp` command.
+    #[test]
+    fn a_file_that_isnt_an_apps_tool_is_refused_by_its_name() {
+        in_a_scratch_hub("a_file_that_isnt_an_apps_tool_is_refused_by_its_name", || {
+            let program = std::env::current_exe().unwrap();
+            let cli = Some(program.display().to_string());
+            let shared = Mutex::new(Shared::default());
+            done(Job::AddCustom { id: "fork".into(), options: AddOptions { cli, name: Some("My Fork".into()), ..Default::default() } }, &shared);
+            let failure = lock(&shared).failure.clone().expect("the window");
+            assert_eq!((failure.title.as_str(), failure.badge()), ("My Fork couldn't be added", Badge::Problem));
+            let name = paths::file_name(&program);
+            assert!(failure.text.starts_with(&format!("{name}'s help lists no `mcp` command")), "{}", failure.text);
         });
     }
 

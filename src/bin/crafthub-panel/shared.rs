@@ -4,6 +4,7 @@
 use crate::actions::Removed;
 use crate::jobs::{Doing, Job};
 use crate::lang::Language;
+use crate::model::Badge;
 use crafthub::config::LIVE_SUFFIX;
 use crafthub::doctor::{Check, Topic};
 use crafthub::hub::{App, AppState};
@@ -63,6 +64,17 @@ pub struct Failure {
     pub fix: Option<(String, u16)>,
     /// The job that couldn't be done, or not all of it.
     pub job: Option<Job>,
+}
+
+impl Failure {
+    /// The mark over it: red, or amber when the job was done and what is left needs the person.
+    pub fn badge(&self) -> Badge {
+        if self.in_part {
+            Badge::Notice
+        } else {
+            Badge::Problem
+        }
+    }
 }
 
 /// What uninstalling would do: in short, and step by step.
