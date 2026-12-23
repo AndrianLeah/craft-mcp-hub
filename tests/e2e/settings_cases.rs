@@ -28,6 +28,7 @@ pub const ALL: &[Test] = &[
     ("an_app_started_like_another_is_given_its_folders_the_same_way", an_app_started_like_another_is_given_its_folders_the_same_way),
     ("removing_an_app_finishes_when_a_clients_file_cant_be_read", removing_an_app_finishes_when_a_clients_file_cant_be_read),
     ("ports_already_given_or_taken_are_refused", ports_already_given_or_taken_are_refused),
+    ("a_server_on_an_apps_port_is_asked_only_if_it_is_the_apps", a_server_on_an_apps_port_is_asked_only_if_it_is_the_apps),
     ("add_refuses_what_it_cant_use_and_changes_nothing", add_refuses_what_it_cant_use_and_changes_nothing),
     ("a_custom_app_keeps_its_program_as_a_full_path_and_its_port", a_custom_app_keeps_its_program_as_a_full_path_and_its_port),
     ("on_starts_nothing_when_the_only_clients_file_is_broken", on_starts_nothing_when_the_only_clients_file_is_broken),
@@ -534,6 +535,38 @@ fn ports_already_given_or_taken_are_refused() {
         // program lets go means it would have waited forever for one that never does.
         assert!(took < Duration::from_secs(10), "`crafthub {}` took {took:?}: it waited for an answer that never comes", args.join(" "));
     }
+}
+
+/// Settings changed by hand can give an app a port another app's server has, or another program:
+/// what is asked of the app's server is never asked of those.
+fn a_server_on_an_apps_port_is_asked_only_if_it_is_the_apps() {
+    let hub = TestHub::new("a_server_on_an_apps_port_is_asked_only_if_it_is_the_apps");
+    let (a, b, c) = (hub.add_app("a"), hub.add_app("b"), hub.add_app("c"));
+    let silent = Silent::listen();
+    let file = config_file(&hub);
+    let settings = fs::read_to_string(&file).unwrap();
+    fs::write(&file, settings.replace(&format!("port = {b}"), &format!("port = {a}")).replace(&format!("port = {c}"), &format!("port = {}", silent.port)))
+        .unwrap();
+    let library = hub.user.join("Photos").join("Spain");
+    fs::create_dir_all(&library).unwrap();
+    fs::write(library.join("catalog.snap"), "").unwrap();
+    let mut session = hub.connect("a");
+    session.initialize("client-a");
+    assert_eq!(session.tool("library_open", json!({ "path": arg(&library) }))["isError"], false);
+
+    for command in ["check", "close-library"] {
+        let said = hub.run_failing(&[command, "b"]);
+        assert!(said.contains(&format!("port {a} is used by the hub server of a")), "`crafthub {command} b`: {said}");
+        let said = hub.run_failing(&[command, "c"]);
+        assert!(said.contains(&format!("port {} is used by another program", silent.port)), "`crafthub {command} c`: {said}");
+    }
+    let status = hub.status(a).expect("the server answers");
+    assert_eq!(status["library"], arg(&library), "{status}");
+
+    // Only its own server is an app's to restart.
+    let said = hub.run(&["restart", "all"]);
+    let restarted: Vec<&str> = said.lines().filter_map(|line| line.split_whitespace().next()).collect();
+    assert_eq!(restarted, ["a"], "{said}");
 }
 
 /// A program that listens on a port and never answers: it takes each connection and holds it,

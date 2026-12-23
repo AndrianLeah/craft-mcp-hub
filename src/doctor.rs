@@ -7,9 +7,10 @@
 use crate::catalog::Catalog;
 use crate::clients::{self, Registration};
 use crate::config::Config;
-use crate::control::{self, EngineState, Probe};
+use crate::control::{self, EngineState, Occupant, Stranger};
 use crate::hub::{self, App, Hub};
 use crate::rpc::clip;
+use crate::status::EngineFailure;
 use crate::{agent_link, fetch, logger, paths, proc, timefmt};
 use serde_json::Value;
 use std::fs;
@@ -443,31 +444,30 @@ fn server(
         checks.push(Check::new(Topic::Server, "Server", Mark::Off, "not running: it can't start on a busy port"));
         todo.push(format!("Give {} another port: crafthub port {} {free}.", app.name, app.id));
     };
-    let status = match control::status(port) {
-        Probe::Down => {
+    let status = match control::occupant(&app.id, port) {
+        Occupant::Free => {
             let hint = if registered { " (the next client session starts it, and so does `crafthub check`)" } else { "" };
             out.push(format!("[--]  Server    nothing is running on port {port}{hint}"));
             let found = if registered { "not running: the next session starts it" } else { "not running" };
             checks.push(Check::new(Topic::Server, "Server", Mark::Off, found));
             return Vec::new();
         }
-        Probe::Foreign(who) => {
+        Occupant::Other(who) => {
             out.push(format!("[XX]  Port {port}  used by {who}"));
-            busy(checks, todo, &who);
+            let by = match who {
+                Stranger::App(other) => format!("the server of {other}"),
+                Stranger::Program(what) => what,
+            };
+            busy(checks, todo, &by);
             return Vec::new();
         }
-        Probe::Up(status) if status.app != app.id => {
-            out.push(format!("[XX]  Port {port}  used by the hub server of {}", status.app));
-            busy(checks, todo, &format!("the server of {}", status.app));
-            return Vec::new();
-        }
-        Probe::Up(status) => *status,
+        Occupant::Ours(status) => *status,
     };
     out.push(format!("[OK]  Server    running on port {port} (pid {}, version {}, up {})", status.pid, status.version, timefmt::ago(status.started_at)));
     checks.push(Check::new(Topic::Server, "Server", Mark::Ok, format!("running on port {port}, for {}", spoken(status.started_at))));
     progress(checks);
     // The round trip is what takes time: it goes first, so the engine's line can say how many tools.
-    let test = control::check(port);
+    let test = control::check(&app.id, port);
     let engine = &status.engine;
     match engine.state {
         EngineState::Ready => {
@@ -476,12 +476,13 @@ fn server(
                 // Listing the tools doesn't reach a live server's app: one call does, while it is
                 // open (the doctor never opens it).
                 Ok(ok) if app.live.is_some() && status.live.as_ref().is_some_and(|live| live.app_open) && ok.names.iter().any(|name| name == REACH_TOOL) => {
-                    match control::call_tool(port, REACH_TOOL) {
+                    match control::call_tool(&app.id, port, REACH_TOOL) {
                         Ok(_) => {
                             out.push(format!("[OK]  App call  {REACH_TOOL} reached the open app"));
                             checks.push(Check::new(Topic::Engine, "Engine", Mark::Ok, format!("ready, with {} tools, and reaches the app", ok.tools)));
                         }
                         Err(why) => {
+                            let why = why.to_string();
                             out.push(format!("[XX]  App call  {REACH_TOOL} failed in the open app: {}", clip(&why, 300)));
                             todo.push(format!("The open app refuses the engine's calls: {}", clip(&why, 300)));
                             checks.push(
@@ -521,7 +522,7 @@ fn server(
         }
         EngineState::Failed => {
             out.push(format!("[XX]  Engine    does not start: {}", status.last_error));
-            if status.last_error.contains("Could not start the engine") {
+            if status.engine_failure() == EngineFailure::NoProgram {
                 todo.push(format!("The engine's program does not start: check that {} is installed, then crafthub restart {}.", app.name, app.id));
             } else {
                 todo.push(format!("The {} engine exits at once: see its last lines below. The server retries every 30 seconds.", app.name));

@@ -5,17 +5,39 @@ use crate::rpc::read_line;
 pub use crate::status::{ChatStatus, EngineState, EngineStatus, LiveStatus, ProgramStatus, Status, WorkspaceStatus};
 use crate::{logger, paths, proc, rpc, token, VERSION};
 use serde_json::{json, Map, Value};
+use std::fmt;
 use std::io::{BufReader, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::thread;
 use std::time::{Duration, Instant};
 
-pub enum Probe {
-    /// Nothing is listening on the port.
-    Down,
+/// Who has an app's port.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Occupant {
+    /// Nobody: the app's server isn't running.
+    Free,
+    /// The app's own server.
+    Ours(Box<Status>),
+    /// Something else, so the app's server can't run there.
+    Other(Stranger),
+}
+
+/// What has a port that isn't its app's server; its text goes in the middle of a sentence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Stranger {
+    /// The hub server of this other app.
+    App(String),
     /// Something that isn't a hub server we can talk to; the text says what.
-    Foreign(String),
-    Up(Box<Status>),
+    Program(String),
+}
+
+impl fmt::Display for Stranger {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Stranger::App(app) => write!(f, "the hub server of {app}"),
+            Stranger::Program(what) => f.write_str(what),
+        }
+    }
 }
 
 /// Whether something has the port. Asked by trying to take it ourselves, which answers at once:
@@ -86,27 +108,46 @@ impl Conn {
         answer
     }
 
+    /// As [`Conn::call`], for one of the hub's own checks: the answer's result, or why there is none.
+    fn ask(&mut self, id: &str, method: &str, params: Value, timeout: Duration) -> Result<Map<String, Value>, CheckError> {
+        let no_answer = || CheckError::NoAnswer { to: method.to_string() };
+        let mut answer = self.call(id, method, Some(params), timeout).ok_or_else(no_answer)?;
+        if protocol::is_denied(&answer) {
+            return Err(CheckError::TokenRefused);
+        }
+        if let Some(error) = answer.get("error") {
+            return Err(CheckError::Failed(error.get("message").and_then(Value::as_str).unwrap_or("error").to_string()));
+        }
+        match answer.get_mut("result").map(Value::take) {
+            Some(Value::Object(result)) => Ok(result),
+            _ => Err(no_answer()),
+        }
+    }
+
     /// Begins as a client session does: `initialize`, whose result it returns, then the word that
     /// it was heard.
-    fn handshake(&mut self) -> Result<Map<String, Value>, String> {
+    fn handshake(&mut self) -> Result<Map<String, Value>, CheckError> {
         let params = json!({ "protocolVersion": MCP_VERSION, "capabilities": {}, "clientInfo": { "name": "crafthub-check", "version": VERSION } });
-        let answer = self.call("check-1", "initialize", Some(params), Duration::from_secs(30)).ok_or("no answer to initialize")?;
-        if protocol::is_denied(&answer) {
-            return Err("the server refused the hub token".to_string());
-        }
-        if let Some(why) = failure(&answer) {
-            return Err(why);
-        }
-        let Some(init) = answer.get("result").and_then(Value::as_object) else { return Err("no answer to initialize".to_string()) };
+        let init = self.ask("check-1", "initialize", params, Duration::from_secs(30))?;
         self.send_line(&protocol::initialized().to_string());
-        Ok(init.clone())
+        Ok(init)
     }
 }
 
-/// What is on the port.
-pub fn status(port: u16) -> Probe {
+/// Who has this app's port.
+pub fn occupant(app: &str, port: u16) -> Occupant {
+    match on_port(port) {
+        None => Occupant::Free,
+        Some(Ok(status)) if status.app == app => Occupant::Ours(status),
+        Some(Ok(status)) => Occupant::Other(Stranger::App(status.app)),
+        Some(Err(what)) => Occupant::Other(Stranger::Program(what)),
+    }
+}
+
+/// What is on the port, if anything: a hub server's status, or what else it is.
+fn on_port(port: u16) -> Option<Result<Box<Status>, String>> {
     if !port_in_use(port) {
-        return Probe::Down;
+        return None;
     }
     // Another status check may have been holding the port for an instant: look twice before
     // deciding that something else owns it.
@@ -114,30 +155,28 @@ pub fn status(port: u16) -> Probe {
     if conn.is_none() {
         thread::sleep(Duration::from_millis(150));
         if !port_in_use(port) {
-            return Probe::Down;
+            return None;
         }
         conn = Conn::open(port, Duration::from_millis(700));
     }
-    let Some(mut conn) = conn else { return Probe::Foreign("a program that does not answer".to_string()) };
-    match conn.call("hub-status", HubMethod::Status.as_str(), None, Duration::from_secs(3)) {
-        Some(answer) if protocol::is_denied(&answer) => Probe::Foreign("a hub server started from another hub folder (its token differs)".to_string()),
-        Some(answer) => match answer.get("result").cloned().and_then(|r| serde_json::from_value::<Status>(r).ok()) {
-            Some(status) if !status.app.is_empty() => Probe::Up(Box::new(status)),
-            _ => Probe::Foreign("another program".to_string()),
-        },
-        None => Probe::Foreign("another program".to_string()),
+    let Some(mut conn) = conn else { return Some(Err("a program that does not answer".to_string())) };
+    let answer = conn.call("hub-status", HubMethod::Status.as_str(), None, Duration::from_secs(3));
+    if answer.as_ref().is_some_and(protocol::is_denied) {
+        return Some(Err("a hub server started from another hub folder (its token differs)".to_string()));
     }
+    let status = answer.and_then(|answer| answer.get("result").cloned()).and_then(|result| serde_json::from_value::<Status>(result).ok());
+    Some(status.filter(|status| !status.app.is_empty()).map(Box::new).ok_or_else(|| "another program".to_string()))
 }
 
-/// What is on the port, looking again for a few seconds while it is held by something that does
-/// not answer as a hub server: a server that has just stopped keeps its port for an instant after
-/// it no longer answers.
-fn settled_status(port: u16) -> Probe {
+/// Who has this app's port, looking again for a few seconds while it is something that does not
+/// answer as a hub server: a server that has just stopped keeps its port for an instant after it
+/// no longer answers.
+fn settled_occupant(app: &str, port: u16) -> Occupant {
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
-        let probe = status(port);
-        if !matches!(probe, Probe::Foreign(_)) || Instant::now() >= deadline {
-            return probe;
+        let found = occupant(app, port);
+        if !matches!(found, Occupant::Other(Stranger::Program(_))) || Instant::now() >= deadline {
+            return found;
         }
         thread::sleep(Duration::from_millis(150));
     }
@@ -145,13 +184,12 @@ fn settled_status(port: u16) -> Probe {
 
 /// Starts the app's server unless it is already up, and waits until it answers.
 pub fn ensure_server(app: &str, port: u16, wait: Duration) -> Result<Status, String> {
-    let check = |probe: Probe| match probe {
-        Probe::Up(status) if status.app == app => Ok(Some(*status)),
-        Probe::Up(status) => Err(format!("port {port} is already used by the hub server of {}", status.app)),
-        Probe::Foreign(who) => Err(format!("port {port} is already used by {who}")),
-        Probe::Down => Ok(None),
+    let running = |found: Occupant| match found {
+        Occupant::Ours(status) => Ok(Some(*status)),
+        Occupant::Other(who) => Err(format!("port {port} is already used by {who}")),
+        Occupant::Free => Ok(None),
     };
-    if let Some(status) = check(settled_status(port))? {
+    if let Some(status) = running(settled_occupant(app, port))? {
         return Ok(status);
     }
     let exe = paths::hub_exe();
@@ -159,7 +197,7 @@ pub fn ensure_server(app: &str, port: u16, wait: Duration) -> Result<Status, Str
     let deadline = Instant::now() + wait;
     while Instant::now() < deadline {
         thread::sleep(Duration::from_millis(150));
-        if let Some(status) = check(status(port))? {
+        if let Some(status) = running(occupant(app, port))? {
             return Ok(status);
         }
     }
@@ -167,11 +205,8 @@ pub fn ensure_server(app: &str, port: u16, wait: Duration) -> Result<Status, Str
 }
 
 /// Stops the app's server if it is the one on the port. Returns whether a server was stopped.
-pub fn shutdown(port: u16, app: &str) -> bool {
-    let Probe::Up(running) = status(port) else { return false };
-    if running.app != app {
-        return false;
-    }
+pub fn shutdown(app: &str, port: u16) -> bool {
+    let Occupant::Ours(running) = occupant(app, port) else { return false };
     if let Some(mut conn) = Conn::open(port, Duration::from_millis(700)) {
         conn.call("hub-stop", HubMethod::Shutdown.as_str(), None, Duration::from_secs(3));
     }
@@ -186,9 +221,11 @@ pub fn shutdown(port: u16, app: &str) -> bool {
 }
 
 /// Closes the library the app's engine has open. Fine when no server is running.
-pub fn close_library(port: u16) -> Result<(), String> {
-    if !port_in_use(port) {
-        return Ok(());
+pub fn close_library(app: &str, port: u16) -> Result<(), String> {
+    match occupant(app, port) {
+        Occupant::Free => return Ok(()),
+        Occupant::Other(by) => return Err(CheckError::PortUsed { port, by }.to_string()),
+        Occupant::Ours(_) => {}
     }
     let mut conn = Conn::open(port, Duration::from_secs(1)).ok_or("the server does not answer")?;
     let answer = conn.call("hub-close", HubMethod::CloseLibrary.as_str(), None, Duration::from_secs(100)).ok_or("no answer from the server")?;
@@ -208,16 +245,50 @@ pub struct CheckOk {
     pub server: String,
 }
 
-/// A full MCP round trip through the server, as a client session would do: initialize, then list
-/// the tools.
-pub fn check(port: u16) -> Result<CheckOk, String> {
-    let started = Instant::now();
-    let (mut conn, init) = checking(port)?;
-    let tools = conn.call("check-2", "tools/list", Some(json!({})), Duration::from_secs(30)).ok_or("no answer to tools/list")?;
-    if let Some(why) = failure(&tools) {
-        return Err(why);
+/// Why an app's server didn't pass a check of the hub's own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckError {
+    /// The app's server isn't running.
+    NotRunning { port: u16 },
+    /// Something else has the app's port.
+    PortUsed { port: u16, by: Stranger },
+    /// The server takes no connection.
+    Unreachable { port: u16 },
+    /// It hasn't answered this, in the time it had.
+    NoAnswer { to: String },
+    /// It doesn't take the hub's token.
+    TokenRefused,
+    /// What the server says went wrong, or the engine through it, in its own words.
+    Failed(String),
+}
+
+impl fmt::Display for CheckError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            CheckError::NotRunning { port } => write!(f, "no server is running on port {port}"),
+            CheckError::PortUsed { port, by } => write!(f, "port {port} is used by {by}"),
+            CheckError::Unreachable { port } => write!(f, "the program on port {port} does not answer"),
+            CheckError::NoAnswer { to } => write!(f, "no answer to {to}"),
+            CheckError::TokenRefused => f.write_str("the server refused the hub token"),
+            CheckError::Failed(why) => f.write_str(why),
+        }
     }
-    let listed = tools.get("result").and_then(|r| r.get("tools")).and_then(Value::as_array).cloned().unwrap_or_default();
+}
+
+/// What the hub itself says went wrong before the check could be made (the server didn't start).
+impl From<String> for CheckError {
+    fn from(why: String) -> CheckError {
+        CheckError::Failed(why)
+    }
+}
+
+/// A full MCP round trip through the app's server, as a client session would do: initialize, then
+/// list the tools.
+pub fn check(app: &str, port: u16) -> Result<CheckOk, CheckError> {
+    let started = Instant::now();
+    let (mut conn, init) = checking(app, port)?;
+    let tools = conn.ask("check-2", "tools/list", json!({}), Duration::from_secs(30))?;
+    let listed = tools.get("tools").and_then(Value::as_array).cloned().unwrap_or_default();
     Ok(CheckOk {
         tools: listed.len(),
         names: listed.iter().filter_map(|tool| tool.get("name").and_then(Value::as_str).map(String::from)).collect(),
@@ -226,47 +297,42 @@ pub fn check(port: u16) -> Result<CheckOk, String> {
     })
 }
 
-/// One call of a tool that takes no arguments through the server, as a session would make it: for
-/// a live server, one that reaches the open app. The tool's text, or why it failed.
-pub fn call_tool(port: u16, tool: &str) -> Result<String, String> {
-    let (mut conn, _) = checking(port)?;
-    let mut call = |id: &str| -> Result<String, String> {
-        let answer = conn
-            .call(id, "tools/call", Some(json!({ "name": tool, "arguments": {} })), Duration::from_secs(60))
-            .ok_or_else(|| format!("no answer to {tool}"))?;
-        if let Some(why) = failure(&answer) {
-            return Err(why);
-        }
-        let result = answer.get("result").cloned().unwrap_or_default();
+/// One call of a tool that takes no arguments through the app's server, as a session would make
+/// it: for a live server, one that reaches the open app. The tool's text, or why it failed.
+pub fn call_tool(app: &str, port: u16, tool: &str) -> Result<String, CheckError> {
+    let (mut conn, _) = checking(app, port)?;
+    let mut call = |id: &str| -> Result<String, CheckError> {
+        let asked = conn.ask(id, "tools/call", json!({ "name": tool, "arguments": {} }), Duration::from_secs(60));
+        let result = asked.map_err(|why| match why {
+            CheckError::NoAnswer { .. } => CheckError::NoAnswer { to: tool.to_string() },
+            why => why,
+        })?;
         let text: Vec<&str> =
             result.get("content").and_then(Value::as_array).into_iter().flatten().filter_map(|part| part.get("text").and_then(Value::as_str)).collect();
         let text = text.join(" ");
         if result.get("isError").and_then(Value::as_bool) == Some(true) {
-            return Err(text);
+            return Err(CheckError::Failed(text));
         }
         Ok(text)
     };
     match call("call-2") {
         // Another session is working: told once, and the check is no work of a person's.
-        Err(why) if why.contains(ONCE) => call("call-3"),
+        Err(CheckError::Failed(why)) if why.contains(ONCE) => call("call-3"),
         answered => answered,
     }
 }
 
-/// A connection for one of the hub's own checks, once the server has answered its `initialize`,
-/// with that answer.
-fn checking(port: u16) -> Result<(Conn, Map<String, Value>), String> {
-    if !port_in_use(port) {
-        return Err(format!("no server is running on port {port}"));
+/// A connection to the app's server for one of the hub's own checks, once the server has answered
+/// its `initialize`, with that answer.
+fn checking(app: &str, port: u16) -> Result<(Conn, Map<String, Value>), CheckError> {
+    match occupant(app, port) {
+        Occupant::Free => return Err(CheckError::NotRunning { port }),
+        Occupant::Other(by) => return Err(CheckError::PortUsed { port, by }),
+        Occupant::Ours(_) => {}
     }
-    let mut conn = Conn::open(port, Duration::from_secs(1)).ok_or_else(|| format!("the program on port {port} does not answer"))?;
+    let mut conn = Conn::open(port, Duration::from_secs(1)).ok_or(CheckError::Unreachable { port })?;
     let init = conn.handshake()?;
     Ok((conn, init))
-}
-
-/// What an answer says went wrong, when it is an error.
-fn failure(answer: &Value) -> Option<String> {
-    answer.get("error").map(|error| error.get("message").and_then(Value::as_str).unwrap_or("error").to_string())
 }
 
 #[cfg(test)]
@@ -309,10 +375,23 @@ mod tests {
     /// Whatever the check goes on to ask: calling a tool used to blame the tool.
     #[test]
     fn a_check_says_why_the_server_did_not_let_it_in() {
-        let said = |answer: Option<Value>| server(&[answer]).0.handshake().unwrap_err();
+        let said = |answer: Option<Value>| server(&[answer]).0.handshake().unwrap_err().to_string();
         assert_eq!(said(Some(serde_json::from_str(protocol::DENIED).unwrap())), "the server refused the hub token");
         let failed = json!({ "jsonrpc": "2.0", "id": "check-1", "error": { "code": -32000, "message": "The engine exited (code 3)" } });
         assert_eq!(said(Some(failed)), "The engine exited (code 3)");
         assert_eq!(said(None), "no answer to initialize");
+    }
+
+    /// What the texts say is no business of who reads the error: an engine's own words are kept,
+    /// whatever is in them.
+    #[test]
+    fn a_failed_check_says_what_happened() {
+        let used = |by: Stranger| CheckError::PortUsed { port: 7802, by }.to_string();
+        assert_eq!(CheckError::NotRunning { port: 7801 }.to_string(), "no server is running on port 7801");
+        assert_eq!(used(Stranger::App("wordcraft".into())), "port 7802 is used by the hub server of wordcraft");
+        assert_eq!(used(Stranger::Program("another program".into())), "port 7802 is used by another program");
+        assert_eq!(CheckError::Unreachable { port: 7802 }.to_string(), "the program on port 7802 does not answer");
+        assert_eq!(CheckError::NoAnswer { to: "tools/list".into() }.to_string(), "no answer to tools/list");
+        assert_eq!(CheckError::from("The engine refused to initialize: no answer".to_string()).to_string(), "The engine refused to initialize: no answer");
     }
 }

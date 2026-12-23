@@ -108,6 +108,33 @@ pub struct ProgramStatus {
     pub started_at: u64,
 }
 
+/// How the engine's failure is said to begin when its program couldn't be started.
+pub const NO_PROGRAM: &str = "Could not start the engine";
+
+/// Why an engine doesn't start, as far as what it said tells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EngineFailure {
+    /// Its program isn't there, or isn't one the system can run.
+    NoProgram,
+    /// Another program has the library open.
+    LibraryInUse,
+    Other,
+}
+
+impl Status {
+    /// Why the shared engine failed, from its last error.
+    pub fn engine_failure(&self) -> EngineFailure {
+        // The engines' own words.
+        if self.last_error.contains("already open") {
+            EngineFailure::LibraryInUse
+        } else if self.last_error.contains(NO_PROGRAM) {
+            EngineFailure::NoProgram
+        } else {
+            EngineFailure::Other
+        }
+    }
+}
+
 /// A private workspace, with an engine of its own.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -240,6 +267,14 @@ mod tests {
         expected.engine.state = EngineState::Unknown;
         expected.workspaces[0].state = EngineState::Unknown;
         assert_eq!(serde_json::from_value::<Status>(newer).unwrap(), expected);
+    }
+
+    #[test]
+    fn a_failure_is_told_by_what_the_engine_said() {
+        let failure = |said: &str| Status { last_error: said.to_string(), ..Status::default() }.engine_failure();
+        assert_eq!(failure(&format!("{NO_PROGRAM} C:/none/photocraft-cli.exe: not found")), EngineFailure::NoProgram);
+        assert_eq!(failure("The engine exited (code 1): the library is already open in PhotoCraft"), EngineFailure::LibraryInUse);
+        assert_eq!(failure("The engine exited (code 1)"), EngineFailure::Other);
     }
 
     #[test]

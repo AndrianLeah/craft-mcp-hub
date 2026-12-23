@@ -4,7 +4,7 @@
 use crate::catalog::{self, Catalog, CatalogApp};
 use crate::clients::{self, Snapshot};
 use crate::config::{self, AppConfig, Config, CustomClient, LiveConfig, LIVE_SUFFIX};
-use crate::control::{self, CheckOk, EngineState, Probe, Status};
+use crate::control::{self, CheckError, CheckOk, EngineState, Occupant, Status, Stranger};
 use crate::profiles::{self, LiveProfile, Profile, Start};
 use crate::{agent_link, discover, fetch, paths, proc, timefmt, VERSION};
 use std::path::{Path, PathBuf};
@@ -15,10 +15,12 @@ use std::time::{Duration, Instant};
 mod actions;
 mod folders;
 mod live;
+mod ports;
 mod state;
 pub use actions::*;
 pub use folders::*;
 pub use live::*;
+pub use ports::*;
 pub use state::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -790,27 +792,6 @@ custom = true
     }
 
     #[test]
-    fn live_ports_are_given_out_once() {
-        let config: Config =
-            toml::from_str("[apps.figcraft]\nport = 7805\n\n[apps.figcraft.live]\nport = 7905\ncontrol = 7705\n\n[apps.wordcraft]\nport = 7806\n").unwrap();
-        assert_eq!(preferred_live_ports(7806), (Some(7906), Some(7706)));
-        assert_eq!(preferred_live_ports(1100), (Some(1200), None));
-        assert!(port_taken(&config, "wordcraft-live", 7905).is_some_and(|why| why.contains("figcraft-live")));
-        let why = port_taken(&config, "wordcraft-live control", 7705).unwrap();
-        assert!(why.contains("desktop app of figcraft-live"), "{why}");
-        // Its own ports are its own.
-        assert_eq!(port_taken(&config, "figcraft-live", 7905), None);
-        assert_eq!(port_taken(&config, "figcraft-live control", 7705), None);
-        assert_eq!(port_taken(&config, "wordcraft-live", 7906), None);
-        // A new app doesn't get them either.
-        assert_eq!(free_port(&config, Some(7905)), free_port(&config, None));
-        // Nor one another program listens on.
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let busy = listener.local_addr().unwrap().port();
-        assert_ne!(free_port(&config, Some(busy)), busy);
-    }
-
-    #[test]
     fn an_idle_engine_is_ready_for_the_next_session() {
         let app = App {
             name: "GridCraft".into(),
@@ -828,7 +809,7 @@ custom = true
         };
         let status = Status { app: app.id.clone(), version: VERSION.into(), engine, ..Default::default() };
 
-        let state = running_state(&app, Probe::Up(Box::new(status.clone())));
+        let state = running_state(&app, Occupant::Ours(Box::new(status.clone())));
         assert_eq!(state.kind, StateKind::Ready);
         assert_eq!(state.kind.label(), "Ready");
         assert_eq!(state.detail, "idle: starts on the next request");
@@ -874,16 +855,16 @@ custom = true
             ..Default::default()
         };
 
-        let ready = running_state(&app, Probe::Up(Box::new(status(EngineState::Ready, 3, vec![private("w1", 4120)]))));
+        let ready = running_state(&app, Occupant::Ours(Box::new(status(EngineState::Ready, 3, vec![private("w1", 4120)]))));
         assert_eq!((ready.kind, ready.detail.as_str()), (StateKind::On, "3 sessions · 1 private engine"));
         assert!(ready.tip.ends_with(" · private engines: w1 (pid 4120)"), "{}", ready.tip);
 
         // The shared engine stopped for being idle: the app is still on, for the private ones.
-        let idle = running_state(&app, Probe::Up(Box::new(status(EngineState::Idle, 2, vec![private("w1", 4120), private("w2", 4388)]))));
+        let idle = running_state(&app, Occupant::Ours(Box::new(status(EngineState::Idle, 2, vec![private("w1", 4120), private("w2", 4388)]))));
         assert_eq!((idle.kind, idle.detail.as_str()), (StateKind::On, "2 sessions · 2 private engines"));
         assert_eq!(idle.tip, "The shared engine is stopped while idle; the private engines run: w1 (pid 4120), w2 (pid 4388).");
 
-        let alone = running_state(&app, Probe::Up(Box::new(status(EngineState::Ready, 1, Vec::new()))));
+        let alone = running_state(&app, Occupant::Ours(Box::new(status(EngineState::Ready, 1, Vec::new()))));
         assert_eq!(alone.detail, "1 session");
     }
 }

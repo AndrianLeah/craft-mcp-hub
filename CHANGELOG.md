@@ -6,6 +6,8 @@
 - **Details opens at once.** The first time it was opened in a day, and after an app's update, the panel ran each app's tool to see whether it works in the app's window, and stood still meanwhile. It does that in the background now.
 - **`--like photocraft` starts an app exactly like PhotoCraft.** A build added like PhotoCraft or AniCraft lost that they save into one folder: it was given several, and its save folder couldn't be chosen. Add it again to correct one added before. A PhotoCraft build whose help is read is started right too, and *Start it like* in the panel offers every app the hub knows. `--like` for an app the hub already knows had no effect and is refused now, saying what to do; `--settings` is kept for every app.
 - **Uninstalling leaves nothing behind.** `~/.crafthub/tool-help.json`, new in 1.2.0, was missing from what the uninstaller deletes, so the hub's folder stayed.
+- **An app is asked on its own server only.** With settings changed by hand so that an app had a port another app's server uses, `crafthub check` said the app answered, with the other's tools, `crafthub close-library` closed the other's library, and `crafthub restart all` reported it as failed. They look at whose server is there now, and `check` and `close-library` say what has the port; for a program that never answers they say so in seconds, not half a minute.
+- **A failed check shows what the engine said.** In the panel, an engine that refused to start, or whose last lines had the word *refused* in them, showed as "refused the hub's token". It shows its own words now.
 
 ## 1.2.2
 

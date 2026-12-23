@@ -2,6 +2,7 @@
 //! actions the buttons ask for, one at a time, so the window never waits on anything.
 
 use super::*;
+use crafthub::control::CheckError;
 
 /// Names in a sentence: "Codex", "Codex and Cursor", "Codex, Cursor and VS Code".
 pub(super) fn and_list(names: &[&str]) -> String {
@@ -22,15 +23,13 @@ pub(super) fn apps(n: usize) -> String {
 }
 
 /// A failed check in a few words, for the row. The whole answer goes in its tooltip.
-pub(super) fn short_failure(why: &str, took: Duration) -> String {
-    if why.contains("no answer") || why.contains("does not answer") {
-        tr!("no answer in {seconds} s", seconds = took.as_secs().max(1))
-    } else if why.contains("no server is running") {
-        tr!("not running")
-    } else if why.contains("refused") {
-        tr!("refused the hub's token")
-    } else {
-        why.to_string()
+pub(super) fn short_failure(why: &CheckError, took: Duration) -> String {
+    match why {
+        CheckError::NoAnswer { .. } | CheckError::Unreachable { .. } => tr!("no answer in {seconds} s", seconds = took.as_secs().max(1)),
+        CheckError::NotRunning { .. } => tr!("not running"),
+        CheckError::PortUsed { port, .. } => tr!("port {port} is taken", port = port),
+        CheckError::TokenRefused => tr!("refused the hub's token"),
+        CheckError::Failed(why) => why.clone(),
     }
 }
 
@@ -281,7 +280,7 @@ pub(super) fn run(job: Job, shared: &Mutex<Shared>, ctx: &egui::Context) {
                     }
                     Err(why) => {
                         failing.push(id.clone());
-                        CheckResult { ok: false, short: short_failure(&why, started.elapsed()), text: why, at: Instant::now() }
+                        CheckResult { ok: false, short: short_failure(&why, started.elapsed()), text: why.to_string(), at: Instant::now() }
                     }
                 };
                 lock(shared).checks.insert(id.clone(), result);

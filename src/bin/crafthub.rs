@@ -3,7 +3,7 @@
 use clap::{Parser, Subcommand};
 use crafthub::clients::Snapshot;
 use crafthub::config::Config;
-use crafthub::control::{self, Probe};
+use crafthub::control::{self, Occupant};
 use crafthub::hub::{self, AddOptions, App, Hub, Origin, StateKind};
 use crafthub::server::{self, ServerSpec};
 use crafthub::{catalog, clients, doctor, guide, linuxapp, logger, macapp, paths, shim, uninstall, update_check};
@@ -287,7 +287,7 @@ fn each(which: &str, word: &str, action: fn(&str) -> Result<(), String>) -> bool
 /// Restarts every server that is running. After an update they are still the previous version;
 /// an app that is on with no server running needs nothing, its next session starts the new one.
 fn restart_running() -> bool {
-    let running = |app: &App| app.configured && matches!(control::status(app.port), Probe::Up(_));
+    let running = |app: &App| app.configured && matches!(control::occupant(&app.id, app.port), Occupant::Ours(_));
     let ids: Vec<String> = Hub::load().apps().into_iter().filter(running).map(|app| app.id).collect();
     if ids.is_empty() {
         println!("No server is running.");

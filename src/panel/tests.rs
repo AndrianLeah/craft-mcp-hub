@@ -228,10 +228,16 @@ fn names_read_as_a_sentence() {
 
 #[test]
 fn a_failed_check_is_said_in_a_few_words() {
-    assert_eq!(short_failure("no answer to initialize", Duration::from_millis(10_200)), "no answer in 10 s");
-    assert_eq!(short_failure("the program on port 7802 does not answer", Duration::from_millis(300)), "no answer in 1 s");
-    assert_eq!(short_failure("no server is running on port 7801", Duration::ZERO), "not running");
-    assert_eq!(short_failure("Unknown tool", Duration::ZERO), "Unknown tool");
+    use crafthub::control::{CheckError, Stranger};
+    assert_eq!(short_failure(&CheckError::NoAnswer { to: "initialize".into() }, Duration::from_millis(10_200)), "no answer in 10 s");
+    assert_eq!(short_failure(&CheckError::Unreachable { port: 7802 }, Duration::from_millis(300)), "no answer in 1 s");
+    assert_eq!(short_failure(&CheckError::NotRunning { port: 7801 }, Duration::ZERO), "not running");
+    assert_eq!(short_failure(&CheckError::PortUsed { port: 7801, by: Stranger::App("wordcraft".into()) }, Duration::ZERO), "port 7801 is taken");
+    assert_eq!(short_failure(&CheckError::TokenRefused, Duration::ZERO), "refused the hub's token");
+    // What the engine says is said as it is, whatever words are in it.
+    for said in ["Unknown tool", "The engine refused to initialize: no licence", "The engine exited (code 1): connection refused, no answer"] {
+        assert_eq!(short_failure(&CheckError::Failed(said.into()), Duration::ZERO), said);
+    }
 }
 
 #[test]

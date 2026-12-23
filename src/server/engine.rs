@@ -242,7 +242,7 @@ impl Workspace {
         }
         let mut child = match proc::Owned::spawn(proc::quiet(&mut command)) {
             Ok(child) => child,
-            Err(e) => return format!("Could not start the engine {program}: {e}"),
+            Err(e) => return format!("{NO_PROGRAM} {program}: {e}"),
         };
         let pid = child.id();
         if !child.contained() {

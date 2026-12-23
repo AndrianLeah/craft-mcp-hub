@@ -7,59 +7,6 @@ pub(super) fn unknown(id: &str) -> String {
     format!("`{id}` is not an app the hub knows. `crafthub list` shows them; a custom build is added with `crafthub add {id} --cli <path>`.")
 }
 
-/// What each port the hub has given out is for: an app's server, a live server, or a desktop
-/// app's control server (`figcraft-live control`).
-pub(super) fn port_owners(config: &Config) -> Vec<(String, u16)> {
-    let mut owners = Vec::new();
-    for (id, app) in &config.apps {
-        owners.push((id.clone(), app.port));
-        if let Some(live) = app.live {
-            owners.push((live_id(id), live.port));
-            owners.push((format!("{} control", live_id(id)), live.control));
-        }
-    }
-    owners
-}
-
-/// Why this port can't be given to `owner` (a server, or a live server's `<id> control`), from the
-/// ports the hub has already given out; `None` when it can.
-pub(super) fn port_taken(config: &Config, owner: &str, port: u16) -> Option<String> {
-    if port < 1024 {
-        return Some(format!("Port {port} is reserved by the system: use 1024 or higher."));
-    }
-    let (other, _) = port_owners(config).into_iter().find(|(other, given)| other != owner && *given == port)?;
-    let what = match other.strip_suffix(" control") {
-        Some(live) => format!("the desktop app of {live} (its control port)"),
-        None => other,
-    };
-    Some(format!("Port {port} is already given to {what}."))
-}
-
-/// Why this app can't use the port, or `None` when it can.
-pub fn port_conflict(config: &Config, id: &str, port: u16) -> Option<String> {
-    if let Some(taken) = port_taken(config, id, port) {
-        return Some(taken);
-    }
-    match control::status(port) {
-        Probe::Down => None,
-        Probe::Up(status) if status.app == id => None,
-        Probe::Up(status) => Some(format!("Port {port} is already used by the hub server of {}.", status.app)),
-        Probe::Foreign(who) => Some(format!("Port {port} is already used by {who}.")),
-    }
-}
-
-/// A port for an app: the one it would prefer if no other app has it, else the first one from
-/// 7830 that no app has, no known app uses by default and nothing is listening on.
-pub fn free_port(config: &Config, preferred: Option<u16>) -> u16 {
-    let given = config.ports();
-    let taken = |port: u16| given.contains(&port);
-    if let Some(port) = preferred.filter(|p| !taken(*p) && !control::port_in_use(*p)) {
-        return port;
-    }
-    let reserved = profiles::reserved_ports();
-    (profiles::FIRST_FREE_PORT..u16::MAX).find(|p| !taken(*p) && !reserved.contains(p) && !control::port_in_use(*p)).unwrap_or(profiles::FIRST_FREE_PORT)
-}
-
 #[derive(Debug, Default, Clone)]
 pub struct AddOptions {
     /// The command-line tool of a custom app (or of a catalog app installed somewhere unusual).
@@ -155,7 +102,7 @@ pub fn add(id: &str, options: AddOptions) -> Result<App, String> {
     saved.port = match wanted {
         Some(port) => {
             if let Some(conflict) = port_conflict(&config, id, port) {
-                return Err(conflict);
+                return Err(conflict.into());
             }
             port
         }
@@ -186,11 +133,7 @@ pub(super) fn refresh_fetched(app: &App) {
     let hub = Hub::load();
     let Some(listed) = hub.catalog.get(&app.id) else { return };
     if fetch::outdated(listed) && fetch::fetch_cli(listed).is_ok() && app.port != 0 {
-        if let Probe::Up(running) = control::status(app.port) {
-            if running.app == app.id {
-                control::shutdown(app.port, &app.id);
-            }
-        }
+        control::shutdown(&app.id, app.port);
     }
 }
 
@@ -248,17 +191,17 @@ pub(super) fn start_server(app: &App) -> Result<(), String> {
     if !app.installed() {
         return Err(format!("{} is not installed.", app.name));
     }
-    if let Probe::Up(running) = control::status(app.port) {
-        if running.app == app.id && stale(app, &running) {
-            control::shutdown(app.port, &app.id);
+    if let Occupant::Ours(running) = control::occupant(&app.id, app.port) {
+        if stale(app, &running) {
+            control::shutdown(&app.id, app.port);
         }
     }
     let mut status = control::ensure_server(&app.id, app.port, Duration::from_secs(25))?;
     let deadline = Instant::now() + Duration::from_secs(30);
     while status.engine.state == EngineState::Starting && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(250));
-        match control::status(app.port) {
-            Probe::Up(now) => status = *now,
+        match control::occupant(&app.id, app.port) {
+            Occupant::Ours(now) => status = *now,
             _ => break,
         }
     }
@@ -283,7 +226,7 @@ pub fn turn_on(id: &str) -> Result<(), String> {
     };
     let config = Config::load();
     if let Some(conflict) = port_conflict(&config, id, app.port) {
-        return Err(conflict);
+        return Err(conflict.into());
     }
     let enabled = clients::enabled(&config);
     if enabled.is_empty() {
@@ -339,7 +282,7 @@ pub fn turn_off(id: &str) -> Result<(), String> {
     let failures: Vec<String> =
         clients::all().iter().filter_map(|client| client.unregister(&[id]).err().map(|why| format!("{}: {why}", client.name))).collect();
     if app.port != 0 {
-        control::shutdown(app.port, id);
+        control::shutdown(id, app.port);
     }
     if failures.is_empty() {
         Ok(())
@@ -382,7 +325,7 @@ pub fn disable_client(id: &str) -> Result<(), String> {
         config.save()?;
     }
     for app in apps.iter().filter(|app| app.port != 0 && !clients::registered_anywhere(&app.id)) {
-        control::shutdown(app.port, &app.id);
+        control::shutdown(&app.id, app.port);
     }
     removed
 }
@@ -474,12 +417,12 @@ pub(super) fn unknown_client(id: &str) -> String {
 /// Restarts the app's server, which also closes any library it has open.
 pub fn restart(id: &str) -> Result<(), String> {
     let app = Hub::load().app(id).ok_or_else(|| unknown(id))?;
-    control::shutdown(app.port, id);
+    control::shutdown(id, app.port);
     start_server(&app)
 }
 
 pub(super) fn was_running(app: &App) -> bool {
-    matches!(control::status(app.port), Probe::Up(status) if status.app == app.id)
+    matches!(control::occupant(&app.id, app.port), Occupant::Ours(_))
 }
 
 pub(super) fn edit(id: &str, change: impl FnOnce(&mut AppConfig)) -> Result<(), String> {
@@ -498,12 +441,12 @@ pub fn set_port(id: &str, port: u16) -> Result<(), String> {
         return Ok(());
     }
     if let Some(conflict) = port_conflict(&Config::load(), id, port) {
-        return Err(conflict);
+        return Err(conflict.into());
     }
     let running = was_running(&app);
     if let Some(live) = &app.live {
         if running {
-            control::shutdown(app.port, id);
+            control::shutdown(id, app.port);
         }
         set_up(&live.base)?;
         let moved = set_up_live(&live.base, Some(port), None)?;
@@ -513,7 +456,7 @@ pub fn set_port(id: &str, port: u16) -> Result<(), String> {
         add(id, AddOptions { port: Some(port), ..Default::default() })?;
     } else {
         if running {
-            control::shutdown(app.port, id);
+            control::shutdown(id, app.port);
         }
         edit(id, |saved| saved.port = port)?;
     }
@@ -613,17 +556,20 @@ pub(super) fn removed_but(id: &str, left: &[String]) -> Result<(), String> {
 
 /// A full MCP round trip through the app's server. A registered app whose server is waiting for
 /// a session is started first, so the check says whether it really comes up.
-pub fn check(id: &str) -> Result<CheckOk, String> {
+pub fn check(id: &str) -> Result<CheckOk, CheckError> {
     let app = Hub::load().app(id).ok_or_else(|| unknown(id))?;
-    if matches!(control::status(app.port), Probe::Down) && app.installed() && app.configured {
-        start_server(&app)?;
+    match control::check(&app.id, app.port) {
+        Err(CheckError::NotRunning { .. }) if app.installed() && app.configured => {
+            start_server(&app)?;
+            control::check(&app.id, app.port)
+        }
+        checked => checked,
     }
-    control::check(app.port)
 }
 
 pub fn close_library(id: &str) -> Result<(), String> {
     let app = Hub::load().app(id).ok_or_else(|| unknown(id))?;
-    control::close_library(app.port)
+    control::close_library(&app.id, app.port)
 }
 
 /// Adds and turns on every installed app that isn't in the hub yet.

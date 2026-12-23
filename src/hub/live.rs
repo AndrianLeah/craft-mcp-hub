@@ -62,7 +62,7 @@ pub(super) fn set_up_live(base: &str, port: Option<u16>, control: Option<u16>) -
         None => free_port(&config, preferred_port.filter(|port| !control::port_in_use(*port))),
     };
     if let Some(conflict) = port_taken(&config, &id, port) {
-        return Err(conflict);
+        return Err(conflict.into());
     }
     // Given out before the control port is chosen, so that the two can't be the same.
     let keep = |config: &mut Config, live: LiveConfig| {
@@ -77,7 +77,7 @@ pub(super) fn set_up_live(base: &str, port: Option<u16>, control: Option<u16>) -
         None => free_port(&config, preferred_control),
     };
     if let Some(conflict) = port_taken(&config, &format!("{id} control"), control) {
-        return Err(conflict);
+        return Err(conflict.into());
     }
     let live = LiveConfig { port, control };
     keep(&mut config, live);

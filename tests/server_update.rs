@@ -4,7 +4,7 @@
 
 #![cfg(unix)]
 
-use crafthub::control::{self, EngineState, Probe};
+use crafthub::control::{self, EngineState, Occupant};
 use crafthub::server::{self, ServerSpec, ToolUpdate, UpdateTiming};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -22,7 +22,7 @@ done
 fn wait_for(what: &str, port: u16, done: impl Fn(&control::Status) -> bool) -> control::Status {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
-        if let Probe::Up(status) = control::status(port) {
+        if let Occupant::Ours(status) = control::occupant("fakecraft", port) {
             if done(&status) {
                 return *status;
             }

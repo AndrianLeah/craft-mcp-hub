@@ -2,6 +2,7 @@
 //! installed…, with a word, a detail and a tip, and whether its server must restart for a setting.
 
 use super::*;
+use crate::status::EngineFailure;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StateKind {
@@ -76,13 +77,12 @@ impl AppState {
     }
 }
 
-pub(super) fn short_error(error: &str) -> &'static str {
-    if error.contains("already open") {
-        "library open elsewhere"
-    } else if error.contains("Could not start the engine") {
-        "program not found"
-    } else {
-        "see Diagnose"
+/// Why the engine doesn't start, in a few words.
+fn short_error(failure: EngineFailure) -> &'static str {
+    match failure {
+        EngineFailure::LibraryInUse => "library open elsewhere",
+        EngineFailure::NoProgram => "program not found",
+        EngineFailure::Other => "see Diagnose",
     }
 }
 
@@ -143,7 +143,7 @@ pub fn state(app: &App, registered: &Snapshot) -> AppState {
         return state;
     }
     let summary = registered.of(&app.id);
-    let probe = if app.port == 0 { Probe::Down } else { control::status(app.port) };
+    let occupant = if app.port == 0 { Occupant::Free } else { control::occupant(&app.id, app.port) };
     if summary.ours.is_empty() {
         return match summary.other.first() {
             Some((client, what)) => AppState::new(
@@ -156,13 +156,13 @@ pub fn state(app: &App, registered: &Snapshot) -> AppState {
             ),
             None if !app.configured => AppState::new(StateKind::New, "installed, not added yet", "Add it to give it a port and turn it on."),
             None => {
-                let running = matches!(&probe, Probe::Up(s) if s.app == app.id);
+                let running = matches!(occupant, Occupant::Ours(_));
                 AppState::new(StateKind::Off, if running { "server still running" } else { "" }, "")
             }
         };
     }
     let absent: Vec<&str> = summary.missing.iter().map(|client| client.name).chain(summary.other.iter().map(|(client, _)| client.name)).collect();
-    let mut state = running_state(app, probe);
+    let mut state = running_state(app, occupant);
     if !absent.is_empty() {
         state.partial = Some(format!("not in {}", absent.join(", ")));
         state.missing_from = absent;
@@ -171,18 +171,18 @@ pub fn state(app: &App, registered: &Snapshot) -> AppState {
 }
 
 /// The state of an app that is registered: what its server is doing.
-pub(super) fn running_state(app: &App, probe: Probe) -> AppState {
-    match probe {
-        Probe::Down => AppState::new(StateKind::Ready, "starts with the next session", "No server is running: the next client session starts it."),
-        Probe::Foreign(who) => {
+pub(super) fn running_state(app: &App, occupant: Occupant) -> AppState {
+    match occupant {
+        Occupant::Free => AppState::new(StateKind::Ready, "starts with the next session", "No server is running: the next client session starts it."),
+        Occupant::Other(who) => {
             let tip = format!("Port {} is used by {who}. Choose another port.", app.port);
-            AppState::new(StateKind::PortBusy, who, tip)
+            let detail = match who {
+                Stranger::App(other) => format!("by {other}"),
+                Stranger::Program(what) => what,
+            };
+            AppState::new(StateKind::PortBusy, detail, tip)
         }
-        Probe::Up(status) if status.app != app.id => {
-            let tip = format!("Port {} is used by the hub server of {}. Choose another port.", app.port, status.app);
-            AppState::new(StateKind::PortBusy, format!("by {}", status.app), tip)
-        }
-        Probe::Up(status) => {
+        Occupant::Ours(status) => {
             let stale = stale(app, &status);
             let open = status.live.as_ref().is_some_and(|live| live.app_open);
             let window = app.live.as_ref().is_some_and(|live| live.window.is_some());
@@ -228,7 +228,7 @@ pub(super) fn running_state(app: &App, probe: Probe) -> AppState {
                 // Waiting for a session, like a server that isn't running: the server is, with its
                 // engine stopped to free its memory.
                 EngineState::Idle => AppState::new(StateKind::Ready, "idle: starts on the next request", idle_tip(&status)),
-                EngineState::Failed => AppState::new(StateKind::Error, short_error(&status.last_error), status.last_error.clone()),
+                EngineState::Failed => AppState::new(StateKind::Error, short_error(status.engine_failure()), status.last_error.clone()),
                 EngineState::Starting | EngineState::Stopped | EngineState::Unknown => AppState::new(StateKind::Starting, "the engine is getting ready", ""),
             };
             if stale {

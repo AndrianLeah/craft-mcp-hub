@@ -24,13 +24,13 @@
 //! an engine announces reaches only its workspace's sessions. A private workspace with no session
 //! for a while ends, with its engine. A live server drives one window, so it has none.
 
-use crate::control::{self, Probe};
+use crate::control::{self, Occupant};
 use crate::logger::Logger;
 use crate::paths::{inside, same_path, same_place, trim_path};
 use crate::protocol::{self, ask_id, initialized, list_id, listed, HubMethod, ENGINE_INIT_ID, INITIALIZED, MCP_VERSION, MCP_VERSIONS, ONCE, SHARED};
 use crate::route;
 use crate::rpc::{self, clip, read_line};
-use crate::status::{ChatStatus, EngineState, EngineStatus, LiveStatus, ProgramStatus, Status, WorkspaceStatus};
+use crate::status::{ChatStatus, EngineState, EngineStatus, LiveStatus, ProgramStatus, Status, WorkspaceStatus, NO_PROGRAM};
 use crate::sync::lock;
 
 mod engine;
@@ -383,11 +383,9 @@ pub fn run(spec: ServerSpec) -> i32 {
                 // Another server of this app has the port: two sessions that started together
                 // started one each. That one serves them both. Waiting on for the port would take
                 // it over as soon as that server stops, even when the app was turned off.
-                if let Probe::Up(running) = control::status(spec.port) {
-                    if running.app == spec.app {
-                        log.write(&format!("Not started: the server on port {} (pid {}) already serves {}", spec.port, running.pid, spec.app));
-                        return 0;
-                    }
+                if let Occupant::Ours(running) = control::occupant(&spec.app, spec.port) {
+                    log.write(&format!("Not started: the server on port {} (pid {}) already serves {}", spec.port, running.pid, spec.app));
+                    return 0;
                 }
                 last_error = e.to_string();
                 thread::sleep(Duration::from_millis(100));

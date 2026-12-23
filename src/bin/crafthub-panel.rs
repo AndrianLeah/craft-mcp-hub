@@ -12,7 +12,7 @@
 use crafthub::clients::Snapshot;
 use crafthub::config::Config;
 use crafthub::doctor::{self, Check, Fix, Mark, Topic};
-use crafthub::hub::{self, valid_id, AddOptions, App, AppState, Hub, Origin, StateKind};
+use crafthub::hub::{self, valid_id, AddOptions, App, AppState, Hub, Origin, PortConflict, StateKind};
 use crafthub::update_check::{self, Newer};
 use crafthub::{catalog, clients, paths, profiles, uninstall};
 use eframe::egui::{self, pos2, vec2, Align, Color32, CornerRadius, FontId, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder};
@@ -117,9 +117,9 @@ impl Failure {
     fn offer_free_port(&mut self, id: &str) {
         let config = Config::load();
         let Some(app) = Hub::load().app(id) else { return };
-        if let Some(conflict) = hub::port_conflict(&config, id, app.port).filter(|conflict| conflict.contains("already")) {
+        if let Some(conflict) = hub::port_conflict(&config, id, app.port).filter(|conflict| !matches!(conflict, PortConflict::Reserved(_))) {
             let free = hub::free_port(&config, None);
-            let why = lang::any(conflict.trim_end_matches('.'));
+            let why = lang::any(conflict.to_string().trim_end_matches('.'));
             self.text = tr!("{why}, so its server can't start there. Port {free} is free.", why = why, free = free);
             self.fix = Some((tr!("Use port {port} and turn on", port = free), free));
         }
