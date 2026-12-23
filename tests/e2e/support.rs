@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use std::collections::{HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -802,6 +802,14 @@ impl Raw {
                 return Some(message);
             }
         }
+    }
+}
+
+impl Drop for Raw {
+    /// As the hub ends its own (`Conn`): a program another test starts as this one is made may have
+    /// inherited a copy, and would keep the connection open.
+    fn drop(&mut self) {
+        let _ = self.stream.shutdown(Shutdown::Both);
     }
 }
 

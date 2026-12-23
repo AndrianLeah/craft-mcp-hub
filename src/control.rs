@@ -7,7 +7,7 @@ use crate::{logger, paths, proc, rpc, token, VERSION};
 use serde_json::{json, Map, Value};
 use std::fmt;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -206,6 +206,15 @@ impl Conn {
         let init = self.ask("check-1", "initialize", params, ANSWER)?;
         self.send_line(&protocol::initialized().to_string());
         Ok(init)
+    }
+}
+
+impl Drop for Conn {
+    /// Ends the connection itself, not only our hold of it. On Windows a copy of a socket can be
+    /// inherited for an instant, as it is made, and a program another thread starts just then (a
+    /// server, an app) would keep the connection open for as long as it runs.
+    fn drop(&mut self) {
+        let _ = self.stream.shutdown(Shutdown::Both);
     }
 }
 
@@ -514,7 +523,16 @@ mod tests {
         assert_eq!(CheckError::from("The engine refused to initialize: no answer".to_string()).to_string(), "The engine refused to initialize: no answer");
     }
 
-    /// A connection to a server that takes a line, then sends `data` over and over, with `pause`
+    #[test]
+    fn a_connection_let_go_of_ends_though_another_program_has_a_copy_of_it() {
+        let (conn, lines) = server(&[None]);
+        let copy = conn.writer();
+        drop(conn);
+        assert_eq!(lines.recv_timeout(Duration::from_secs(10)), Err(mpsc::RecvTimeoutError::Disconnected));
+        drop(copy);
+    }
+
+    /// A connection to a server that sends `data` over and over, with `pause`
     /// between, for as long as it is heard.
     fn server_that_never_ends(data: Vec<u8>, pause: Duration) -> Conn {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
