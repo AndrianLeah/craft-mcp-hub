@@ -129,6 +129,17 @@ fn is_hub_program(hub: &TestHub, command: &str) -> bool {
     real.is_some() && real == fs::canonicalize(hub.program()).ok()
 }
 
+/// The servers in a client's settings file, with the hub's program written as the tests write it.
+fn registered_in(hub: &TestHub, file: &Path) -> Value {
+    let mut servers = servers_in(file);
+    for (_, server) in servers.as_object_mut().into_iter().flatten() {
+        if server["command"].as_str().is_some_and(|command| is_hub_program(hub, command)) {
+            server["command"] = json!(arg(hub.program()));
+        }
+    }
+    servers
+}
+
 fn same_folder(a: &Path, b: &Path) -> bool {
     let a = fs::canonicalize(a).ok();
     a.is_some() && a == fs::canonicalize(b).ok()
@@ -474,13 +485,13 @@ fn an_app_registered_by_the_hub_from_elsewhere_is_on() {
     // It counts as one that is on, for another client too.
     let other = hub.user.join("other-client").join("mcp.json");
     add_client(&hub, "other", &other, true);
-    assert_eq!(servers_in(&other)["fake"]["command"], arg(hub.program()));
+    assert_eq!(registered_in(&hub, &other)["fake"]["command"], arg(hub.program()));
 
     // With that copy gone, this client can't start it.
     fs::remove_file(&old).unwrap();
     assert_eq!(listed(&hub, "fake")["missingIn"], "not in e2e", "{}", listed(&hub, "fake"));
     hub.run(&["on", "fake"]);
-    assert_eq!(servers_in(&client), json!({ "fake": { "command": arg(hub.program()), "args": ["connect", "fake"], "autoApprove": ["echo"] } }));
+    assert_eq!(registered_in(&hub, &client), json!({ "fake": { "command": arg(hub.program()), "args": ["connect", "fake"], "autoApprove": ["echo"] } }));
 
     // Taken out from there too.
     fs::write(&client, json!({ "mcpServers": { "fake": from_old } }).to_string()).unwrap();
@@ -611,7 +622,7 @@ fn a_client_described_again_takes_its_servers_along() {
     let said = hub.run(&["clients", "add", "cline", "--file", arg(&second)]);
     assert_eq!(said.trim(), "cline: described anew, registered one in it.");
     assert_eq!(servers_in(&first), json!({ "keep": own }));
-    assert_eq!(servers_in(&second), json!({ "one": ours("one") }));
+    assert_eq!(registered_in(&hub, &second), json!({ "one": ours("one") }));
 
     // The same file, under another key and with another shape.
     hub.run(&["clients", "add", "cline", "--file", arg(&second), "--key", "servers", "--typed"]);
@@ -652,7 +663,11 @@ fn claude_code_gets_the_apps_through_its_own_program() {
     let theirs = json!({ "type": "stdio", "command": "node", "args": ["two.js"], "env": { "KEY": "secret" } });
     let before = json!({ "theme": "dark", "mcpServers": { "own": own, "two": theirs }, "projects": { "/work": { "mcpServers": {} } } });
     fs::write(&file, before.to_string()).unwrap();
-    let now = || serde_json::from_str::<Value>(&fs::read_to_string(&file).unwrap()).unwrap();
+    let now = || {
+        let mut settings: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        settings["mcpServers"] = registered_in(&hub, &file);
+        settings
+    };
     let ours = |app: &str| json!({ "type": "stdio", "command": arg(hub.program()), "args": ["connect", app], "env": {} });
 
     // Its settings are there but the program isn't: nothing is on, and what can be done is said.
@@ -1483,7 +1498,9 @@ fn a_snippet_is_what_on_writes() {
     let jsonc = hub.run(&["snippet", "--format", "JSONC"]);
     assert_eq!(serde_json::from_str::<Value>(&jsonc).unwrap()["mcpServers"], servers_in(&json_file));
     let two: Value = serde_json::from_str(&hub.run(&["snippet", "two"])).unwrap();
-    assert_eq!(two, json!({ "mcpServers": { "two": { "type": "stdio", "command": arg(hub.program()), "args": ["connect", "two"] } } }));
+    let server = &two["mcpServers"]["two"];
+    assert_eq!(two, json!({ "mcpServers": { "two": { "type": "stdio", "command": server["command"], "args": ["connect", "two"] } } }));
+    assert!(is_hub_program(&hub, server["command"].as_str().unwrap()), "{two}");
 }
 
 /// A name that is no app's, mistyped say, is refused by every command that takes one: with a failure.
