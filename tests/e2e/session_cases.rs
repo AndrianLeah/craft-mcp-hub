@@ -441,7 +441,9 @@ fn a_status_question_left_open_does_not_keep_an_unused_server() {
     let port = hub.add_app("fake");
     // 1.2 seconds instead of 10 minutes.
     hub.stop_idle_engines_after(0.02);
-    hub.run(&["restart", "fake"]);
+    // This session keeps the server until the two connections are made, however long that takes.
+    let mut first = hub.connect("fake");
+    first.initialize("client-first");
     let ask = |port: u16| {
         let mut asking = hub.hub_connection(port).expect("the server takes connections");
         asking.send(&json!({ "jsonrpc": "2.0", "id": "status", "method": "hub/status" }));
@@ -449,9 +451,11 @@ fn a_status_question_left_open_does_not_keep_an_unused_server() {
         asking
     };
     let mut session = ask(port);
-    session.send(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "client-a", "version": "1.0" } } }));
+    session.send(&initialize_request(json!(1), "client-a"));
     assert!(session.answer(&json!(1)).expect("the server answers").get("result").is_some());
     let _asking = ask(port);
+    drop(first);
+    hub.wait_for_server(port, "the first session to leave", |status| status["sessionNames"] == json!(["client-a 1.0"]));
     thread::sleep(Duration::from_secs(3));
     assert!(port_in_use(port), "a session is connected: {}", log(&hub, "fake"));
 
