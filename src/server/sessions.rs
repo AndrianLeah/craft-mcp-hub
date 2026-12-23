@@ -58,7 +58,7 @@ impl Server {
             let _ = (&stream).write_all(format!("{}\n", protocol::DENIED).as_bytes());
             // A client may send its next line before it reads the refusal. Arriving after the
             // connection is closed, that line is answered with a reset, and Windows then drops the
-            // refusal the client hadn't read yet: the client would blame "another program". So the
+            // refusal the client hadn't read yet: the client would hear no answer at all. So the
             // refusal goes with the end of the stream, and what the client still sends is read and
             // dropped until it closes its side.
             let _ = stream.shutdown(Shutdown::Write);

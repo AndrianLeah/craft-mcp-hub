@@ -11,9 +11,9 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -125,6 +125,52 @@ pub fn free_port() -> u16 {
     panic!("no free port between {} and {}", PORTS.start, PORTS.end);
 }
 
+/// A program of the test's own on a port: what it does with each connection, it does in a thread of
+/// that connection's. It lets go of the port when this is dropped.
+pub struct Program {
+    pub port: u16,
+    stop: Arc<AtomicBool>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl Program {
+    /// On a port the system picks: none of the tests' servers is given one of those.
+    pub fn anywhere(with: impl Fn(TcpStream) + Send + Sync + 'static) -> Program {
+        Program::on(0, with)
+    }
+
+    pub fn on(port: u16, with: impl Fn(TcpStream) + Send + Sync + 'static) -> Program {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).expect("the port is free");
+        listener.set_nonblocking(true).expect("the port can be watched without waiting");
+        let port = listener.local_addr().expect("the port it listens on").port();
+        let (stop, with) = (Arc::new(AtomicBool::new(false)), Arc::new(with));
+        let stopping = stop.clone();
+        let thread = thread::spawn(move || {
+            while !stopping.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((connection, _)) => {
+                        let with = with.clone();
+                        // On Windows a connection waits, or doesn't, as its listener does.
+                        connection.set_nonblocking(false).expect("a connection that waits");
+                        thread::spawn(move || with(connection));
+                    }
+                    Err(_) => thread::sleep(Duration::from_millis(10)),
+                }
+            }
+        });
+        Program { port, stop, thread: Some(thread) }
+    }
+}
+
+impl Drop for Program {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 /// The child an engine with this process id wrote down since its latest start, in the stand-in
 /// engine's records (oldest first). Not the first child ever written down for the id: an engine
 /// that ended earlier may have had the same id, as Windows gives ended processes' ids out again.
@@ -197,7 +243,7 @@ pub struct TestHub {
     record: PathBuf,
     ports: Mutex<Vec<u16>>,
     /// Engines attached to a desktop app keep running when the app goes away.
-    outlives_app: std::sync::atomic::AtomicBool,
+    outlives_app: AtomicBool,
     /// How long the servers give an engine to get ready, when not the usual minute.
     start_deadline_ms: Mutex<Option<u64>>,
     bridges: AtomicUsize,
@@ -218,7 +264,7 @@ impl TestHub {
             home,
             user,
             ports: Mutex::new(Vec::new()),
-            outlives_app: std::sync::atomic::AtomicBool::new(false),
+            outlives_app: AtomicBool::new(false),
             start_deadline_ms: Mutex::new(None),
             bridges: AtomicUsize::new(0),
         }

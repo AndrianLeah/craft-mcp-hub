@@ -456,7 +456,7 @@ fn server(
             out.push(format!("[XX]  Port {port}  used by {who}"));
             let by = match who {
                 Stranger::App(other) => format!("the server of {other}"),
-                Stranger::Program(what) => what,
+                who => who.to_string(),
             };
             busy(checks, todo, &by);
             return Vec::new();

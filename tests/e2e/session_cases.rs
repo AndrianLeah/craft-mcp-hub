@@ -4,7 +4,7 @@
 //! for good, another session hurt, an answer to a request the client gave up on.
 
 use crate::scenarios::Test;
-use crate::support::{kill_hard, port_in_use, use_test_client, wait_for, Session, TestHub, DEADLINE};
+use crate::support::{kill_hard, port_in_use, use_test_client, wait_for, Program, Session, TestHub, DEADLINE};
 use serde_json::{json, Value};
 use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
@@ -23,6 +23,8 @@ pub const ALL: &[Test] = &[
     ("a_session_open_when_the_app_is_turned_off_doesnt_turn_it_on_again", a_session_open_when_the_app_is_turned_off_doesnt_turn_it_on_again),
     ("a_server_that_dies_while_the_app_is_on_is_started_again_by_its_session", a_server_that_dies_while_the_app_is_on_is_started_again_by_its_session),
     ("a_session_that_arrives_as_its_server_stops_starts_a_new_one", a_session_that_arrives_as_its_server_stops_starts_a_new_one),
+    ("a_check_made_as_the_server_stops_waits_for_the_next_one", a_check_made_as_the_server_stops_waits_for_the_next_one),
+    ("a_server_slow_to_answer_is_still_the_apps_own", a_server_slow_to_answer_is_still_the_apps_own),
     ("a_status_question_left_open_does_not_keep_an_unused_server", a_status_question_left_open_does_not_keep_an_unused_server),
     ("a_session_that_leaves_mid_request_leaves_nothing_pending", a_session_that_leaves_mid_request_leaves_nothing_pending),
     ("a_session_that_stops_reading_is_disconnected_and_the_others_carry_on", a_session_that_stops_reading_is_disconnected_and_the_others_carry_on),
@@ -332,6 +334,16 @@ fn a_server_that_dies_while_the_app_is_on_is_started_again_by_its_session() {
     assert!(said.contains("The server has not come back, and the app is on: starting it"), "{said}");
 }
 
+/// A server that is stopping: for a moment its port is still held, and connections are let go
+/// unanswered.
+fn a_server_on_its_way_out(port: u16) -> thread::JoinHandle<()> {
+    let stopping = Program::on(port, drop);
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(1500));
+        drop(stopping);
+    })
+}
+
 /// A session that arrives just as the app's idle server stops finds the port still held, for an
 /// instant, by something that no longer answers: it waits for the port and starts a new server.
 fn a_session_that_arrives_as_its_server_stops_starts_a_new_one() {
@@ -343,24 +355,63 @@ fn a_session_that_arrives_as_its_server_stops_starts_a_new_one() {
     hub.run(&["on", "fake"]);
     wait_for("the unused server to stop", || (hub.status(port).is_none() && !port_in_use(port)).then_some(()));
 
-    // A server on its way out: its port is still held, and connections are let go unanswered.
-    let held = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).expect("the port is free once the server stopped");
-    held.set_nonblocking(true).expect("the port can be watched without waiting");
-    let stopping = thread::spawn(move || {
-        let until = Instant::now() + Duration::from_millis(1500);
-        while Instant::now() < until {
-            match held.accept() {
-                Ok((conn, _)) => drop(conn),
-                Err(_) => thread::sleep(Duration::from_millis(10)),
-            }
-        }
-    });
+    let stopping = a_server_on_its_way_out(port);
     let mut a = hub.connect("fake");
     let init = a.initialize("client-a");
     assert_eq!(init["serverInfo"]["name"], "fake-engine", "{init}");
     let _ = stopping.join();
     assert_eq!(content(&a.tool("echo", json!({ "text": "hello" })))["text"], "hello");
     assert_eq!(server_starts(&hub), 2, "{}", log(&hub, "fake"));
+}
+
+/// So does a check made as the server stops. With no server, there is no library to close.
+fn a_check_made_as_the_server_stops_waits_for_the_next_one() {
+    let hub = TestHub::new("a_check_made_as_the_server_stops_waits_for_the_next_one");
+    let port = hub.add_app("fake");
+    let stopping = a_server_on_its_way_out(port);
+    let said = hub.run(&["close-library", "fake"]);
+    assert!(said.contains("fake: library closed"), "{said}");
+    let _ = stopping.join();
+    let stopping = a_server_on_its_way_out(port);
+    let said = hub.run(&["check", "fake"]);
+    assert!(said.contains("fake-engine 1.0"), "{said}");
+    let _ = stopping.join();
+    assert_eq!(server_starts(&hub), 1, "{}", log(&hub, "fake"));
+}
+
+/// On a busy computer the app's own server can take seconds to say that it is there. It is given
+/// as long as it has for what it is asked, and never called another program.
+fn a_server_slow_to_answer_is_still_the_apps_own() {
+    let hub = TestHub::new("a_server_slow_to_answer_is_still_the_apps_own");
+    let port = hub.add_app("fake");
+    let _slow = Program::on(port, |connection| {
+        let mut lines = BufReader::new(connection.try_clone().expect("a second handle")).lines().map_while(Result::ok);
+        // The token, then what is asked.
+        lines.next();
+        for line in lines {
+            let asked: Value = serde_json::from_str(&line).expect("the hub speaks JSON");
+            let result = match asked["method"].as_str().unwrap_or_default() {
+                "hub/status" => {
+                    thread::sleep(Duration::from_millis(4500));
+                    json!({ "app": "fake", "engine": { "state": "ready" } })
+                }
+                "initialize" => json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": { "name": "slow-engine", "version": "1.0" } }),
+                "tools/list" => json!({ "tools": [{ "name": "echo" }] }),
+                "hub/closeLibrary" => json!({ "ok": true }),
+                _ => continue,
+            };
+            let _ = writeln!(&connection, "{}", json!({ "jsonrpc": "2.0", "id": asked["id"], "result": result }));
+        }
+    });
+    thread::scope(|scope| {
+        for (command, done) in [("check", "slow-engine 1.0"), ("close-library", "fake: library closed")] {
+            let hub = &hub;
+            scope.spawn(move || {
+                let said = hub.run(&[command, "fake"]);
+                assert!(said.contains(done), "`crafthub {command} fake`: {said}");
+            });
+        }
+    });
 }
 
 /// Asking a server's status isn't using it, however long whoever asked stays connected: on a busy
@@ -644,7 +695,7 @@ fn the_doctor_names_another_program_on_the_port_and_a_free_one() {
         Err(RecvTimeoutError::Timeout) => panic!("`crafthub doctor` was still waiting for the program on port {port} after 60 seconds"),
         Err(RecvTimeoutError::Disconnected) => panic!("`crafthub doctor` failed"),
     };
-    assert!(report.contains(&format!("[XX]  Port {port}  used by another program")), "{report}");
+    assert!(report.contains(&format!("[XX]  Port {port}  used by a program that does not answer")), "{report}");
     // The command that moves it, with a port that is free.
     let suggested = report
         .split("crafthub port fake ")

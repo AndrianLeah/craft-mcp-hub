@@ -178,7 +178,7 @@ pub(super) fn running_state(app: &App, occupant: Occupant) -> AppState {
             let tip = format!("Port {} is used by {who}. Choose another port.", app.port);
             let detail = match who {
                 Stranger::App(other) => format!("by {other}"),
-                Stranger::Program(what) => what,
+                who => who.to_string(),
             };
             AppState::new(StateKind::PortBusy, detail, tip)
         }

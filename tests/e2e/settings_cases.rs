@@ -4,13 +4,13 @@
 //! a client's file broken or left with a dead entry, an engine given folders it shouldn't have.
 
 use crate::scenarios::Test;
-use crate::support::{arg, free_port, port_in_use, servers_in, skip, use_test_client, wait_for, TestHub};
+use crate::support::{arg, free_port, port_in_use, servers_in, skip, use_test_client, wait_for, Program, TestHub};
 use serde_json::{json, Value};
 use std::fs;
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::io::Write;
+use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -310,7 +310,7 @@ fn folders_reach_the_engine_when_the_live_server_cant_start_again() {
         over.store(true, Ordering::Relaxed);
         said
     });
-    assert!(said.contains(&format!("port {live_port} is already used by another program")), "{said}");
+    assert!(said.contains(&format!("port {live_port} is already used by a program that does not answer")), "{said}");
     hub.wait_for_server(port, "the engine", |status| status["engine"]["state"] == "ready");
     assert!(hub.engine_args().contains(&arg(&docs).to_string()), "the engine still has the folders of before: {:?}", hub.engine_args());
 }
@@ -588,7 +588,7 @@ fn ports_already_given_or_taken_are_refused() {
     let a = hub.add_app("a").to_string();
     hub.add_app("b");
     let engine = arg(hub.engine());
-    let silent = Silent::listen();
+    let silent = silent();
     let held = silent.port.to_string();
     let file = config_file(&hub);
     let before = fs::read(&file).unwrap();
@@ -616,12 +616,19 @@ fn ports_already_given_or_taken_are_refused() {
 /// what is asked of the app's server is never asked of those.
 fn a_server_on_an_apps_port_is_asked_only_if_it_is_the_apps() {
     let hub = TestHub::new("a_server_on_an_apps_port_is_asked_only_if_it_is_the_apps");
-    let (a, b, c) = (hub.add_app("a"), hub.add_app("b"), hub.add_app("c"));
-    let silent = Silent::listen();
+    let (a, b, c, d) = (hub.add_app("a"), hub.add_app("b"), hub.add_app("c"), hub.add_app("d"));
+    let website = Program::anywhere(|mut connection| {
+        let _ = connection.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
+        // Until who asked has read it and gone.
+        let _ = std::io::copy(&mut connection, &mut std::io::sink());
+    });
+    let wordless = Program::anywhere(drop);
     let file = config_file(&hub);
-    let settings = fs::read_to_string(&file).unwrap();
-    fs::write(&file, settings.replace(&format!("port = {b}"), &format!("port = {a}")).replace(&format!("port = {c}"), &format!("port = {}", silent.port)))
-        .unwrap();
+    let mut settings = fs::read_to_string(&file).unwrap();
+    for (own, now) in [(b, a), (c, website.port), (d, wordless.port)] {
+        settings = settings.replace(&format!("port = {own}"), &format!("port = {now}"));
+    }
+    fs::write(&file, settings).unwrap();
     let library = hub.user.join("Photos").join("Spain");
     fs::create_dir_all(&library).unwrap();
     fs::write(library.join("catalog.snap"), "").unwrap();
@@ -633,7 +640,10 @@ fn a_server_on_an_apps_port_is_asked_only_if_it_is_the_apps() {
         let said = hub.run_failing(&[command, "b"]);
         assert!(said.contains(&format!("port {a} is used by the hub server of a")), "`crafthub {command} b`: {said}");
         let said = hub.run_failing(&[command, "c"]);
-        assert!(said.contains(&format!("port {} is used by another program", silent.port)), "`crafthub {command} c`: {said}");
+        assert!(said.contains(&format!("port {} is used by another program", website.port)), "`crafthub {command} c`: {said}");
+        // It may be the app's own server, stopping or too busy: nobody is blamed.
+        let said = hub.run_failing(&[command, "d"]);
+        assert!(said.contains(&format!("the program on port {} does not answer", wordless.port)), "`crafthub {command} d`: {said}");
     }
     let status = hub.status(a).expect("the server answers");
     assert_eq!(status["library"], arg(&library), "{status}");
@@ -644,46 +654,14 @@ fn a_server_on_an_apps_port_is_asked_only_if_it_is_the_apps() {
     assert_eq!(restarted, ["a"], "{said}");
 }
 
-/// A program that listens on a port and never answers: it takes each connection and holds it,
-/// saying nothing, for [`Silent::HOLD`], then lets it go. So a hub that waits for its answer with
-/// no deadline is let go too, and the test sees how long it waited instead of hanging.
-struct Silent {
-    port: u16,
-    stop: Arc<AtomicBool>,
-    thread: Option<thread::JoinHandle<()>>,
-}
-
-impl Silent {
-    const HOLD: Duration = Duration::from_secs(15);
-
-    fn listen() -> Silent {
-        // A port the system picks: none of the tests' servers is given one of those.
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port of its own");
-        listener.set_nonblocking(true).expect("a listener that doesn't block");
-        let port = listener.local_addr().expect("the port it listens on").port();
-        let stop = Arc::new(AtomicBool::new(false));
-        let stopping = stop.clone();
-        let thread = thread::spawn(move || {
-            let mut held: Vec<(TcpStream, Instant)> = Vec::new();
-            while !stopping.load(Ordering::Relaxed) {
-                while let Ok((connection, _)) = listener.accept() {
-                    held.push((connection, Instant::now()));
-                }
-                held.retain(|(_, since)| since.elapsed() < Silent::HOLD);
-                thread::sleep(Duration::from_millis(20));
-            }
-        });
-        Silent { port, stop, thread: Some(thread) }
-    }
-}
-
-impl Drop for Silent {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-    }
+/// A program that never answers: it takes each connection and holds it for a while, saying nothing,
+/// then lets it go. So a hub that waits for its answer with no deadline is let go too, and the test
+/// sees how long it waited instead of hanging.
+fn silent() -> Program {
+    Program::anywhere(|connection| {
+        thread::sleep(Duration::from_secs(15));
+        drop(connection);
+    })
 }
 
 // ---------------------------------------------------------------- adding apps
