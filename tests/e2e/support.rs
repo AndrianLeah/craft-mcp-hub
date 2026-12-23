@@ -484,6 +484,17 @@ impl TestHub {
         port
     }
 
+    /// `crafthub setup`, which gives the apps it adds their usual ports: their servers are stopped at
+    /// the end like the others. Returns what it said.
+    pub fn set_up(&self) -> Result<String, String> {
+        let outcome = self.try_run(&["setup"]);
+        let settings: toml::Table = fs::read_to_string(self.home.join("config.toml")).unwrap_or_default().parse().unwrap_or_default();
+        let apps = settings.get("apps").and_then(toml::Value::as_table).cloned().unwrap_or_default();
+        let ports = apps.values().filter_map(|app| app.get("port")?.as_integer()).filter_map(|port| u16::try_from(port).ok());
+        lock(&self.ports).extend(ports);
+        outcome
+    }
+
     pub fn add_app_at(&self, id: &str, port: u16) {
         self.run(&["add", id, "--cli", arg(self.engine()), "--port", &port.to_string(), "--off"]);
         lock(&self.ports).push(port);

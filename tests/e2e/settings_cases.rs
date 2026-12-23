@@ -57,6 +57,10 @@ pub const ALL: &[Test] = &[
     ("a_library_outside_the_apps_folders_is_refused", a_library_outside_the_apps_folders_is_refused),
     ("a_hub_folder_given_from_the_current_one_is_the_servers_too", a_hub_folder_given_from_the_current_one_is_the_servers_too),
     ("apps_in_a_folder_named_for_them_are_found_and_run_from_there", apps_in_a_folder_named_for_them_are_found_and_run_from_there),
+    ("setup_turns_on_what_is_installed_and_says_where", setup_turns_on_what_is_installed_and_says_where),
+    ("all_stands_for_every_app_added", all_stands_for_every_app_added),
+    ("a_snippet_is_what_on_writes", a_snippet_is_what_on_writes),
+    ("an_app_the_hub_does_not_know_is_refused_everywhere", an_app_the_hub_does_not_know_is_refused_everywhere),
 ];
 
 // ---------------------------------------------------------------- helpers
@@ -1370,6 +1374,104 @@ fn apps_in_a_folder_named_for_them_are_found_and_run_from_there() {
     assert!(settings(&hub).get("app_folders").is_none());
     let said = hub.run_failing(&["app-folders", "remove", arg(&portable)]);
     assert!(said.contains("doesn't look for apps in"), "{said}");
+}
+
+/// `setup` adds and turns on the apps that are installed, and says in which clients they are now and
+/// what to do there; not in one that didn't take them.
+fn setup_turns_on_what_is_installed_and_says_where() {
+    let hub = TestHub::new("setup_turns_on_what_is_installed_and_says_where");
+    let broken = use_test_client(&hub);
+    fs::write(&broken, "{ \"mcpServers\": ").unwrap();
+    assert!(hub.run(&["setup"]).starts_with("Nothing new"));
+    let folder = hub.user.join("Portable");
+    fs::create_dir_all(&folder).unwrap();
+    place_engine(&hub, &folder.join(crafthub::paths::exe_name("gridcraft-cli")));
+    hub.run(&["app-folders", "add", arg(&folder)]);
+
+    let said = hub.set_up().unwrap_err();
+    assert!(said.contains("gridcraft        FAILED: e2e: ") && !said.contains("Registered in"), "{said}");
+    hub.run(&["remove", "gridcraft"]);
+
+    // Codex, which reads its servers when it starts, and one that doesn't.
+    fs::create_dir_all(hub.user.join(".codex")).unwrap();
+    hub.run(&["clients", "on", "codex"]);
+    let editor = hub.user.join("editor").join("mcp.json");
+    add_client(&hub, "editor", &editor, true);
+    fs::remove_file(&broken).unwrap();
+    fs::write(&broken, "{ \"mcpServers\": ").unwrap();
+    let said = hub.set_up().unwrap_err();
+    assert!(said.contains("could not be registered everywhere") && said.contains("e2e: "), "{said}");
+    assert!(said.trim_end().ends_with("Registered in Codex and editor. Open a new session there to use them; restart Codex first."), "{said}");
+    assert_eq!(servers_in(&editor)["gridcraft"]["args"], json!(["connect", "gridcraft"]));
+    assert_eq!(listed(&hub, "gridcraft")["state"], "On");
+    assert!(hub.run(&["setup"]).starts_with("Nothing new"));
+}
+
+/// `all` turns on, checks, restarts and turns off every app that was added.
+fn all_stands_for_every_app_added() {
+    let hub = TestHub::new("all_stands_for_every_app_added");
+    let client = use_test_client(&hub);
+    for command in [&["on", "all"][..], &["off", "all"]] {
+        assert_eq!(hub.run(command).trim(), "No apps have been added yet: `crafthub setup` adds every installed one.");
+    }
+    assert_eq!(hub.run(&["check"]).trim(), "No app is on.");
+    assert_eq!(hub.run(&["restart", "all"]).trim(), "No server is running.");
+
+    let ports = [hub.add_app("one"), hub.add_app("two")];
+    let each = |args: &[&str]| -> Vec<String> {
+        let said = hub.run(args);
+        said.lines().map(|line| line.split_whitespace().take(2).collect::<Vec<_>>().join(" ")).collect()
+    };
+    assert_eq!(each(&["on", "all"]), ["one on", "two on"]);
+    assert_eq!(servers_in(&client).as_object().unwrap().len(), 2);
+    assert_eq!(each(&["check"]), ["one OK", "two OK"]);
+    let pids = |status: &str| ports.map(|port| hub.wait_for_server(port, status, |status| status["engine"]["state"] == "ready")["pid"].clone());
+    let before = pids("the server");
+    assert_eq!(each(&["restart", "all"]), ["one restarted", "two restarted"]);
+    let after = pids("the new server");
+    assert!(before[0] != after[0] && before[1] != after[1], "{before:?} {after:?}");
+    assert_eq!(each(&["off", "all"]), ["one off", "two off"]);
+    assert_eq!(servers_in(&client), json!({}));
+    for port in ports {
+        wait_for("the server to stop", || (!port_in_use(port)).then_some(()));
+    }
+}
+
+/// What `snippet` prints to be pasted is what `on` writes in a client of each kind.
+fn a_snippet_is_what_on_writes() {
+    let hub = TestHub::new("a_snippet_is_what_on_writes");
+    hub.run(&["clients", "off", "claude-code"]);
+    let (json_file, toml_file) = (hub.user.join("json").join("mcp.json"), hub.user.join("toml").join("mcp.toml"));
+    for (id, file, options) in [("json", &json_file, &["--typed"][..]), ("toml", &toml_file, &["--format", "toml"])] {
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        hub.run(&[&["clients", "add", id, "--file", arg(file)], options].concat());
+        hub.run(&["clients", "on", id]);
+    }
+    let said = hub.run_failing(&["snippet"]);
+    assert!(said.contains("No apps have been added yet"), "{said}");
+    hub.add_app("one");
+    hub.add_app("two");
+    // None is on yet: every one that was added.
+    assert_eq!(serde_json::from_str::<Value>(&hub.run(&["snippet"])).unwrap()["mcpServers"].as_object().unwrap().len(), 2);
+    hub.run(&["on", "one"]);
+    assert_eq!(hub.run(&["snippet"]), fs::read_to_string(&json_file).unwrap());
+    assert_eq!(hub.run(&["snippet", "--format", "toml"]), fs::read_to_string(&toml_file).unwrap());
+    let jsonc = hub.run(&["snippet", "--format", "JSONC"]);
+    assert_eq!(serde_json::from_str::<Value>(&jsonc).unwrap()["mcpServers"], servers_in(&json_file));
+    let two: Value = serde_json::from_str(&hub.run(&["snippet", "two"])).unwrap();
+    assert_eq!(two, json!({ "mcpServers": { "two": { "type": "stdio", "command": arg(hub.program()), "args": ["connect", "two"] } } }));
+}
+
+/// A name that is no app's, mistyped say, is refused by every command that takes one: with a failure.
+fn an_app_the_hub_does_not_know_is_refused_everywhere() {
+    let hub = TestHub::new("an_app_the_hub_does_not_know_is_refused_everywhere");
+    use_test_client(&hub);
+    hub.add_app("fake");
+    for command in ["on", "off", "remove", "check", "doctor", "restart", "close-library", "root", "snippet"] {
+        let said = hub.run_failing(&[command, "fkae"]);
+        assert!(said.contains("`fkae` is not an app the hub knows"), "{command}: {said}");
+    }
+    assert!(settings(&hub)["apps"].as_table().unwrap().len() == 1);
 }
 
 /// `crafthub list` shows the app on, and doesn't ask for a restart to apply its settings.

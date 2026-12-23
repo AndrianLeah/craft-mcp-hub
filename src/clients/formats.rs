@@ -332,7 +332,7 @@ fn change_jsonc(text: &str, key: &str, change: impl FnOnce(&mut dyn Entries)) ->
     let mut servers = object.object_value_or_create(key).ok_or_else(|| format!("has a `{key}` that is not an object"))?;
     change(&mut servers);
     let mut out = root.to_string();
-    if text.trim().is_empty() {
+    if text.trim().is_empty() && !out.ends_with('\n') {
         out.push('\n');
     }
     Ok(out)

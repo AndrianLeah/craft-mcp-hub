@@ -1,7 +1,7 @@
 //! `crafthub`: the command-line tool, the shared server, and the bridge AI clients launch.
 
 use clap::{Parser, Subcommand};
-use crafthub::clients::{Format, Snapshot};
+use crafthub::clients::{Client, Format, Snapshot};
 use crafthub::config::{self, Config};
 use crafthub::hub::{self, AddOptions, App, Hub, Origin, StateKind};
 use crafthub::{catalog, clients, doctor, guide, linuxapp, macapp, paths, shim, token, uninstall, update_check};
@@ -211,8 +211,8 @@ fn main() -> ExitCode {
         Command::AppFolders { action } => app_folders(action),
         Command::Check { app } => check(app.as_deref().unwrap_or("all")),
         Command::Doctor { id } => {
-            println!("{}", doctor::report(&id));
-            true
+            warn_unreadable(&Config::load());
+            report(hub::known(&id).map(|app| doctor::report(&app.id)))
         }
         Command::Restart { id } if id == "all" => restart_running(),
         Command::Restart { id } => done(hub::restart(&id), &format!("{id}: restarted")),
@@ -518,9 +518,36 @@ fn setup() -> bool {
             }
         }
     }
-    let names: Vec<&str> = enabled.iter().map(|client| client.name).collect();
-    println!("\nRegistered in {}. Open a new session there to use them.", names.join(", "));
+    let ids: Vec<&str> = results.iter().map(|(app, _)| app.id.as_str()).collect();
+    if let Some(said) = where_to_use(&ids, "them") {
+        println!("\n{said}");
+    }
     ok
+}
+
+/// The enabled clients that have at least one of these apps, and what to do there to use them; `None`
+/// when no client has.
+fn where_to_use(ids: &[&str], them: &str) -> Option<String> {
+    let registered = Snapshot::take(&Config::load());
+    let have: Vec<&str> = ids.iter().flat_map(|id| registered.of(id).ours).map(|client| client.id).collect();
+    let clients: Vec<&Client> = registered.clients().filter(|client| have.contains(&client.id)).collect();
+    (!clients.is_empty()).then(|| format!("Registered in {}. {}", client_names(&clients), to_use(&clients, them)))
+}
+
+fn client_names(clients: &[&Client]) -> String {
+    in_words(&clients.iter().map(|client| client.name.to_string()).collect::<Vec<_>>())
+}
+
+/// What to do in the clients where apps were just registered: some read their servers only when they
+/// start.
+fn to_use(clients: &[&Client], them: &str) -> String {
+    let (restart, open): (Vec<&Client>, Vec<&Client>) = clients.iter().partition(|client| client.needs_restart);
+    let restart_them = client_names(&restart);
+    match (open.is_empty(), restart.is_empty()) {
+        (true, _) => format!("Restart {restart_them} to load {them}."),
+        (false, true) => format!("Open a new session there to use {them}."),
+        (false, false) => format!("Open a new session there to use {them}; restart {restart_them} first."),
+    }
 }
 
 /// `crafthub root`: show or set the folders an app's engine may read and write, and for one that
@@ -594,7 +621,10 @@ fn snippet(app: Option<String>, format: Format) -> bool {
 
 fn servers_to_paste(app: Option<String>, format: Format) -> Result<String, String> {
     let apps: Vec<String> = match app {
-        Some(app) => vec![app],
+        Some(app) => {
+            warn_unreadable(&Config::load());
+            vec![hub::known(&app)?.id]
+        }
         None => {
             let on = hub::all_on()?;
             // Nothing is on yet: every app that has been added, so there is something to paste.
@@ -602,6 +632,9 @@ fn servers_to_paste(app: Option<String>, format: Format) -> Result<String, Strin
             apps.into_iter().map(|app| app.id).collect()
         }
     };
+    if apps.is_empty() {
+        return Err(NONE_ADDED.to_string());
+    }
     clients::snippet(&apps, format)
 }
 
@@ -654,12 +687,12 @@ fn set_client(id: &str, on: bool) -> bool {
     }
     let found = clients::get(id).is_none_or(|client| client.detected());
     report(hub::enable_client(id).map(|apps| {
-        let restart = if clients::get(id).is_some_and(|client| client.needs_restart) { format!(" Restart {name} to load them.") } else { String::new() };
         let absent = if found { String::new() } else { format!("\n{name} was not found on this computer: it is ready for when it is installed.") };
         if apps.is_empty() {
             format!("{name}: enabled. No app is on yet: `crafthub on <app>` registers one.{absent}")
         } else {
-            format!("{name}: enabled, registered {}.{restart}{absent}", apps.join(", "))
+            let to_use = clients::get(id).map(|client| to_use(&[client], "them")).unwrap_or_default();
+            format!("{name}: enabled, registered {}. {to_use}{absent}", apps.join(", "))
         }
     }))
 }
@@ -680,7 +713,7 @@ fn add(id: &str, options: AddOptions, stay_off: bool) -> bool {
     if stay_off {
         return true;
     }
-    done(hub::turn_on(id), &format!("{id}: on. Open a new AI client session to use it."))
+    report(hub::turn_on(id).map(|()| format!("{id}: on. {}", where_to_use(&[&app.id], "it").unwrap_or_default())))
 }
 
 fn check(which: &str) -> bool {
