@@ -12,19 +12,18 @@ const SESSION_WRITE_LIMIT: Duration = Duration::from_secs(30);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How often a session's read wakes to see whether it was let go: on Windows, ending the connection
-/// through another handle doesn't wake it.
+/// from another thread doesn't wake it.
 const SESSION_WAKE: Duration = Duration::from_secs(1);
 
-/// What a connection sends. (The waits are set on the handle that reads: on Windows a copy of a
-/// socket has a wait of its own.)
+/// What a connection sends.
 pub(super) struct Incoming {
-    stream: TcpStream,
+    stream: Connection,
     /// Until it has shown the token: when it must have.
     until: Option<Instant>,
 }
 
 impl Incoming {
-    pub(super) fn hello(stream: TcpStream) -> Incoming {
+    pub(super) fn hello(stream: Connection) -> Incoming {
         Incoming { stream, until: Some(Instant::now() + HELLO_TIMEOUT) }
     }
 
@@ -133,10 +132,9 @@ enum Standing {
 }
 
 impl Client {
-    /// The session of a connection, with a thread that writes to it. `None` when the system gives
-    /// no more handles on it.
-    pub(super) fn on(id: u64, stream: &TcpStream, uses: &Arc<AtomicUsize>) -> Option<Client> {
-        let (writing, conn) = (proc::own_copy(stream).ok()?, proc::own_copy(stream).ok()?);
+    /// The session of a connection, with a thread that writes to it.
+    pub(super) fn on(id: u64, conn: &Connection, uses: &Arc<AtomicUsize>) -> Client {
+        let (writing, conn) = (conn.clone(), conn.clone());
         let _ = writing.set_write_timeout(Some(SESSION_WRITE_LIMIT));
         let (out, lines) = mpsc::sync_channel(SESSION_QUEUE);
         let stalled = Arc::new(AtomicBool::new(false));
@@ -145,7 +143,7 @@ impl Client {
         let hang_up = move || {
             let _ = conn.shutdown(Shutdown::Both);
         };
-        Some(Client { stalled, ..Client::new(id, out, uses, Box::new(hang_up)) })
+        Client { stalled, ..Client::new(id, out, uses, Box::new(hang_up)) }
     }
 
     pub(super) fn new(id: u64, out: SyncSender<Option<Line>>, uses: &Arc<AtomicUsize>, hang_up: Box<dyn Fn() + Send + Sync>) -> Client {
@@ -289,7 +287,7 @@ impl Client {
 /// Writes a session's lines until there are no more. One that can't be written ends the connection
 /// with the writing: left open, its requests would go on being taken, and never answered. The
 /// session's bridge connects again.
-fn write_lines(lines: Receiver<Option<Line>>, mut conn: TcpStream, stalled: &AtomicBool) {
+fn write_lines(lines: Receiver<Option<Line>>, mut conn: Connection, stalled: &AtomicBool) {
     for line in lines {
         let Some(line) = line else {
             let _ = conn.shutdown(Shutdown::Write);
@@ -319,8 +317,8 @@ mod tests {
     fn a_session_that_does_not_take_its_answers_in_time_is_disconnected() {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let stalled = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let (mut ours, _) = listener.accept().unwrap();
-        let writing = ours.try_clone().unwrap();
+        let mut ours = Connection::from(listener.accept().unwrap().0);
+        let writing = ours.clone();
         writing.set_write_timeout(Some(Duration::from_millis(200))).unwrap();
         ours.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
         let (out, lines) = mpsc::channel();

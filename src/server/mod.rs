@@ -31,6 +31,7 @@
 //! - an `engine`, then `clients` or a client's `on_hold`, then the workspace's others (`pending`,
 //!   `asked`, `child`, `engine_in`, `wake`).
 
+use crate::connection::Connection;
 use crate::control::{self, Occupant};
 use crate::logger::Logger;
 use crate::paths::{inside, same_path, same_place, trim_path};

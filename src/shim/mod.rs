@@ -9,6 +9,7 @@
 
 use crate::clients;
 use crate::config::Config;
+use crate::connection::Connection;
 use crate::control::{self, Conn, Occupant};
 use crate::hub::{self, Hub};
 use crate::logger::Logger;
@@ -18,7 +19,6 @@ use crate::sync::lock;
 use serde_json::Value;
 use session::{Session, Write};
 use std::io::{self, BufReader, Write as _};
-use std::net::TcpStream;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -27,7 +27,7 @@ mod session;
 
 /// The way to a server. The thread that reads the client writes to it, and the one that reads the
 /// server when it takes the session up on another: a line at a time.
-type ToServer = Arc<Mutex<TcpStream>>;
+type ToServer = Arc<Mutex<Connection>>;
 
 /// The bridge's two sides, each with a thread that reads it: what follows from what they read is
 /// the [`Session`]'s to say.
@@ -108,13 +108,12 @@ pub fn run(app_id: &str) -> i32 {
         }
     };
 
-    let Some(server) = to_server(&conn) else { return 1 };
     let bridge = Arc::new(Bridge {
         app: app.id.clone(),
         port: app.port,
         was: On::now(&app.id),
         log,
-        session: Mutex::new(Session::new(&app.id, server)),
+        session: Mutex::new(Session::new(&app.id, to_server(&conn))),
         out: Mutex::new(io::stdout()),
     });
     let from_server = bridge.clone();
@@ -133,8 +132,8 @@ pub fn run(app_id: &str) -> i32 {
     0
 }
 
-fn to_server(conn: &Conn) -> Option<ToServer> {
-    conn.writer().map(|stream| Arc::new(Mutex::new(stream)))
+fn to_server(conn: &Conn) -> ToServer {
+    Arc::new(Mutex::new(conn.writer()))
 }
 
 impl Bridge {
@@ -258,7 +257,7 @@ impl Bridge {
     fn take_up(&self, port: u16) -> Option<(Conn, ToServer, Option<Value>)> {
         let mut conn = Conn::open(port, Duration::from_millis(500))?;
         let place = self.resume(&mut conn)?;
-        let server = to_server(&conn)?;
+        let server = to_server(&conn);
         Some((conn, server, place))
     }
 }

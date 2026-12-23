@@ -4,7 +4,6 @@ use crate::{paths, sync};
 #[cfg(windows)]
 use std::ffi::c_void;
 use std::io::{self, Read};
-use std::net::TcpStream;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
@@ -401,21 +400,6 @@ extern "system" {
     fn SetHandleInformation(handle: *mut c_void, mask: u32, flags: u32) -> i32;
 }
 
-/// A second hold on a connection, which no program we start is given. (On Windows the copy
-/// `TcpStream::try_clone` makes can be inherited, for good: a program that has it keeps the connection
-/// open for as long as it runs, also when we have ended.)
-pub fn own_copy(stream: &TcpStream) -> io::Result<TcpStream> {
-    #[allow(clippy::disallowed_methods, reason = "it is made ours below")]
-    let copy = stream.try_clone()?;
-    #[cfg(windows)]
-    {
-        use std::os::windows::io::AsRawSocket;
-        // SAFETY: a plain call on a handle of ours.
-        unsafe { SetHandleInformation(copy.as_raw_socket() as *mut c_void, HANDLE_FLAG_INHERIT, 0) };
-    }
-    Ok(copy)
-}
-
 /// Children inherit every inheritable handle, and ours include the pipes the AI client talks to us
 /// through: a server holding those open would keep the client waiting after we exit.
 #[cfg(windows)]
@@ -625,29 +609,6 @@ mod tests {
             start_mark(started).is_none()
         });
         assert!(gone, "the program {started} started by {leader} is still running");
-    }
-
-    /// What a program we start has of ours it keeps for as long as it runs: a connection we have ended
-    /// goes on then, and whoever is at its other end waits.
-    #[cfg(windows)]
-    #[test]
-    fn no_program_we_start_is_given_a_connection_of_ours() {
-        use std::os::windows::io::AsRawSocket;
-        extern "system" {
-            fn GetHandleInformation(handle: *mut c_void, flags: *mut u32) -> i32;
-        }
-        let given = |stream: &TcpStream| {
-            let mut flags = 0;
-            // SAFETY: the handle of a stream that lives, and a pointer to a live local.
-            assert_ne!(unsafe { GetHandleInformation(stream.as_raw_socket() as *mut c_void, &mut flags) }, 0);
-            flags & HANDLE_FLAG_INHERIT != 0
-        };
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let ours = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let (taken, _) = listener.accept().unwrap();
-        for stream in [&ours, &taken] {
-            assert_eq!((given(stream), given(&own_copy(stream).unwrap())), (false, false));
-        }
     }
 
     /// A program that starts another at once has it in its job, also when the hub is slow to put

@@ -25,15 +25,15 @@ impl Server {
     pub(super) fn serve_client(self: Arc<Self>, stream: TcpStream, in_use: InUse) {
         let mut in_use = Some(in_use);
         let _ = stream.set_nodelay(true);
-        let Ok(read_half) = proc::own_copy(&stream) else { return };
-        let mut reader = BufReader::new(Incoming::hello(read_half));
+        let mut stream = Connection::from(stream);
+        let mut reader = BufReader::new(Incoming::hello(stream.clone()));
 
         // The first line must be the hub token: it keeps other programs (and web pages) out.
         // Read with a size limit: whoever hasn't shown the token yet can't make us buffer more than this.
         let hello = read_line(&mut (&mut reader).take(HELLO_LIMIT)).and_then(|line| serde_json::from_str::<Value>(&line).ok());
         let allowed = hello.as_ref().and_then(protocol::token_of).is_some_and(token::matches);
         if !allowed {
-            let _ = (&stream).write_all(format!("{}\n", protocol::DENIED).as_bytes());
+            let _ = stream.write_all(format!("{}\n", protocol::DENIED).as_bytes());
             // A client may send its next line before it reads the refusal. Arriving after the
             // connection is closed, that line is answered with a reset, and Windows then drops the
             // refusal the client hadn't read yet: the client would hear no answer at all. So the
@@ -46,7 +46,7 @@ impl Server {
         reader.get_mut().allowed();
 
         let id = self.next_client.fetch_add(1, Ordering::Relaxed) + 1;
-        let Some(client) = Client::on(id, &stream, &self.uses).map(Arc::new) else { return };
+        let client = Arc::new(Client::on(id, &stream, &self.uses));
         lock(&self.common.clients).push(client.clone());
 
         // What it asks for may have to wait (for the engine, the app, the person): it is done in
