@@ -33,19 +33,21 @@ use crate::rpc::{self, clip, read_line};
 use crate::status::{ChatStatus, EngineState, EngineStatus, LiveStatus, ProgramStatus, Status, WorkspaceStatus, NO_PROGRAM};
 use crate::sync::lock;
 
+mod client;
 mod engine;
 mod idle;
 use crate::{files, orphans, proc, timefmt, token, VERSION};
+use client::*;
 use idle::*;
 mod tools;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::io::{BufReader, Read, Write};
+use std::io::{BufReader, ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Sender, SyncSender, TrySendError};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -160,9 +162,6 @@ const START_TIMEOUT: Duration = Duration::from_secs(25);
 /// use it to be told (see `busy_notice`).
 const BUSY_WINDOW: Duration = Duration::from_secs(2 * 60);
 
-/// How many lines may wait for a session that doesn't read them before it is disconnected.
-const SESSION_QUEUE: usize = 1024;
-
 /// The file that keeps the number of the app's last private workspace, across its servers.
 fn workspace_counter(app: &str) -> PathBuf {
     crate::paths::run_dir().join(format!("{app}.workspace"))
@@ -210,67 +209,6 @@ struct Engine {
     stderr_tail: VecDeque<String>,
     /// The library the engine has open; `None` is an empty, temporary session.
     library: Option<String>,
-}
-
-/// A line on its way to a session.
-struct Line {
-    text: Vec<u8>,
-    /// A server that has stopped would never write it.
-    _keeps_the_server: InUse,
-}
-
-struct Client {
-    id: u64,
-    /// Lines for this session, written by its own thread so a slow session can't stall the others.
-    out: SyncSender<Line>,
-    /// The server's (see `Server::uses`).
-    uses: Arc<AtomicUsize>,
-    /// Its connection, to end it when it stops reading.
-    conn: TcpStream,
-    /// It stopped reading, and was disconnected for it.
-    overflowed: AtomicBool,
-    name: Mutex<String>,
-    initialized: AtomicBool,
-    /// What the session's AI client said it can do, in its `initialize`.
-    capabilities: Mutex<Map<String, Value>>,
-    /// Cleared, under the lock of each workspace's `asked`, when the session goes away.
-    connected: AtomicBool,
-    /// The name of the workspace whose engine the session uses: [`SHARED`] until it opens a
-    /// private one. Changed only with `Server::private` held.
-    workspace: Mutex<String>,
-    /// What the session's next tool call is told instead of being run: after the server
-    /// restarted, that its workspace came back empty.
-    owed: Mutex<Option<String>>,
-    /// When it last asked the engine to do something (a tool call, reading a resource, a
-    /// prompt); never yet, or let go with app_release, is `None`. Connecting and listing don't
-    /// count: an AI client may connect to every app it knows and never use most of them.
-    last_work: Mutex<Option<Instant>>,
-    /// It has been told that another session is working in its workspace: only once.
-    told_busy: AtomicBool,
-}
-
-impl Client {
-    /// Whether its AI client can put a question to the person (MCP elicitation).
-    fn can_ask_person(&self) -> bool {
-        lock(&self.capabilities).contains_key("elicitation")
-    }
-
-    fn send(&self, line: &str) {
-        let mut text = Vec::with_capacity(line.len() + 1);
-        text.extend_from_slice(line.as_bytes());
-        text.push(b'\n');
-        // A session that has stopped reading would hold everything sent its way in memory: it is
-        // disconnected instead (its bridge reconnects if its client is still there).
-        if let Err(TrySendError::Full(_)) = self.out.try_send(Line { text, _keeps_the_server: InUse::of(&self.uses) }) {
-            if !self.overflowed.swap(true, Ordering::SeqCst) {
-                let _ = self.conn.shutdown(Shutdown::Both);
-            }
-        }
-    }
-
-    fn send_value(&self, value: &Value) {
-        self.send(&value.to_string());
-    }
 }
 
 struct Pending {

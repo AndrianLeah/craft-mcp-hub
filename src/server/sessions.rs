@@ -6,9 +6,6 @@ use super::*;
 /// How often a session's read wakes to see whether it was let go.
 pub(super) const SESSION_WAKE: Duration = Duration::from_secs(1);
 
-/// How long a write to a session may wait for it to take what it is sent.
-pub(super) const SESSION_WRITE_LIMIT: Duration = Duration::from_secs(30);
-
 /// Whether a request for a list asks for its first page.
 fn first_page(message: &Map<String, Value>) -> bool {
     message.get("params").and_then(|p| p.get("cursor")).is_none_or(Value::is_null)
@@ -29,8 +26,8 @@ pub(super) fn session_line(reader: &mut BufReader<TcpStream>, client: &Client) -
         match reader.read_until(b'\n', &mut buf) {
             Ok(0) if buf.is_empty() => return None,
             Ok(_) => break,
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted) => {
-                if client.overflowed.load(Ordering::SeqCst) {
+            Err(e) if gave_up_waiting(&e) => {
+                if client.stalled.load(Ordering::SeqCst) {
                     return None;
                 }
             }
@@ -71,33 +68,8 @@ impl Server {
         // reading: on Windows, ending the connection through another handle doesn't wake it.
         let _ = reader.get_ref().set_read_timeout(Some(SESSION_WAKE));
 
-        let (out, lines) = mpsc::sync_channel::<Line>(SESSION_QUEUE);
-        let Ok(mut write_half) = stream.try_clone() else { return };
-        // A write nobody takes ends the writer, rather than holding its thread for good.
-        let _ = write_half.set_write_timeout(Some(SESSION_WRITE_LIMIT));
-        let Ok(conn) = stream.try_clone() else { return };
-        thread::spawn(move || {
-            for line in lines {
-                if write_half.write_all(&line.text).is_err() {
-                    break;
-                }
-            }
-        });
-        let client = Arc::new(Client {
-            id: self.next_client.fetch_add(1, Ordering::Relaxed) + 1,
-            out,
-            uses: self.uses.clone(),
-            conn,
-            overflowed: AtomicBool::new(false),
-            name: Mutex::new(String::new()),
-            initialized: AtomicBool::new(false),
-            capabilities: Mutex::new(Map::new()),
-            connected: AtomicBool::new(true),
-            workspace: Mutex::new(SHARED.to_string()),
-            owed: Mutex::new(None),
-            last_work: Mutex::new(None),
-            told_busy: AtomicBool::new(false),
-        });
+        let id = self.next_client.fetch_add(1, Ordering::Relaxed) + 1;
+        let Some(client) = Client::on(id, &stream, &self.uses).map(Arc::new) else { return };
         lock(&self.common.clients).push(client.clone());
 
         // Whether it has asked for anything but the status.
@@ -130,7 +102,7 @@ impl Server {
         }
 
         lock(&self.common.clients).retain(|c| c.id != client.id);
-        if client.overflowed.load(Ordering::SeqCst) {
+        if client.stalled.load(Ordering::SeqCst) {
             self.common.log.write(&format!("Session {} stopped reading what it was sent: disconnected", client.id));
         }
         // Its requests may be with any engine: it may have moved while they were under way.
