@@ -100,7 +100,7 @@ pub fn add_client(id: &str, options: ClientOptions) -> Result<Option<Vec<String>
     let in_part = |why: String| ActionError::from(why).after(Done::Changed);
     let before = clients::get(id);
     let on = registered_apps();
-    let (moved, enabled) = config::update(|config| {
+    let (moved, enabled) = config::update_or::<_, ActionError>(|config| {
         let place = |client: &CustomClient| (client.file.clone(), client.format.clone(), client.key.clone(), client.typed);
         let moved = config.custom_clients.get(id).is_some_and(|old| place(old) != place(&described));
         config.custom_clients.insert(id.to_string(), described);
@@ -110,7 +110,8 @@ pub fn add_client(id: &str, options: ClientOptions) -> Result<Option<Vec<String>
             return Err(format!(
                 "{} could not be read as {format}, so the hub can't edit it. Add the servers by hand instead: `crafthub snippet` prints them.",
                 file.display()
-            ));
+            )
+            .into());
         }
         Ok((moved, clients::enabled(config).iter().any(|client| client.id == id)))
     })?;

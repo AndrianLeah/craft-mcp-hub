@@ -14,7 +14,7 @@
 //! run carries out.
 
 use crate::clients::{self, Registration};
-use crate::config::Config;
+use crate::config::{Config, Unreadable};
 use crate::hub::{self, ActionError, App, Hub};
 use crate::{linuxapp, macapp, paths};
 use std::fmt;
@@ -71,7 +71,7 @@ pub enum Step {
     DeleteHubFiles {
         home: PathBuf,
         /// The settings stay when they can't be read, for what they may say, with why they can't.
-        keep_settings: Option<String>,
+        keep_settings: Option<Unreadable>,
     },
 }
 
@@ -196,7 +196,7 @@ pub enum Undone {
     /// This file or folder is still there, for what the system says.
     Delete { path: PathBuf, why: String },
     /// The settings are kept, as they can't be read: why.
-    KeepSettings(String),
+    KeepSettings(Unreadable),
     /// The hub broke down half-way, with these words.
     Other(String),
 }
@@ -355,7 +355,8 @@ mod tests {
                 "Delete hub (settings, access token, logs, backups, downloaded tools)",
             ]
         );
-        let steps = [turn_off("a", false), turn_off("a-live", false), files(Some("no".to_string()))];
+        let no = || Unreadable { file: "config.toml".into(), why: "no".to_string() };
+        let steps = [turn_off("a", false), turn_off("a-live", false), files(Some(no()))];
         assert_eq!(
             said(&steps, clients),
             [
@@ -378,6 +379,7 @@ mod tests {
         );
         let undone = Undone::Delete { path: "bin".into(), why: "in use".to_string() };
         assert_eq!(undone.to_string(), "could not delete bin: in use");
-        assert_eq!(Undone::KeepSettings("no".to_string()).to_string(), "no: it may name custom apps still in an AI client");
+        let settings = Undone::KeepSettings(Unreadable { file: "config.toml".into(), why: "no".to_string() });
+        assert_eq!(settings.to_string(), "config.toml can't be read: no: it may name custom apps still in an AI client");
     }
 }

@@ -48,8 +48,8 @@ fn must_be_there(folder: &str) -> Result<(), Problem> {
 
 /// Changes the folders the hub also looks in for apps, from the ones it looks in now. `change`
 /// doesn't look at the disk: a folder on a drive that doesn't answer would keep the settings locked.
-fn change_app_folders(change: impl FnOnce(&mut Vec<String>) -> Result<(), String>) -> Result<(), String> {
-    config::update(|config| change(&mut config.app_folders))?;
+fn change_app_folders(change: impl FnOnce(&mut Vec<String>) -> Result<(), ActionError>) -> Result<(), ActionError> {
+    config::update_or(|config| change(&mut config.app_folders))?;
     discover::forget_all();
     Ok(())
 }
@@ -68,13 +68,13 @@ pub fn add_app_folder(folder: &str) -> Result<Vec<String>, ActionError> {
 }
 
 /// Stops looking for apps in a folder, as written or as a full path.
-pub fn remove_app_folder(folder: &str) -> Result<(), String> {
+pub fn remove_app_folder(folder: &str) -> Result<(), ActionError> {
     let full = paths::full(folder);
     change_app_folders(|folders| {
         let before = folders.len();
         folders.retain(|saved| !paths::same_path(saved, folder) && !paths::same_path(saved, &full));
         if folders.len() == before {
-            return Err(format!("The hub doesn't look for apps in {folder}: `crafthub app-folders` lists the folders it looks in."));
+            return Err(format!("The hub doesn't look for apps in {folder}: `crafthub app-folders` lists the folders it looks in.").into());
         }
         Ok(())
     })

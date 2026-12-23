@@ -102,7 +102,9 @@ pub enum Problem {
         app: String,
         id: String,
     },
-    /// In the words of what failed: the settings' file, a download, the app's tool.
+    /// The hub's settings couldn't be changed.
+    Settings(SettingsError),
+    /// In the words of what failed: a download, the app's tool.
     Other(String),
 }
 
@@ -129,6 +131,7 @@ impl fmt::Display for Problem {
             Problem::Clients(clients) => f.write_str(&clients.iter().map(|(client, why)| format!("{client}: {why}")).collect::<Vec<_>>().join("\n")),
             Problem::EngineFailed { app, why } => write!(f, "The server is up, but the {app} engine does not start: {why}"),
             Problem::NoServer(why) => why.fmt(f),
+            Problem::Settings(why) => why.fmt(f),
             Problem::Other(why) => f.write_str(why),
             Problem::Check(why) => why.fmt(f),
             Problem::NoFile(path) => write!(f, "There is no file at {path}."),
@@ -203,6 +206,12 @@ impl From<PortConflict> for ActionError {
 impl From<String> for ActionError {
     fn from(why: String) -> ActionError {
         Problem::Other(why).into()
+    }
+}
+
+impl From<SettingsError> for ActionError {
+    fn from(why: SettingsError) -> ActionError {
+        Problem::Settings(why).into()
     }
 }
 

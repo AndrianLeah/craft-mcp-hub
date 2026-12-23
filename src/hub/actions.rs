@@ -345,7 +345,7 @@ fn removed_but(id: &str, left: Vec<ActionError>) -> Result<(), ActionError> {
 }
 
 /// Keeps the control panel's language, by its code.
-pub fn set_language(code: &str) -> Result<(), String> {
+pub fn set_language(code: &str) -> Result<(), SettingsError> {
     config::update(|config| {
         config.language = Some(code.to_string());
         Ok(())
@@ -353,7 +353,7 @@ pub fn set_language(code: &str) -> Result<(), String> {
 }
 
 /// Keeps the control panel's theme; `None` is the system's.
-pub fn set_theme(theme: Option<Theme>) -> Result<(), String> {
+pub fn set_theme(theme: Option<Theme>) -> Result<(), SettingsError> {
     config::update(|config| {
         config.theme = theme;
         Ok(())

@@ -1055,6 +1055,37 @@ mod tests {
         });
     }
 
+    /// Whatever is asked of a hub whose settings can't be read, the reason is in the panel's language,
+    /// and only what the file's reader says of the mistake isn't.
+    #[test]
+    fn settings_that_cant_be_read_are_said_in_italian_whatever_was_asked() {
+        in_a_scratch_hub("settings_that_cant_be_read_are_said_in_italian_whatever_was_asked", || {
+            crate::lang::choose("it");
+            let file = paths::config_file();
+            let then = ". Correggilo, o spostalo altrove per ripartire da zero: non è stato salvato niente, così quello che contiene non va perso.";
+            std::fs::write(&file, "theme = \n").unwrap();
+            let photocraft = || "photocraft".to_string();
+            let jobs = [
+                Job::TurnOn(photocraft()),
+                Job::Remove(photocraft()),
+                Job::SetPort(photocraft(), 17999),
+                Job::SetRoots(photocraft(), Vec::new(), None),
+                Job::AddCustom { id: "fork".into(), options: AddOptions::default() },
+                Job::SetClient("codex", true),
+                Job::SetAppFolders(Vec::new()),
+                Job::SetTheme(Some(Theme::Dark)),
+                Job::SetLanguage("it".into()),
+            ];
+            for job in jobs {
+                let shared = Mutex::new(Shared::default());
+                done(job.clone(), &shared);
+                let said = lock(&shared).failure.clone().expect("the window").text;
+                assert!(said.starts_with(&format!("{} non si può leggere: TOML parse error at line 1, ", file.display())), "{job:?}: {said}");
+                assert!(said.ends_with(then), "{job:?}: {said}");
+            }
+        });
+    }
+
     /// A live server has two ports, and only its own is moved: another of these is no help when it is
     /// the one its app's window listens on that something else has.
     #[test]

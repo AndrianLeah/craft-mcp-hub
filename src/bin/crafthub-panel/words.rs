@@ -5,7 +5,7 @@
 //! as it is.
 
 use crate::text::sentence;
-use crafthub::config::{PortOwner, ServerId, LIVE_SUFFIX};
+use crafthub::config::{PortOwner, ServerId, SettingsError, Unreadable, LIVE_SUFFIX};
 use crafthub::control::{CheckError, StartError, Stranger};
 use crafthub::doctor::{Found, Topic};
 use crafthub::hub::{live_id, ActionError, AppState, Done, Files, PortConflict, Problem, StateTip};
@@ -197,6 +197,24 @@ fn no_start(why: &StartError) -> String {
     }
 }
 
+/// Why the hub's settings couldn't be changed.
+fn settings_error(error: &SettingsError) -> String {
+    match error {
+        SettingsError::Unreadable(why) => {
+            tr!("{why}. Fix it, or move it away to start afresh: nothing was saved, so what it holds isn't lost.", why = unreadable(why))
+        }
+        SettingsError::Busy { lock } => {
+            tr!("the hub's settings are being changed by another program (lock {lock}): try again", lock = lock.display())
+        }
+        SettingsError::NoLock { lock, why } => tr!("cannot take the settings' lock {lock}: {why}", lock = lock.display(), why = why),
+        SettingsError::NotWritten { file, why } => tr!("cannot write {file}: {why}", file = file.display(), why = why),
+    }
+}
+
+fn unreadable(settings: &Unreadable) -> String {
+    tr!("{file} can't be read: {why}", file = settings.file.display(), why = settings.why)
+}
+
 /// What an action did, though not all of it worked. `name` is its app's or its assistant's.
 pub fn in_part(done: &Done, name: &str) -> String {
     match done {
@@ -246,6 +264,7 @@ fn problem(problem: &Problem) -> String {
 "),
         Problem::EngineFailed { app, why } => tr!("The server is up, but the {name} engine does not start: {why}", name = app, why = why),
         Problem::NoServer(why) => no_start(why),
+        Problem::Settings(why) => settings_error(why),
         Problem::Other(why) => why.clone(),
         Problem::Check(why) => check_error(why),
         Problem::NoFile(path) => tr!("There is no file at {path}.", path = path),
@@ -323,7 +342,7 @@ pub fn undone(why: &Undone) -> String {
     match why {
         Undone::TurnOff(error) => sentence(&problems(error)),
         Undone::Delete { path, why } => tr!("Could not delete {path}: {why}", path = path.display(), why = why),
-        Undone::KeepSettings(why) => tr!("{why}: it may name custom apps still in an AI assistant", why = why),
+        Undone::KeepSettings(why) => tr!("{why}: it may name custom apps still in an AI assistant", why = unreadable(why)),
         Undone::Other(why) => sentence(why),
     }
 }
@@ -415,6 +434,19 @@ mod tests {
         errors
     }
 
+    fn broken() -> Unreadable {
+        Unreadable { file: "D:/config.toml".into(), why: owned("line 3: a comma too many") }
+    }
+
+    fn settings_errors() -> [SettingsError; 4] {
+        [
+            SettingsError::Unreadable(broken()),
+            SettingsError::Busy { lock: "D:/config.toml.lock".into() },
+            SettingsError::NoLock { lock: "D:/config.toml.lock".into(), why: owned("access denied") },
+            SettingsError::NotWritten { file: "D:/config.toml".into(), why: owned("the disk is full") },
+        ]
+    }
+
     fn start_errors() -> [StartError; 5] {
         let ended = |why: Option<&str>| StartError::Ended { why: why.map(owned), log: "D:/x.log".into() };
         [
@@ -482,13 +514,13 @@ mod tests {
             Step::DeleteProgram("x".into()),
             Step::LeavePrograms("x".into()),
             Step::DeleteHubFiles { home: "x".into(), keep_settings: None },
-            Step::DeleteHubFiles { home: "x".into(), keep_settings: Some(owned("why")) },
+            Step::DeleteHubFiles { home: "x".into(), keep_settings: Some(broken()) },
         ];
         let mut said = uninstall_steps(&steps, &[]);
         for (set_up, clients) in [(true, vec!["Codex"]), (false, vec!["Codex"]), (false, Vec::new())] {
             said.extend(uninstall_steps(&[turn_off(set_up), turn_off(set_up)], &clients));
         }
-        said.extend([undone(&Undone::Delete { path: "x".into(), why: owned("in use") }), undone(&Undone::KeepSettings(owned("it is odd")))]);
+        said.extend([undone(&Undone::Delete { path: "x".into(), why: owned("in use") }), undone(&Undone::KeepSettings(broken()))]);
         said.extend([None, Some(vec!["a".into(), "b".into()])].map(|programs| left_over(&LeftOver { folder: "x".into(), programs })));
         said
     }
@@ -522,6 +554,7 @@ mod tests {
         ];
         problems.extend(everyone().map(|by| Problem::Port(PortConflict::Used { port: 7801, by })));
         problems.extend(start_errors().map(Problem::NoServer));
+        problems.extend(settings_errors().map(Problem::Settings));
         problems.extend(check_errors().into_iter().map(Problem::Check));
         problems
     }
@@ -555,6 +588,11 @@ mod tests {
             let said = |who: Stranger| found(&Found::PortUsed(who));
             assert_eq!(said(Stranger::Program), "usata da un altro programma");
             assert_eq!(said(Stranger::System), "usata dal sistema, che la tiene per sé");
+            // One of them inside another.
+            assert_eq!(
+                undone(&Undone::KeepSettings(broken())),
+                "D:/config.toml non si può leggere: line 3: a comma too many: potrebbe nominare app personalizzate ancora in un assistente AI"
+            );
             let older = AppState { stale: true, tip: Some(StateTip::AppClosed), ..demo_state() };
             assert_eq!(tip(&older), "L'app è stata chiusa. La riapre il prossimo comando che ne ha bisogno. Riavviala per applicare le impostazioni attuali.");
         });
