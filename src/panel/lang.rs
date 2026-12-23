@@ -127,22 +127,7 @@ fn short(locale: &str) -> String {
 
 /// Puts the panel in the language with this code; English when there is no such language.
 pub fn choose(code: &str) {
-    let catalog = read(code).filter(|_| code != "en").map(|file| {
-        let mut patterns: Vec<Pattern> = file
-            .text
-            .iter()
-            .filter(|(english, _)| english.contains('{'))
-            .map(|(english, translation)| {
-                let english = parts(english);
-                let fixed = english.iter().map(|part| if let Part::Text(text) = part { text.chars().count() } else { 0 }).sum();
-                Pattern { english, translation: translation.clone(), fixed }
-            })
-            // A text that is only words to fill in would match anything.
-            .filter(|pattern| pattern.fixed >= 2)
-            .collect();
-        patterns.sort_by_key(|pattern| std::cmp::Reverse(pattern.fixed));
-        Catalog { code: code.to_string(), text: file.text, patterns, matched: Mutex::new(HashMap::new()) }
-    });
+    let catalog = read(code).filter(|_| code != "en").map(|file| Catalog::new(code, file));
     *sync::write(&CURRENT) = catalog;
 }
 
@@ -169,17 +154,38 @@ pub fn fill(text: &str, words: &[(&str, &dyn Display)]) -> String {
     filled
 }
 
-/// Text from the hub, in the panel's language: translated as it is, or by a translation with
-/// words to fill in that it matches. As it was when there is none.
+/// Text from the hub, in the panel's language: each line translated as it is, or by a translation
+/// with words to fill in that it matches. As it was when there is none.
 pub fn any(english: &str) -> String {
     let current = sync::read(&CURRENT);
     match current.as_ref() {
-        Some(catalog) => catalog.any(english, 0),
+        Some(catalog) => catalog.lines(english),
         None => english.to_string(),
     }
 }
 
 impl Catalog {
+    fn new(code: &str, file: File) -> Catalog {
+        let mut patterns: Vec<Pattern> = file
+            .text
+            .iter()
+            .filter(|(english, _)| english.contains('{'))
+            .map(|(english, translation)| {
+                let english = parts(english);
+                let fixed = english.iter().map(|part| if let Part::Text(text) = part { text.chars().count() } else { 0 }).sum();
+                Pattern { english, translation: translation.clone(), fixed }
+            })
+            // A text that is only words to fill in would match anything.
+            .filter(|pattern| pattern.fixed >= 2)
+            .collect();
+        patterns.sort_by_key(|pattern| std::cmp::Reverse(pattern.fixed));
+        Catalog { code: code.to_string(), text: file.text, patterns, matched: Mutex::new(HashMap::new()) }
+    }
+
+    fn lines(&self, english: &str) -> String {
+        english.split('\n').map(|line| self.any(line, 0)).collect::<Vec<_>>().join("\n")
+    }
+
     fn any(&self, english: &str, depth: usize) -> String {
         if let Some(translation) = self.text.get(english).filter(|translation| !translation.is_empty()) {
             return translation.clone();
@@ -284,6 +290,21 @@ mod tests {
         assert_eq!(capture(&parts, "Port 7801 is already used by another program."), Some(vec![("port", "7801"), ("who", "another program")]));
         assert_eq!(capture(&parts, "Port 7801 is free."), None);
         assert_eq!(fill("{name} è accesa.", &[("name", &"PhotoCraft")]), "PhotoCraft è accesa.");
+    }
+
+    /// An app that couldn't be turned on may have failed in several ways, each said on its own line:
+    /// the words that fill in one line don't run on into the next.
+    #[test]
+    fn each_line_from_the_hub_is_translated_by_itself() {
+        let catalog = Catalog::new("it", italian());
+        let any = |english: &str| catalog.lines(english);
+        let two = "The server is up, but the PhotoCraft engine does not start: it broke\nIt could not be registered everywhere either.\nCodex: C:/x is odd";
+        assert_eq!(
+            any(two),
+            "Il server è attivo, ma il motore di PhotoCraft non parte: it broke\nInoltre non è stato possibile registrarla ovunque.\nCodex: C:/x is odd"
+        );
+        assert_eq!(any("PhotoCraft is on, but could not be registered everywhere.\n"), "PhotoCraft è accesa, ma non è stato possibile registrarla ovunque.\n");
+        assert_eq!(any("used by another program"), "usata da un altro programma");
     }
 
     #[test]

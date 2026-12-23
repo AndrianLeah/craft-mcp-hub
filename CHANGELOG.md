@@ -10,7 +10,7 @@
 - **A failed check shows what the engine said.** In the panel, an engine that refused to start, or whose last lines had the word *refused* in them, showed as "refused the hub's token". It shows its own words now.
 - **Two changes to the settings at once are both kept.** `crafthub app-folders add` twice at the same moment, as an assistant may run it, kept one folder and said both were added; and folders chosen for an app while it was being added again, which can take a while, were put back to the ones of before. On Windows one of the two could also fail with "access denied", at the moment the other finished; it waits its turn now.
 - **New folders reach an app's engine even when its live server doesn't start again.** The change stopped at the live server, and the app's own engine went on with the folders of before until it was next started. Both are started again now, and what went wrong is said.
-- **`crafthub on` says where an app couldn't be added, even when its engine doesn't start.** Only the engine was mentioned, so an AI client with a broken file went without the app and nothing said so.
+- **`crafthub on` says where an app couldn't be added, even when its engine doesn't start.** Only the engine was mentioned, so an AI client with a broken file went without the app and nothing said so. The Italian panel says it in Italian.
 - **An app with *Live* in its name keeps it in the panel's Details.** The window of an app called *Studio Live One* was listed as *Studio One*.
 - **A server nothing uses stops even while something keeps asking how it is.** On a busy computer, the panel's questions, or a script's, could each still count as using the server for seconds after they were answered, so it stayed on past its 10 minutes. Asking no longer counts.
 
