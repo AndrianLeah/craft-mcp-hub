@@ -278,7 +278,8 @@ fn a_request_cancelled_while_it_waits_for_the_engine_never_runs() {
     let mut b = hub.connect("fake");
     b.initialize("client-b");
     hub.wait_for_server(port, "the engine to stop", |status| status["engine"]["state"] == "idle" && status["engine"]["pid"] == 0);
-    hub.engines_take_to_start(Duration::from_millis(1500));
+    // Long enough for what follows to happen meanwhile on a slow computer.
+    hub.engines_take_to_start(Duration::from_secs(4));
 
     // Every session hears an announcement, when it is made.
     let given_up = a.request("tools/call", json!({ "name": "announce", "arguments": { "text": "never said" } }));
@@ -543,21 +544,28 @@ fn an_unused_server_writes_what_it_has_answered_before_it_stops() {
 fn a_server_told_to_stop_is_heard_out() {
     let hub = TestHub::new("a_server_told_to_stop_is_heard_out");
     let port = hub.add_app("fake");
-    hub.run(&["restart", "fake"]);
+    let mut other = hub.connect("fake");
+    other.initialize("client-b");
     let mut asking = hub.hub_connection(port).expect("the server takes connections");
+    asking.send(&initialize_request(json!("start"), "client-a"));
+    asking.answer(&json!("start")).expect("the server answers");
     // As above: most of it waits in the server until who asked reads.
     let ids: Vec<Value> = (0..24).map(|n| json!(format!("{n} {}", "x".repeat(1 << 20)))).collect();
     for id in &ids {
         asking.send(&json!({ "jsonrpc": "2.0", "id": id, "method": "hub/status" }));
     }
+    // Every session hears this: by then the server has answered what was asked before it.
+    let announce = json!({ "name": "announce", "arguments": { "text": "all answered" } });
+    asking.send(&json!({ "jsonrpc": "2.0", "id": "last", "method": "tools/call", "params": announce }));
+    other.expect("the announcement", |message| message["method"] == "notifications/message");
     let mut stopping = hub.hub_connection(port).expect("the server takes connections");
     stopping.send(&json!({ "jsonrpc": "2.0", "id": "stop", "method": "hub/shutdown" }));
     assert_eq!(stopping.answer(&json!("stop")).expect("the server answers")["result"]["stopping"], true);
     drop(stopping);
     thread::sleep(Duration::from_millis(600));
-    let answered = ids.iter().take_while(|id| asking.answer(id).is_some_and(|answer| answer["result"]["app"] == "fake")).count();
-    assert_eq!(answered, ids.len(), "the server stopped with answers still to write: {}", log(&hub, "fake"));
-    assert_eq!(asking.read(), None);
+    let said = asking.rest().unwrap_or_else(|whole| panic!("cut off after {whole} messages: {}", log(&hub, "fake")));
+    let answered: Vec<&Value> = said.iter().filter(|message| message["result"]["app"] == "fake").map(|answer| &answer["id"]).collect();
+    assert_eq!(answered, ids.iter().collect::<Vec<_>>());
     drop(asking);
     wait_for("the server to stop", || (!port_in_use(port)).then_some(()));
 }

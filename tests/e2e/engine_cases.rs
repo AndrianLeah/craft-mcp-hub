@@ -2,7 +2,7 @@
 //! and what a start, a stop and a library change do to the requests around them.
 
 use crate::scenarios::Test;
-use crate::support::{arg, Process, Raw, Session, TestHub, SERVE_WITH_UPDATES};
+use crate::support::{arg, wait_for, Process, Raw, Session, TestHub, SERVE_WITH_UPDATES};
 use crafthub::server::{self, ServerSpec, UpdateTiming};
 use serde_json::{json, Value};
 use std::fs;
@@ -307,11 +307,13 @@ fn an_engine_has_time_to_finish_when_its_library_changes() {
 /// An engine that has closed its output takes nothing more, but it may take seconds to go.
 fn a_request_made_as_the_engine_exits_waits_for_the_next_one() {
     let hub = TestHub::new("a_request_made_as_the_engine_exits_waits_for_the_next_one");
-    hub.add_app("fake");
+    let port = hub.add_app("fake");
     let mut a = hub.connect("fake");
     a.initialize("client-a");
+    let leaving = Process::seen(echo(&mut a)["pid"].as_u64().unwrap());
     a.tool("leave", json!({}));
-    thread::sleep(Duration::from_millis(300));
+    hub.wait_for_server(port, "the server to see it", |status| status["engine"]["state"] != "ready");
+    assert!(leaving.runs(), "the server took the engine for ready until it had exited");
     // Its documents went with it; then the next engine answers.
     assert!(told(&mut a).starts_with("The fake engine exited on its own"));
     echo(&mut a);
@@ -584,7 +586,7 @@ fn a_private_engine_given_up_on_as_it_starts_leaves_the_session_where_it_is() {
     let mut a = hub.connect("fake");
     a.initialize("client-a");
     let shared = echo(&mut a)["pid"].clone();
-    hub.engines_take_to_start(Duration::from_secs(2));
+    hub.engines_take_to_start(Duration::from_secs(4));
     let opening = a.request("tools/call", json!({ "name": "workspace_open", "arguments": {} }));
     hub.wait_for_server(port, "the private engine to be starting", |status| status["workspaces"][0]["state"] == "starting");
     a.send(&json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": opening } }));
@@ -611,7 +613,10 @@ fn a_library_is_free_once_the_private_engine_that_had_it_has_exited() {
     // It takes its time to exit; the shared one won't.
     hub.engines_ignore_closed_input();
     a.tool("app_release", json!({}));
-    thread::sleep(Duration::from_millis(500));
+    wait_for("the engine to stay with its input closed", || {
+        let log = fs::read_to_string(hub.home.join("logs").join("fake.log")).unwrap_or_default();
+        log.contains("input closed, staying anyway").then_some(())
+    });
     hub.engines_heed_closed_input();
     assert!(apart.runs(), "the engine is still closing the library");
     let opened = a.tool("library_open", json!({ "path": spain }));

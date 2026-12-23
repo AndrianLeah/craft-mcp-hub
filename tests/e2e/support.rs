@@ -8,7 +8,7 @@ use crafthub::sync::lock;
 use serde_json::{json, Value};
 use std::collections::{HashSet, VecDeque};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -847,6 +847,20 @@ impl Raw {
         match self.reader.read_line(&mut line) {
             Ok(0) | Err(_) => None,
             Ok(_) => Some(serde_json::from_str(&line).unwrap_or(Value::String(line))),
+        }
+    }
+
+    /// Every message until the end of the connection, taken in as fast as they come and read then.
+    /// `Err` with how many whole ones there were when it was cut instead of closed.
+    pub fn rest(&mut self) -> Result<Vec<Value>, usize> {
+        let mut said = Vec::new();
+        let ended = self.reader.read_to_end(&mut said);
+        let messages: Vec<Value> = said.split_inclusive(|byte| *byte == b'\n').filter_map(|line| serde_json::from_slice(line).ok()).collect();
+        let whole = ended.is_ok() && said.last().is_none_or(|last| *last == b'\n');
+        if whole {
+            Ok(messages)
+        } else {
+            Err(messages.len())
         }
     }
 

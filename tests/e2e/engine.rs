@@ -29,7 +29,7 @@
 //! Not listed: `ask` puts a request to its client (`method`, with `params`) and
 //! answers with the client's answer, as an engine asks for a model's answer (sampling), a question
 //! to the person (elicitation) or the folders it may use. `leave`, not listed either, answers, then
-//! closes the engine's output at once and exits two seconds later.
+//! closes the engine's output at once and exits four seconds later.
 //!
 //! Started with `mcp --attach PORT`, it is attached to a desktop app instead, as FigCraft's tool
 //! is: it ends at once when nothing listens on the port, and when the app goes away later. Started
@@ -435,7 +435,7 @@ impl Engine {
             "leave" => {
                 answer(&id, self.reply(&id, "leaving"));
                 close_output();
-                thread::sleep(Duration::from_secs(2));
+                thread::sleep(Duration::from_secs(4));
                 std::process::exit(0);
             }
             "ask" => {
