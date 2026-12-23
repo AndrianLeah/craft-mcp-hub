@@ -93,59 +93,7 @@ pub fn add(id: &str, options: AddOptions) -> Result<App, String> {
     if id.ends_with(LIVE_SUFFIX) {
         return Err(format!("`{id}` can't be an app id: names ending in {LIVE_SUFFIX} are for the apps' live servers (`crafthub on <app>{LIVE_SUFFIX}`)."));
     }
-    let hub = Hub::load();
-    let listed = hub.listed(id).cloned();
-    let mut saved = hub.config.apps.get(id).cloned().unwrap_or_default();
-    let mut profile = profiles::builtin(id).cloned().unwrap_or_default();
-
-    let cli = match &options.cli {
-        Some(path) => {
-            if !Path::new(path).is_file() {
-                return Err(format!("There is no file at {path}."));
-            }
-            // Kept as a full path: the server starts it from another folder.
-            saved.cli = vec![absolute(path)];
-            // A catalog app installed somewhere unusual keeps its own profile.
-            saved.custom = listed.is_none();
-            saved.cli.clone()
-        }
-        None if !saved.cli.is_empty() => saved.cli.clone(),
-        None => match &listed {
-            Some(listed) => ensure_cli(listed)?,
-            None => return Err(unknown(id)),
-        },
-    };
-    if let Some(name) = options.name {
-        saved.name = Some(name);
-    }
-    if let Some(desktop) = options.desktop {
-        if !Path::new(&desktop).is_file() {
-            return Err(format!("There is no file at {desktop}."));
-        }
-        saved.desktop = Some(absolute(&desktop));
-    }
-
-    // A custom app, or one whose profile isn't verified, is started the way a known app is
-    // (--like) or the way its own help suggests.
-    if started_as_saved(profiles::builtin(id), &saved) {
-        let default_port = profile.port;
-        profile = match &options.like {
-            Some(like) => profiles::builtin(like).filter(|p| !p.probe).ok_or_else(|| format!("`{like}` has no verified profile to copy."))?.clone(),
-            None => profiles::probe(&cli)?,
-        };
-        profile.port = default_port;
-        saved.start = Start::of(&profile);
-        if profile.library && saved.settings.is_none() {
-            saved.settings = Some(vec![saved.name.clone().or_else(|| listed.as_ref().map(|l| l.name.clone())).unwrap_or_else(|| id.to_string())]);
-        }
-    } else if options.like.is_some() {
-        return Err(format!(
-            "The hub knows how to start {id}, so it can't be started like another app. A build of your own is added under an id of its own: `crafthub add my-{id} --cli <path> --like {id}`."
-        ));
-    }
-    if !options.settings.is_empty() {
-        saved.settings = Some(options.settings.clone());
-    }
+    let Prepared { mut saved, usual_port } = prepare(&Hub::load(), id, &options)?;
 
     // The settings as they are now, under the lock: a download above may have taken minutes, and
     // the panel or another command may have changed them meanwhile.
@@ -159,11 +107,78 @@ pub fn add(id: &str, options: AddOptions) -> Result<App, String> {
             }
             port
         }
-        None => free_port(&config, if saved.custom { None } else { profile.port }),
+        None => free_port(&config, usual_port),
     };
     config.apps.insert(id.to_string(), saved);
     config.save()?;
     Hub::load().app(id).ok_or_else(|| unknown(id))
+}
+
+/// An app about to be added, or changed.
+pub(super) struct Prepared {
+    /// What is kept of it. Its port is still to be given, unless it has one.
+    pub(super) saved: AppConfig,
+    /// The port it has when nothing else has it.
+    pub(super) usual_port: Option<u16>,
+}
+
+/// Finds the app's tool, fetching it where the hub does, and works out how to start it.
+pub(super) fn prepare(hub: &Hub, id: &str, options: &AddOptions) -> Result<Prepared, String> {
+    let listed = hub.listed(id);
+    let mut saved = hub.config.apps.get(id).cloned().unwrap_or_default();
+    let builtin = hub.builtin(id);
+    let mut profile = builtin.cloned().unwrap_or_default();
+
+    let cli = match &options.cli {
+        Some(path) => {
+            if !Path::new(path).is_file() {
+                return Err(format!("There is no file at {path}."));
+            }
+            // Kept as a full path: the server starts it from another folder.
+            saved.cli = vec![absolute(path)];
+            // A catalog app installed somewhere unusual keeps its own profile.
+            saved.custom = listed.is_none();
+            saved.cli.clone()
+        }
+        None if !saved.cli.is_empty() => saved.cli.clone(),
+        None => match listed {
+            Some(listed) => ensure_cli(listed)?,
+            None => return Err(unknown(id)),
+        },
+    };
+    if let Some(name) = &options.name {
+        saved.name = Some(name.clone());
+    }
+    if let Some(desktop) = &options.desktop {
+        if !Path::new(desktop).is_file() {
+            return Err(format!("There is no file at {desktop}."));
+        }
+        saved.desktop = Some(absolute(desktop));
+    }
+
+    // A custom app, or one whose profile isn't verified, is started the way a known app is
+    // (--like) or the way its own help suggests.
+    if started_as_saved(builtin, &saved) {
+        let default_port = profile.port;
+        profile = match &options.like {
+            Some(like) => hub.builtin(like).filter(|p| !p.probe).ok_or_else(|| format!("`{like}` has no verified profile to copy."))?.clone(),
+            None => profiles::probe(&cli)?,
+        };
+        profile.port = default_port;
+        saved.start = Start::of(&profile);
+        if profile.library && saved.settings.is_none() {
+            saved.settings = Some(vec![saved.name.clone().or_else(|| listed.map(|l| l.name.clone())).unwrap_or_else(|| id.to_string())]);
+        }
+    } else if options.like.is_some() {
+        return Err(format!(
+            "The hub knows how to start {id}, so it can't be started like another app. A build of your own is added under an id of its own: `crafthub add my-{id} --cli <path> --like {id}`."
+        ));
+    }
+    if !options.settings.is_empty() {
+        saved.settings = Some(options.settings.clone());
+    }
+    let usual_port = if saved.custom { None } else { profile.port };
+    Ok(Prepared { saved, usual_port })
 }
 
 /// The app's command-line tool: the one installed, else (macOS) the one the hub fetches for it.

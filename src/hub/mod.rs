@@ -391,6 +391,13 @@ impl Hub {
         std::iter::once(&listed.id).chain(&listed.former_ids).map(String::as_str).filter(its_own)
     }
 
+    /// The hub's own profile for this app, which it keeps when ArtCraft renames it: the profile may
+    /// have any of the app's names.
+    fn builtin(&self, id: &str) -> Option<&'static Profile> {
+        let names = self.listed(id).into_iter().flat_map(|app| std::iter::once(&app.id).chain(&app.former_ids));
+        std::iter::once(id).chain(names.map(String::as_str)).find_map(profiles::builtin)
+    }
+
     fn resolve_app(&self, id: &str) -> Option<App> {
         let listed = self.listed(id);
         let id = match listed {
@@ -401,8 +408,7 @@ impl Hub {
         if listed.is_none() && saved.is_none() {
             return None;
         }
-        let renamed = listed.into_iter().flat_map(|app| std::iter::once(&app.id).chain(&app.former_ids));
-        let builtin = profiles::builtin(id).or_else(|| renamed.into_iter().find_map(|id| profiles::builtin(id)));
+        let builtin = self.builtin(id);
         let mut profile = builtin.cloned().unwrap_or_default();
         if let Some(saved) = saved {
             profile.settings = saved.settings.clone().unwrap_or(profile.settings);
@@ -707,6 +713,18 @@ mod tests {
         let app = fresh.app("imagecraft").unwrap();
         assert_eq!((app.id.as_str(), app.configured), ("imagecraft", false));
         assert_eq!(&app.profile, profiles::builtin("photocraft").unwrap());
+        // So it is added as it is shown: on its usual port, by the hub's profile, not its help.
+        let tool = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+        let given = AddOptions { cli: Some(tool), ..Default::default() };
+        let Prepared { saved, usual_port } = prepare(&fresh, "imagecraft", &given).unwrap();
+        assert_eq!((usual_port, saved.custom, saved.start), (Some(app.port), false, Start::default()));
+        let refused = prepare(&fresh, "imagecraft", &AddOptions { like: Some("vectorcraft".into()), ..given.clone() }).err().unwrap();
+        assert!(refused.contains("The hub knows how to start imagecraft"), "{refused}");
+        // And another is started like it, by either name.
+        for like in ["imagecraft", "photocraft"] {
+            let Prepared { saved, .. } = prepare(&fresh, "my-imagecraft", &AddOptions { like: Some(like.into()), ..given.clone() }).unwrap();
+            assert_eq!(saved.start, Start::of(&app.profile), "{like}");
+        }
     }
 
     #[test]
