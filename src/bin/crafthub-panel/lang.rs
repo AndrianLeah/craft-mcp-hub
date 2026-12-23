@@ -20,7 +20,7 @@ use std::path::PathBuf;
 use std::sync::{Mutex, RwLock};
 
 /// The languages that come with the panel, by code. English is the code's own.
-const BUILT_IN: &[(&str, &str)] = &[("it", include_str!("../../assets/lang/it.toml"))];
+const BUILT_IN: &[(&str, &str)] = &[("it", include_str!("../../../assets/lang/it.toml"))];
 
 /// A language file.
 #[derive(Deserialize, Default)]
@@ -317,7 +317,7 @@ mod tests {
     #[test]
     fn italian_describes_every_app() {
         let file = italian();
-        let lists = [include_str!("../../assets/catalog.toml"), include_str!("../../assets/extra-apps.toml")];
+        let lists = [include_str!("../../../assets/catalog.toml"), include_str!("../../../assets/extra-apps.toml")];
         let mut missing = Vec::new();
         for list in lists {
             let list: toml::Table = toml::from_str(list).expect("an apps' list is valid TOML");
@@ -335,8 +335,8 @@ mod tests {
     /// file split off later is in too.
     fn panel_texts() -> Vec<String> {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let mut files = vec![root.join("src/bin/crafthub-panel.rs")];
-        files.extend(fs::read_dir(root.join("src/panel")).expect("src/panel").flatten().map(|entry| entry.path()));
+        let folder = root.join("src/bin/crafthub-panel");
+        let files: Vec<_> = fs::read_dir(folder).expect("the panel's folder").flatten().map(|entry| entry.path()).collect();
         let sources: Vec<String> = files
             .iter()
             .filter(|path| path.extension().is_some_and(|ext| ext == "rs") && !path.ends_with("ui_tests.rs") && !path.ends_with("tests.rs"))

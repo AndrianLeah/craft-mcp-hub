@@ -19,7 +19,7 @@ path = "src/bin/crafthub.rs"
 # The control panel window. Separate so the command-line tool stays small and needs no display.
 [[bin]]
 name = "crafthub-panel"
-path = "src/bin/crafthub-panel.rs"
+path = "src/bin/crafthub-panel/main.rs"
 required-features = ["panel"]
 
 # The real crafthub against a stand-in engine. The test program is also that engine, so it is

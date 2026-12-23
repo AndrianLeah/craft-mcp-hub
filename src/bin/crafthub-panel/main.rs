@@ -23,7 +23,6 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-#[path = "../panel/lang.rs"]
 mod lang;
 
 /// The panel's own text in its language: the English given, translated when the language has it,
@@ -37,22 +36,16 @@ macro_rules! tr {
     };
 }
 
-#[path = "../panel/theme.rs"]
 mod theme;
 use theme::th;
 
-#[path = "../panel/model.rs"]
 mod model;
-#[path = "../panel/overview.rs"]
 mod overview;
 use crafthub::sync::lock;
 use overview::Tab;
-#[path = "../panel/widgets.rs"]
 mod widgets;
 use widgets::*;
-#[path = "../panel/windows.rs"]
 mod windows;
-#[path = "../panel/worker.rs"]
 mod worker;
 use worker::*;
 
@@ -434,7 +427,7 @@ impl Panel {
     /// The panel, with the apps of a demo scene or (none) waiting for the hub's, and where the
     /// jobs it asks for go: to the worker, or to a test.
     fn with(ctx: &egui::Context, scene: Option<&str>) -> (Panel, Receiver<Job>) {
-        let icon = decode_png(include_bytes!("../../assets/icons/linux/hicolor/96x96/apps/craft-mcp-hub.png")).map(|(rgba, width, height)| {
+        let icon = decode_png(include_bytes!("../../../assets/icons/linux/hicolor/96x96/apps/craft-mcp-hub.png")).map(|(rgba, width, height)| {
             let image = egui::ColorImage::from_rgba_unmultiplied([width as usize, height as usize], &rgba);
             let smooth = egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR };
             ctx.load_texture("icon", image, smooth)
@@ -691,7 +684,6 @@ impl Panel {
 /// with the languages), `clients-more` (adding an assistant), `clients-none`, `clients-gone`,
 /// `clients-many` and `clients-hidden` (assistants in other numbers), and `live` (apps with their
 /// windows, in Details, with the ··· that adds one).
-#[path = "../panel/demo.rs"]
 mod demo;
 
 /// A PNG built into the program, as RGBA pixels with its width and height.
@@ -710,9 +702,9 @@ fn window_icon() -> Option<egui::IconData> {
     // other apps' icons in the Dock. Elsewhere it is the rounded square Windows and Linux use (the
     // same picture as the largest size in the Windows icon file).
     #[cfg(target_os = "macos")]
-    let picture = &include_bytes!("../../assets/icons/macos/craft-mcp-hub-512.png")[..];
+    let picture = &include_bytes!("../../../assets/icons/macos/craft-mcp-hub-512.png")[..];
     #[cfg(not(target_os = "macos"))]
-    let picture = &include_bytes!("../../assets/icons/linux/hicolor/256x256/apps/craft-mcp-hub.png")[..];
+    let picture = &include_bytes!("../../../assets/icons/linux/hicolor/256x256/apps/craft-mcp-hub.png")[..];
     let (rgba, width, height) = decode_png(picture)?;
     Some(egui::IconData { rgba, width, height })
 }
@@ -739,9 +731,7 @@ fn main() -> eframe::Result {
 }
 
 #[cfg(test)]
-#[path = "../panel/ui_tests.rs"]
 mod ui_tests;
 
 #[cfg(test)]
-#[path = "../panel/tests.rs"]
 mod tests;
