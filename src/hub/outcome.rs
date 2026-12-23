@@ -50,6 +50,12 @@ pub enum Problem {
     NotInstalled {
         app: String,
     },
+    /// The app's command-line tool isn't found, and the hub has nowhere to fetch it from.
+    NoTool {
+        app: String,
+    },
+    /// The app's command-line tool isn't here, and couldn't be fetched.
+    Fetch(FetchError),
     BadId(String),
     /// An app can't have an id that a live server would have.
     LiveId(String),
@@ -122,7 +128,7 @@ pub enum Problem {
     Settings(SettingsError),
     /// The list of apps is the one there was.
     Catalog(UpdateError),
-    /// In the words of what failed: fetching an app's tool.
+    /// In the words of what failed.
     Other(String),
 }
 
@@ -134,6 +140,11 @@ impl fmt::Display for Problem {
             Problem::NotAdded { id, live: true } => write!(f, "{id} has not been set up yet: `crafthub on {id}`."),
             Problem::NotAdded { id, live: false } => write!(f, "{id} has not been added yet: `crafthub add {id}`."),
             Problem::NotInstalled { app } => write!(f, "{app} is not installed."),
+            Problem::NoTool { app } => write!(
+                f,
+                "{app} is not installed (its command-line tool was not found). If it is somewhere unusual, as a portable app is, add its folder with `crafthub app-folders add <folder>`, or pass --cli <path>."
+            ),
+            Problem::Fetch(why) => why.fmt(f),
             Problem::BadId(id) => write!(f, "`{id}` can't be an app id: use lowercase letters, digits and dashes."),
             Problem::LiveId(id) => write!(
                 f,
@@ -296,6 +307,10 @@ mod tests {
         assert_eq!(
             Problem::NoEngine { tool: "git.exe".to_string() }.to_string(),
             "git.exe's help lists no `mcp` command, so it can't run as an MCP engine. Is it the app's command-line tool?"
+        );
+        assert_eq!(
+            Problem::NoTool { app: "FigCraft".to_string() }.to_string(),
+            "FigCraft is not installed (its command-line tool was not found). If it is somewhere unusual, as a portable app is, add its folder with `crafthub app-folders add <folder>`, or pass --cli <path>."
         );
         assert_eq!(two, "The server is up, but the FigCraft engine does not start: no licence\nport 7805 is already used by another program");
     }

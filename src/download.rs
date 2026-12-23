@@ -25,12 +25,6 @@ impl fmt::Display for DownloadError {
     }
 }
 
-impl From<DownloadError> for String {
-    fn from(error: DownloadError) -> String {
-        error.to_string()
-    }
-}
-
 /// Downloads a file as text. One larger than `max` bytes is refused.
 pub fn text(url: &str, max: usize) -> Result<String, DownloadError> {
     let max = max.to_string();

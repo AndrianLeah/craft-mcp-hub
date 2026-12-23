@@ -3,17 +3,14 @@
 use super::*;
 
 /// The app's command-line tool: the one installed, else (macOS) the one the hub fetches for it.
-pub(super) fn ensure_cli(listed: &CatalogApp) -> Result<Vec<String>, String> {
+pub(super) fn ensure_cli(listed: &CatalogApp) -> Result<Vec<String>, Problem> {
     if let Some(cli) = discover::find_cli(listed, &Config::load().app_folders) {
         return Ok(cli);
     }
     if discover::cli_fetchable(listed) {
-        return fetch::fetch_cli(listed).map(|program| vec![program.to_string_lossy().into_owned()]);
+        return fetch::fetch_cli(listed).map(|program| vec![program.to_string_lossy().into_owned()]).map_err(Problem::Fetch);
     }
-    Err(format!(
-        "{} is not installed (its command-line tool was not found). If it is somewhere unusual, as a portable app is, add its folder with `crafthub app-folders add <folder>`, or pass --cli <path>.",
-        listed.name
-    ))
+    Err(Problem::NoTool { app: listed.name.clone() })
 }
 
 /// Fetches the tool again when the launcher has updated the desktop app since it was fetched, and
@@ -25,14 +22,14 @@ pub(super) fn refresh_fetched(app: &App) {
 }
 
 /// An app's name and what happened when its tool was fetched.
-pub type Fetched = (String, Result<String, String>);
+pub type Fetched = (String, Result<String, FetchError>);
 
 /// Fetches the command-line tool of every app whose desktop app is installed without one, and
 /// updates the ones fetched for an older version. Returns each app's outcome.
-pub fn fetch_tools(only: Option<&str>) -> Result<Vec<Fetched>, String> {
+pub fn fetch_tools(only: Option<&str>) -> Result<Vec<Fetched>, Problem> {
     let hub = Hub::load();
     let apps: Vec<&CatalogApp> = match only {
-        Some(id) => vec![hub.listed(id).ok_or_else(|| unknown(id))?],
+        Some(id) => vec![hub.listed(id).ok_or_else(|| Problem::Unknown(id.to_string()))?],
         None => hub.catalog.apps.iter().filter(|a| discover::mac_bundle(a).is_some()).collect(),
     };
     Ok(apps
@@ -54,7 +51,7 @@ pub fn fetch_tools(only: Option<&str>) -> Result<Vec<Fetched>, String> {
 /// Brings the command-line tool the hub fetched for the app up to the desktop app's version, or
 /// fetches it when it has gone missing. `Ok(true)` when a new tool was put in place, `Ok(false)` when
 /// there was nothing to do (including an app whose tool the hub didn't fetch).
-pub fn update_tool(id: &str) -> Result<bool, String> {
+pub fn update_tool(id: &str) -> Result<bool, FetchError> {
     let hub = Hub::load();
     let Some(listed) = hub.listed(id) else { return Ok(false) };
     // A tool the user chose by path is theirs to update.

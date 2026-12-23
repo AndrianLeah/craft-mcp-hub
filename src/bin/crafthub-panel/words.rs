@@ -11,6 +11,7 @@ use crafthub::config::{PortOwner, ServerId, SettingsError, Unreadable, LIVE_SUFF
 use crafthub::control::{CheckError, CloseError, StartError, Stranger};
 use crafthub::doctor::{Found, Topic};
 use crafthub::download::DownloadError;
+use crafthub::fetch::FetchError;
 use crafthub::files::WriteError;
 use crafthub::hub::{live_id, ActionError, AppState, DescriptionError, Done, Files, PortConflict, Problem, StateTip};
 use crafthub::linuxapp;
@@ -246,6 +247,34 @@ fn catalog_error(error: &UpdateError) -> String {
     }
 }
 
+/// Why an app's command-line tool wasn't fetched.
+fn fetch_error(error: &FetchError) -> String {
+    match error {
+        FetchError::ComesWithApp { app } => tr!("{name}'s command-line tool comes with its installer on this system.", name = app),
+        FetchError::NotInstalled { app } => tr!("{name} is not installed: install it with the ArtCraft launcher first.", name = app),
+        FetchError::NotPublished { app } => {
+            tr!("The list of apps doesn't say where {name} is published, so its command-line tool can't be downloaded.", name = app)
+        }
+        FetchError::NoVersion { app } => tr!("Could not read which version of {name} is installed.", name = app),
+        FetchError::Busy { app } => tr!("{name}'s command-line tool is already being downloaded.", name = app),
+        FetchError::Download(why) => download_error(why),
+        FetchError::NotInRelease { app, version, asset } => {
+            tr!("The {name} {version} release has no {file}.", name = app, version = version, file = asset)
+        }
+        FetchError::OtherSum { asset } => tr!("The download of {file} does not match its checksum; nothing was installed.", file = asset),
+        FetchError::NoProgram { asset, program } => tr!("{file} has no {program} in it.", file = asset, program = program),
+        FetchError::NoDeveloper { app, program } => tr!(
+            "The list of apps names no developer for {name}, so who signed {program} can't be checked; nothing was installed.",
+            name = app,
+            program = program
+        ),
+        FetchError::NotSigned { app, asset, program } => {
+            tr!("{program} in {file} is not signed by {name}'s developer; nothing was installed.", program = program, file = asset, name = app)
+        }
+        FetchError::Disk { folder, why } => tr!("could not write in {folder}: {why}", folder = folder.display(), why = why),
+    }
+}
+
 fn download_error(error: &DownloadError) -> String {
     match error {
         DownloadError::NoCurl => tr!("curl was not found on this computer"),
@@ -387,6 +416,11 @@ fn problem(problem: &Problem) -> String {
         Problem::NotAdded { id, live: false } => tr!("{id} has not been added yet: turn it on to add it.", id = id),
         Problem::NotAdded { id, live: true } => tr!("{id} has not been set up yet: turn it on to set it up.", id = id),
         Problem::NotInstalled { app } => tr!("{name} is not installed.", name = app),
+        Problem::NoTool { app } => tr!(
+            "{name} is not installed: its command-line tool was not found. If it is somewhere unusual, as a portable app is, add its folder in \"Where to look for apps\".",
+            name = app
+        ),
+        Problem::Fetch(why) => fetch_error(why),
         Problem::BadId(id) => tr!("`{id}` can't be an app id: use lowercase letters, digits and dashes.", id = id),
         Problem::LiveId(id) => {
             tr!("`{id}` can't be an app id: names ending in {suffix} are for the apps' live servers.", id = id, suffix = LIVE_SUFFIX)
@@ -602,6 +636,25 @@ mod tests {
         [DownloadError::NoCurl, DownloadError::Failed { url: owned("https://example.com/a"), why: owned("no such host") }]
     }
 
+    fn fetch_errors() -> Vec<FetchError> {
+        let (app, asset, program) = (|| owned("PhotoCraft"), || owned("photocraft-cli-0.23.1.zip"), || owned("photocraft-cli"));
+        let mut errors = vec![
+            FetchError::ComesWithApp { app: app() },
+            FetchError::NotInstalled { app: app() },
+            FetchError::NotPublished { app: app() },
+            FetchError::NoVersion { app: app() },
+            FetchError::Busy { app: app() },
+            FetchError::NotInRelease { app: app(), version: owned("0.23.1"), asset: asset() },
+            FetchError::OtherSum { asset: asset() },
+            FetchError::NoProgram { asset: asset(), program: program() },
+            FetchError::NoDeveloper { app: app(), program: program() },
+            FetchError::NotSigned { app: app(), asset: asset(), program: program() },
+            FetchError::Disk { folder: "D:/tools".into(), why: owned("the disk is full") },
+        ];
+        errors.extend(download_errors().map(FetchError::Download));
+        errors
+    }
+
     /// Every way an assistant's settings can't be read or changed.
     fn client_errors() -> Vec<ClientError> {
         let (file, folder, why) = (|| "D:/mcp.json".into(), || "D:/backup".into(), || owned("access denied"));
@@ -754,6 +807,8 @@ mod tests {
             Problem::Port(PortConflict::Given { port: 7801, to: PortOwner::Desktop(id()) }),
         ];
         problems.extend(everyone().map(|by| Problem::Port(PortConflict::Used { port: 7801, by })));
+        problems.push(Problem::NoTool { app: app() });
+        problems.extend(fetch_errors().into_iter().map(Problem::Fetch));
         problems.extend(download_errors().map(|why| Problem::Catalog(UpdateError::Download(why))));
         let refusals = [Refusal::TooLarge, Refusal::NoSignature, Refusal::NotASignature, Refusal::OtherSignature, Refusal::NoApp];
         problems.extend(refusals.map(|why| Problem::Catalog(UpdateError::Refused(why))));
