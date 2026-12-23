@@ -51,7 +51,7 @@ control panel / crafthub ──────────────────�
 
 The install commands are in the [README](README.md#install).
 
-The script takes the build for your system from the [latest release](https://github.com/AndrianLeah/craft-mcp-hub/releases/latest), checks it against the release's checksum, and needs no administrator rights. Both scripts are short enough to read first: [`install.ps1`](install.ps1), [`install.sh`](install.sh).
+The script takes the build for your system from the [latest release](https://github.com/AndrianLeah/craft-mcp-hub/releases/latest), checks it against the release's checksum, and needs no administrator rights. If an update can't be completed, the programs of the previous version stay. `CRAFTHUB_INSTALL_DIR` puts the programs in another folder, which the script notes in `~/.crafthub/install-dir`. Both scripts are short enough to read first: [`install.ps1`](install.ps1), [`install.sh`](install.sh).
 
 | System | Programs (`crafthub`, `crafthub-panel`) | Control panel |
 | --- | --- | --- |

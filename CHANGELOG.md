@@ -10,6 +10,8 @@
 - **A live server opens its app without asking twice (Windows).** Before opening an app, the hub ran `tasklist` to see whether it was open already: a second's wait each time, many on a busy computer, and when it took too long the hub took the app for closed and opened it again. It asks Windows directly now, which answers at once.
 - **A folder named for your apps no longer keeps the disk working.** With a folder added under *Look in a folder…*, the panel read all of it, up to 5,000 folders, four times a minute for as long as it was open, and a click waited for it to end. It looks through it every five minutes now, and at once when an app found there has gone.
 - ***Look again* looks again.** Clicked within 15 seconds of the last look, as when you come back from installing an app, it gave the old answer: no app found yet. It forgets what it knew first now.
+- **Installing leaves other programs' files alone (Windows).** With `CRAFTHUB_INSTALL_DIR` set to a folder shared with other programs, `install.ps1` deleted every `.old` file in it. It deletes only the hub's own.
+- **An update that fails halfway leaves the previous version in place.** With the disk full, or a program that couldn't be replaced, the install script could leave no `crafthub` at all, and every AI client without its servers. On a Mac with Apple silicon it also takes the right build from a terminal opened with Rosetta.
 
 ## 1.2.2
 
