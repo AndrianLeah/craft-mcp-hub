@@ -22,6 +22,9 @@ use std::time::{Duration, Instant};
 /// one that is wrong fails instead of hanging, even on a slow CI machine.
 pub const DEADLINE: Duration = Duration::from_secs(30);
 
+/// The first argument with which this test program is a server that looks for updates.
+pub const SERVE_WITH_UPDATES: &str = "serve-with-updates";
+
 /// Asks `check` again and again until it gives a value. Fails the test at the deadline.
 pub fn wait_for<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
     let deadline = Instant::now() + DEADLINE;
@@ -521,6 +524,30 @@ impl TestHub {
             }
         }
         panic!("five free ports in a row were taken by other programs before crafthub could use them");
+    }
+
+    /// Starts a server for the stand-in engine that looks for a newer version of it all the time
+    /// (see `engine_cases::serve_with_updates`): the hub's own fetches the tools of real apps only,
+    /// and looks every ten minutes. It stops the engine after `quiet` seconds without a request
+    /// (0: never). Returns its port.
+    pub fn serve_with_updates(&self, quiet: u64) -> u16 {
+        let port = free_port();
+        let mut command = Command::new(self.engine());
+        isolate(&mut command, &self.home, &self.user).env(engine::RECORD_VAR, &self.record).args([SERVE_WITH_UPDATES, &port.to_string(), &quiet.to_string()]);
+        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        let mut server = command.spawn().expect("the test program runs as a server");
+        thread::spawn(move || server.wait());
+        lock(&self.ports).push(port);
+        self.wait_for_server(port, "the server and its engine to start", |status| status["engine"]["state"] == "ready");
+        port
+    }
+
+    /// Has a newer version of the stand-in engine's program come out: the next look for one finds
+    /// it, once. Waits until it has.
+    pub fn publish_an_update(&self) {
+        let update = self.record.with_extension("update");
+        fs::write(&update, "").expect("an update can be published");
+        wait_for("the update to be found", || (!update.exists()).then_some(()));
     }
 
     /// Starts `crafthub connect <app>` as an AI client does: a session talking MCP over its stdio.

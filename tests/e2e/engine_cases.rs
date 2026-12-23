@@ -2,9 +2,13 @@
 //! and what a start, a stop and a library change do to the requests around them.
 
 use crate::scenarios::Test;
-use crate::support::{arg, Session, TestHub};
+use crate::support::{arg, Raw, Session, TestHub, SERVE_WITH_UPDATES};
+use crafthub::server::{self, ServerSpec, UpdateTiming};
 use serde_json::{json, Value};
 use std::fs;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -17,6 +21,8 @@ pub const ALL: &[Test] = &[
     ("a_library_opened_elsewhere_meanwhile_does_not_keep_chats_out", a_library_opened_elsewhere_meanwhile_does_not_keep_chats_out),
     ("an_engine_has_time_to_finish_when_its_library_changes", an_engine_has_time_to_finish_when_its_library_changes),
     ("a_request_made_as_the_engine_exits_waits_for_the_next_one", a_request_made_as_the_engine_exits_waits_for_the_next_one),
+    ("an_updated_engine_is_started_once_no_session_is_connected", an_updated_engine_is_started_once_no_session_is_connected),
+    ("an_engine_started_since_the_update_is_left_running", an_engine_started_since_the_update_is_left_running),
 ];
 
 /// What the stand-in engine put in a tool's answer.
@@ -276,4 +282,99 @@ fn a_request_made_as_the_engine_exits_waits_for_the_next_one() {
     assert!(told(&mut a).starts_with("The fake engine exited on its own"));
     echo(&mut a);
     assert_eq!(hub.engine_starts().len(), 2);
+}
+
+/// The port this program was asked to serve on, and the quiet time after which to stop its engine,
+/// when a test started it with `TestHub::serve_with_updates`.
+pub fn asked_to_serve() -> Option<(u16, Option<Duration>)> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let [role, port, quiet] = args.as_slice() else { return None };
+    let quiet = Duration::from_secs(quiet.parse().ok()?);
+    (role == SERVE_WITH_UPDATES).then_some((port.parse().ok()?, Some(quiet).filter(|quiet| !quiet.is_zero())))
+}
+
+/// Serves the stand-in engine as the hub does, asking for a newer version of its program every
+/// moment: there is one when the test says so.
+pub fn serve_with_updates(port: u16, quiet_stop: Option<Duration>) -> ExitCode {
+    let update = PathBuf::from(std::env::var_os(crate::engine::RECORD_VAR).expect("where the engine writes")).with_extension("update");
+    let often = Duration::from_millis(50);
+    let program = std::env::current_exe().expect("this program");
+    crafthub::token::load().expect("the hub has a token");
+    server::run(ServerSpec {
+        app: "fake".to_string(),
+        port,
+        engine: vec![arg(&program).to_string(), "mcp".to_string()],
+        roots: Vec::new(),
+        library_tools: false,
+        recent: Vec::new(),
+        update: Some(Arc::new(move || Ok(fs::remove_file(&update).is_ok()))),
+        update_timing: UpdateTiming { grace: often, every: often, idle_check: often },
+        idle_stop: None,
+        quiet_stop,
+        live: None,
+        env: Vec::new(),
+        note: None,
+    });
+    ExitCode::FAILURE
+}
+
+/// A session with a server of the test's own, without a bridge.
+struct Connected(Raw, u64);
+
+impl Connected {
+    fn to(hub: &TestHub, port: u16) -> Connected {
+        let mut session = Connected(hub.hub_connection(port).expect("the server takes connections"), 0);
+        session.call("initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "client", "version": "1.0" } }));
+        session
+    }
+
+    fn call(&mut self, method: &str, params: Value) -> Value {
+        self.1 += 1;
+        self.0.send(&json!({ "jsonrpc": "2.0", "id": self.1, "method": method, "params": params }));
+        self.0.answer(&json!(self.1)).expect("the server answers")["result"].clone()
+    }
+
+    fn echo(&mut self) -> Value {
+        self.call("tools/call", json!({ "name": "echo", "arguments": { "text": "hello" } }))
+    }
+}
+
+/// A newer version of the app's tool is taken up once nobody is connected, so that no chat loses
+/// its documents to an update.
+fn an_updated_engine_is_started_once_no_session_is_connected() {
+    let hub = TestHub::new("an_updated_engine_is_started_once_no_session_is_connected");
+    let port = hub.serve_with_updates(0);
+    let mut session = Connected::to(&hub, port);
+    let before = content(&session.echo())["pid"].clone();
+    hub.publish_an_update();
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(content(&session.echo())["pid"], before);
+    assert_eq!(hub.status(port).expect("the server answers")["engine"]["restarts"], 0);
+
+    drop(session);
+    let after =
+        hub.wait_for_server(port, "the engine to restart on the update", |status| status["engine"]["restarts"] == 1 && status["engine"]["state"] == "ready");
+    assert_ne!(after["engine"]["pid"], before);
+    // Nothing newer since: no more restarts.
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(hub.status(port).expect("the server answers")["engine"]["restarts"], 1);
+}
+
+/// An engine that was stopped and started again since the update already is the new version: it
+/// isn't started again for it, under whoever has left documents in it.
+fn an_engine_started_since_the_update_is_left_running() {
+    let hub = TestHub::new("an_engine_started_since_the_update_is_left_running");
+    let port = hub.serve_with_updates(3);
+    let mut session = Connected::to(&hub, port);
+    session.echo();
+    hub.publish_an_update();
+    hub.wait_for_server(port, "the quiet engine to stop", |status| status["engine"]["state"] == "idle" && status["engine"]["pid"] == 0);
+    assert_eq!(session.echo()["isError"], true, "its documents went with the engine before");
+    assert_eq!(session.echo()["isError"], false);
+    let starts = hub.engine_starts().len();
+    drop(session);
+    // The server looks for this moment 20 times a second.
+    thread::sleep(Duration::from_millis(700));
+    assert_eq!(hub.status(port).expect("the server answers")["engine"]["restarts"], 0);
+    assert_eq!(hub.engine_starts().len(), starts);
 }

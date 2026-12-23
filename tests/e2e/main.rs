@@ -26,6 +26,9 @@ use std::thread;
 use std::time::Instant;
 
 fn main() -> ExitCode {
+    if let Some((port, quiet)) = engine_cases::asked_to_serve() {
+        return engine_cases::serve_with_updates(port, quiet);
+    }
     if std::env::var_os(engine::SLEEP_VAR).is_some() {
         engine::sleep_forever();
     }

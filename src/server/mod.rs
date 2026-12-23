@@ -684,34 +684,50 @@ impl Server {
         let Some(update) = self.common.spec.update.clone() else { return };
         let timing = self.common.spec.update_timing;
         thread::sleep(timing.grace);
-        let mut waiting = false;
+        // The start of the engine a newer program came after: that one runs the old program.
+        let mut outdated: Option<u64> = None;
         while !self.common.stopping.load(Ordering::Relaxed) {
-            if !waiting {
+            if outdated.is_none() {
                 match update() {
                     Ok(true) => {
                         self.common.log.write("A newer version of the engine's program was installed; the engine restarts on it once no session is connected");
-                        waiting = true;
+                        outdated = Some(lock(&self.shared.engine).generation);
                     }
                     Ok(false) => {}
                     Err(why) => self.common.log.write(&format!("Could not update the engine's program (the current one keeps working): {why}")),
                 }
             }
-            if waiting && self.shared.sessions() == 0 && self.shared.in_flight() == 0 {
-                let _one_at_a_time = lock(&self.shared.switch_gate);
-                if lock(&self.shared.engine).state == EngineState::Idle {
-                    // Nothing to restart: whatever starts it next starts the updated program.
-                    self.common.log.write("The engine is stopped while idle: the next request starts it on the updated program");
-                } else {
-                    self.common.log.write("Restarting the engine on the updated program");
-                    match self.shared.restart_engine(self.shared.gone("was started again on a newer version of its program")) {
-                        Ok(()) => self.common.log.write("The engine runs the updated program"),
-                        Err(why) => self.common.log.write(&format!("The engine did not restart on the updated program: {why}")),
-                    }
-                }
-                waiting = false;
+            if outdated.is_some_and(|start| self.take_up_update(start)) {
+                outdated = None;
             }
-            thread::sleep(if waiting { timing.idle_check } else { timing.every });
+            thread::sleep(if outdated.is_some() { timing.idle_check } else { timing.every });
         }
+    }
+
+    /// Has the engine run its updated program, unless a session is connected. Returns whether it
+    /// does, or will from its next start: `outdated` is the last start on the program before.
+    fn take_up_update(&self, outdated: u64) -> bool {
+        let shared = &self.shared;
+        // Not while an idle stop or a library change has the engine; and decided with it held, as a
+        // session may have arrived meanwhile.
+        let _one_at_a_time = lock(&shared.switch_gate);
+        {
+            let engine = lock(&shared.engine);
+            // Stopped and started again since, or about to be by the next request.
+            if engine.generation > outdated || engine.state == EngineState::Idle {
+                self.common.log.write("The updated program needs no restart: the engine has started since, or starts on the next request");
+                return true;
+            }
+            if shared.sessions() > 0 || shared.in_flight() > 0 {
+                return false;
+            }
+        }
+        self.common.log.write("Restarting the engine on the updated program");
+        match shared.restart_engine(shared.gone("was started again on a newer version of its program")) {
+            Ok(()) => self.common.log.write("The engine runs the updated program"),
+            Err(why) => self.common.log.write(&format!("The engine did not restart on the updated program: {why}")),
+        }
+        true
     }
 }
 
