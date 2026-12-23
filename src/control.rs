@@ -306,19 +306,23 @@ fn taken(port: u16, by: &Stranger) -> String {
 /// take the port. When it has ended, what it has written in its log, which was `before` long, says why.
 fn wait_for_server(app: &str, port: u16, mut started: proc::Detached, wait: Duration, log: &Path, before: u64) -> Result<Status, String> {
     let deadline = Instant::now() + wait;
-    while Instant::now() < deadline {
+    loop {
         thread::sleep(Duration::from_millis(150));
         // Asked before the port: one that ended as another has the port leaves that one there.
         let ended = started.ended();
-        match occupant(app, port) {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        match occupant_within(app, port, left) {
             Occupant::Ours(status) => return Ok(*status),
-            // The server itself, still too busy to answer.
+            Occupant::Free if ended => {
+                let why = logger::last_line(log, before).map(|why| format!(": {why}")).unwrap_or_default();
+                return Err(format!("the server ended as it started{why} (log: {})", log.display()));
+            }
+            // A server that still can't answer, this one or the other.
             Occupant::Free | Occupant::Other(Stranger::Silent) => {}
             Occupant::Other(who) => return Err(taken(port, &who)),
-        }
-        if ended {
-            let why = logger::last_line(log, before).map(|why| format!(": {why}")).unwrap_or_default();
-            return Err(format!("the server ended as it started{why} (log: {})", log.display()));
         }
     }
     Err(format!("the server did not start on port {port} within {} s (log: {})", wait.as_secs(), log.display()))
@@ -585,6 +589,35 @@ mod tests {
         assert_eq!(occupant("fake", closing(100)), Occupant::Other(Stranger::Silent));
     }
 
+    /// Two chats that begin together start a server each, and one of them finds the port taken and
+    /// ends. On a busy computer the other may take seconds to say that it is there.
+    #[test]
+    fn the_server_another_was_quicker_to_start_is_waited_for_however_busy() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                thread::spawn(move || {
+                    let mut asked = BufReader::new(stream.try_clone().unwrap());
+                    let _token = read_line(&mut asked);
+                    if read_line(&mut asked).is_some() {
+                        thread::sleep(GLANCE + Duration::from_millis(1500));
+                        let _ = (&stream).write_all(&rpc::framed(&json!({ "id": "hub-status", "result": { "app": "fake" } }).to_string()));
+                    }
+                });
+            }
+        });
+        let log = Folder::new("server-quicker").join("fake.log");
+        let found = wait_for_server("fake", port, ending(), Duration::from_secs(60), &log, 0);
+        assert_eq!(found.map(|status| status.app), Ok("fake".to_string()));
+    }
+
+    /// A program that ends as it starts.
+    fn ending() -> proc::Detached {
+        let (program, args) = if cfg!(windows) { ("cmd", ["/C", "exit 2"]) } else { ("sh", ["-c", "exit 2"]) };
+        proc::spawn_detached(Path::new(program), &args.map(String::from)).unwrap()
+    }
+
     #[test]
     fn a_server_that_ends_as_it_starts_is_not_waited_for_and_says_why() {
         let dir = Folder::new("server-ends");
@@ -592,16 +625,14 @@ mod tests {
         std::fs::write(&log, "2026-12-23 10:00:00  Server 1.0 started\n").unwrap();
         let before = logger::length(&log);
         let port = closing(0);
-        let (program, args) = if cfg!(windows) { ("cmd", ["/C", "exit 2"]) } else { ("sh", ["-c", "exit 2"]) };
-        let start = || proc::spawn_detached(Path::new(program), &args.map(String::from)).unwrap();
         let began = Instant::now();
-        let wait = |started| wait_for_server("fake", port, started, Duration::from_secs(60), &log, before).unwrap_err();
-        assert_eq!(wait(start()), format!("the server ended as it started (log: {})", log.display()), "what the log said before is of another one");
+        let wait = || wait_for_server("fake", port, ending(), Duration::from_secs(60), &log, before).unwrap_err();
+        assert_eq!(wait(), format!("the server ended as it started (log: {})", log.display()), "what the log said before is of another one");
 
         let mut text = std::fs::read_to_string(&log).unwrap();
         text.push_str("2026-12-23 10:00:01  Something\n2026-12-23 10:00:01  fake is not installed: its tool was not found\n");
         std::fs::write(&log, text).unwrap();
-        assert_eq!(wait(start()), format!("the server ended as it started: fake is not installed: its tool was not found (log: {})", log.display()));
+        assert_eq!(wait(), format!("the server ended as it started: fake is not installed: its tool was not found (log: {})", log.display()));
         assert!(began.elapsed() < Duration::from_secs(20), "it waited {:?}", began.elapsed());
     }
 
