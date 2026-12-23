@@ -385,7 +385,8 @@ fn list(only: Option<&str>, as_json: bool) -> bool {
         return false;
     }
     let registered = Snapshot::take(&hub.config);
-    let rows: Vec<(App, hub::AppState)> = apps.into_iter().map(|app| (app.clone(), hub::state(&app, &registered))).collect();
+    let states = hub::states(&apps, &registered);
+    let rows: Vec<(App, hub::AppState)> = apps.into_iter().zip(states).collect();
     if as_json {
         let items: Vec<_> = rows
             .iter()

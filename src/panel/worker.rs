@@ -41,11 +41,12 @@ pub(super) fn refresh(shared: &Mutex<Shared>) {
     if registered.unreadable() {
         return;
     }
-    let rows: Vec<Row> = hub
-        .apps()
+    let apps = hub.apps();
+    let states = hub::states(&apps, &registered);
+    let rows: Vec<Row> = apps
         .into_iter()
-        .map(|app| {
-            let state = hub::state(&app, &registered);
+        .zip(states)
+        .map(|(app, state)| {
             let free_port = (state.kind == StateKind::PortBusy).then(|| hub::free_port(&hub.config, None));
             let live_set_up = hub.config.apps.get(&app.id).is_some_and(|saved| saved.live.is_some());
             let can_go_live = app.known_to_go_live().unwrap_or(false);
