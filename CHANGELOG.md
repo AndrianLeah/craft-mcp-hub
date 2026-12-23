@@ -28,6 +28,7 @@
 - **Files stay as private as they were.** On Windows, an AI client's settings file whose access you had limited was open again to everyone its folder allows, once the hub had changed it. On macOS and Linux the hub's folder and its logs, which name your folders, could be read by other users of the computer where home folders are open to them.
 - **Small things about folders.** `CRAFTHUB_HOME` can be given from the current folder (`./test`): the servers looked for it in another place. An empty part in PATH no longer makes the hub take a program in the current folder for an installed app, and on Windows a folder with accents in its name is the same one in any case.
 - **The panel stays quick when other programs hold the apps' ports.** Each such program made every refresh 3 seconds longer, and a click wait for it. They are asked together now.
+- **Decimal numbers keep their last digit.** A number with 16 or 17 digits, in an app's answer or in an AI client's settings file, could come out one unit off at the end.
 
 ## 1.2.2
 

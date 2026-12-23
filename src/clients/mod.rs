@@ -640,6 +640,7 @@ mod tests {
             r#"      "command": "C:\\Programmi\\caffè.exe","#,
             r#"      "args": ["--port", "8080"],"#,
             r#"      "env": { "TIMEOUT": 30, "RATIO": 0.75, "BIG": 9007199254740993 },"#,
+            r#"      "sizes": [90.42225290942383, 107579.99884492991],"#,
             r#"      "disabled": false"#,
             r#"    }"#,
             r#"  },"#,
@@ -654,6 +655,7 @@ mod tests {
         assert_eq!(back["mcpServers"]["other"], before["mcpServers"]["other"], "the other server is untouched");
         assert_eq!(back["mcpServers"]["other"]["command"], r"C:\Programmi\caffè.exe");
         assert_eq!(back["mcpServers"]["other"]["env"]["BIG"].as_u64(), Some(9_007_199_254_740_993), "a large number keeps every digit");
+        assert!(added.contains("90.42225290942383") && added.contains("107579.99884492991"), "a long decimal keeps its last digit: {added}");
         assert_eq!(back["alpha"], before["alpha"]);
         let keys: Vec<&String> = back.as_object().unwrap().keys().collect();
         assert_eq!(keys, ["zeta", "mcpServers", "alpha"], "the keys stay in their order");
