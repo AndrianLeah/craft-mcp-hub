@@ -43,6 +43,7 @@
 - **`--like photocraft` starts an app exactly like PhotoCraft.** A build added like PhotoCraft or AniCraft lost that they save into one folder: it was given several, and its save folder couldn't be chosen. Add it again to correct one added before. A PhotoCraft build whose help is read is started right too, and *Start it like* in the panel offers every app the hub knows. `--like` for an app the hub already knows had no effect and is refused now, saying what to do; `--settings` is kept for every app.
 - **A port Windows keeps for itself is said to be that.** It showed as used by a program that does not answer.
 - **A program that keeps sending on an app's port no longer holds up the panel and `crafthub list`.** They waited for it for as long as it went on, and kept in memory all it sent. The time an answer is given is for the whole answer now.
+- **Half an answer isn't passed on.** When a server was ended while it was writing an answer, the assistant got the half that had come, which isn't a message, before the error that says the answer was lost. It gets only the error now.
 
 ### Live servers
 
@@ -72,7 +73,6 @@
 
 ### The panel
 
-- **A clock that was wrong once doesn't stop the check for updates.** An answer noted with the clock ahead held until that time came, days or years later. It's asked for again now.
 - **The panel is light on a computer without Claude Code's settings.** With no `~/.claude.json` it looked for the `claude` program through the Claude app's folders and your PATH every two seconds, for as long as it was open. It looks every quarter of a minute now, and at once when you click *Look again*.
 - **A second click isn't a second action.** A button in the panel showed nothing until the hub had looked at every app, which can take seconds, and some stayed live while it worked: *Restart* clicked twice restarted the app twice, the second time under the chats that had just come back to it. What you click says so at once now, the same action isn't asked for twice, and every button that starts one waits for the one under way.
 - **What you type or click stays with its app.** When *Check all*, or anything else that goes through the apps, reached the one whose port you were typing, the port half typed was taken: with 78 of 7835 typed, a window said that PhotoCraft couldn't move to port 78, and a number with a digit still to correct moved it there. A port waits now while something is under way, with what is typed in it. And when an app left the list while you typed or clicked, the port or the click went to the one that took its place; it stays with the app it was for.
@@ -135,6 +135,7 @@
 - **Uninstalling finds the programs in the folder you chose.** Installed with `CRAFTHUB_INSTALL_DIR`, they stayed where they were, and on Windows nothing said so. They are deleted from there now, or named for you to delete on Windows. A `bin` folder of your own in the hub's folder stays.
 - **Closing the panel no longer stops uninstalling half-way.** Closed while it was at it, the panel could leave the hub's settings, token and logs behind with nothing left to delete them. The window stays open until it is done.
 - **Uninstalling leaves nothing behind.** `~/.crafthub/tool-help.json`, new in 1.2.0, was missing from what the uninstaller deletes, so the hub's folder stayed. Uninstalled from the panel, it came back a moment later: the panel, still open to say it was done, went on looking at the apps.
+- **A clock that was wrong once doesn't stop the check for updates.** An answer noted with the clock ahead held until that time came, days or years later. It's asked for again now.
 
 ### Privacy and access
 

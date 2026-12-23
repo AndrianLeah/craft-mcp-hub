@@ -1,7 +1,6 @@
 //! Talking to a hub server from outside: is it up, what is it doing, start it, stop it.
 
 use crate::protocol::{self, HubMethod, MCP_VERSION, ONCE};
-use crate::rpc::read_line;
 pub use crate::status::{ChatStatus, EngineState, EngineStatus, LiveStatus, ProgramStatus, Status, WorkspaceStatus};
 use crate::{logger, paths, proc, rpc, token, VERSION};
 use serde_json::{json, Map, Value};
@@ -114,9 +113,11 @@ impl Conn {
         self.stream.write_all(&rpc::framed(line)).is_ok()
     }
 
-    /// The next line, or `None` when the server closed the connection.
+    /// The next line, or `None` when the server closed the connection, be it in the middle of a line.
     pub fn read_line(&mut self) -> Option<String> {
-        read_line(&mut self.reader)
+        let mut line = Vec::new();
+        self.reader.read_until(b'\n', &mut line).ok()?;
+        line.ends_with(b"\n").then(|| rpc::line_text(line))
     }
 
     /// A second handle on the connection, for writing while another thread reads.
@@ -548,6 +549,7 @@ fn checking(app: &str, port: u16) -> Result<(Conn, Map<String, Value>), CheckErr
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rpc::read_line;
     use crate::testing::Folder;
     use std::sync::mpsc;
 
@@ -581,6 +583,15 @@ mod tests {
         assert_eq!((&asked["method"], &asked["params"]["protocolVersion"]), (&json!("initialize"), &json!("2025-06-18")));
         assert_eq!(asked["params"]["clientInfo"]["name"], "crafthub-check");
         assert_eq!(lines.recv().unwrap(), json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+    }
+
+    /// A server that is ended in the middle of a line: half a message is none.
+    #[test]
+    fn a_line_the_server_did_not_finish_is_not_read() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let mut conn = Conn::over(TcpStream::connect(listener.local_addr().unwrap()).unwrap()).unwrap();
+        listener.accept().unwrap().0.write_all(b"{\"id\":1}\n{\"id\":2,\"resu").unwrap();
+        assert_eq!((conn.read_line().as_deref(), conn.read_line()), (Some("{\"id\":1}"), None));
     }
 
     /// Whatever the check goes on to ask: calling a tool used to blame the tool.
