@@ -421,8 +421,8 @@ impl Work<'_> {
         Ok(Some(Note::done(trn!("{client} has your app now.", "{client} has your {n} apps now.", apps, client = client), next)))
     }
 
-    /// Runs an app's checks into its window. False when the window was closed before its turn came:
-    /// there is nothing to check for.
+    /// Runs an app's checks into its window, unless it was closed before its turn came: there is
+    /// nothing to check for then.
     fn diagnose(&self, job: &Job, id: &str, name: &str) {
         {
             let mut state = lock(self.shared);
