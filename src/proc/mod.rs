@@ -31,6 +31,7 @@ thread_local! {
     static PAUSE_BEFORE_JOB: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
 }
 
+#[derive(Default)]
 pub struct Output {
     pub ok: bool,
     pub stdout: String,
