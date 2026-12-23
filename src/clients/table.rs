@@ -7,7 +7,7 @@ pub const CLAUDE_CODE: &str = "claude-code";
 
 /// The clients the hub knows by itself. Each one's settings file, the key of its servers, the
 /// shape of an entry and whether it needs a restart come from the page cited next to it. A new one is
-/// an entry here, a function in `locations`, and its line in TECHNICAL.md and README.md.
+/// an entry here, a function in `locations`, and its line in TECHNICAL.md's table.
 pub(super) static BUILT_IN: [Client; 12] = [
     Client {
         id: CLAUDE_CODE,
@@ -199,6 +199,14 @@ mod tests {
         }
         let colours: HashSet<[u8; 3]> = BUILT_IN.iter().map(|client| client.color).chain([super::super::UNKNOWN_COLOR]).collect();
         assert_eq!(colours.len(), BUILT_IN.len() + 1);
+    }
+
+    #[test]
+    fn each_client_is_in_the_documents() {
+        const TECHNICAL: &str = include_str!("../../TECHNICAL.md");
+        let missing: Vec<&str> =
+            BUILT_IN.iter().filter(|client| !TECHNICAL.contains(&format!("\n| {} | `{}` |", client.name, client.id))).map(|client| client.id).collect();
+        assert_eq!(missing, Vec::<&str>::new(), "not in TECHNICAL.md's table of clients");
     }
 
     #[test]

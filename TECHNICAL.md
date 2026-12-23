@@ -204,7 +204,7 @@ An engine may open and save any file you can, as when its tool runs on its own, 
 | FigCraft | every drive of the computer | several |
 | PhotoCraft, AniCraft | reads every drive, saves into one folder | several, saving into one of them |
 | WordCraft, TextureCraft, MaterialCraft, MailCraft | the drive of your home folder | one |
-| GridCraft, LightCraft, FilmCraft, Craft Anything | always: their tools have no option for it | – |
+| GridCraft, LightCraft, FilmCraft, Craft Anything, ShapeCraft | always: their tools have no option for it | – |
 
 - **FigCraft, PhotoCraft and AniCraft** have no file access at all without folders, so for any file they are given every drive of the computer: its disks and what is plugged in when the app starts, not network drives (keep it to a folder there to reach one).
 - **WordCraft, TextureCraft, MaterialCraft and MailCraft** have none either, and take one folder only: for any file they get the drive of your home folder, and a folder elsewhere to reach another drive. TextureCraft and MaterialCraft take paths relative to it. MailCraft's folder holds what it imports and saves for the AI; its mailbox stays yours to open and save.
@@ -306,6 +306,7 @@ start windowless, then ask the AI to save the document and open it in the app.
 | DeckCraft, DesignCraft, SolidCraft, SoundCraft, FilmCraft, EffectCraft, MailCraft | yes, on a control port | no: their desktop apps have no option for it |
 | AniCraft | no: in this mode its tool wants folders too, which the hub gives only the windowless engine | – |
 | PdfCraft, GridCraft, Craft Anything | no: their tools' `mcp` can't attach to the app | – |
+| ShapeCraft | no: its author describes no way for its tool to | – |
 
 Older versions of the apps in the first row work on a control port too: FigCraft, VectorCraft and
 PhotoCraft opened with the folders the app may use, WordCraft before 0.21 not at all (its tool
@@ -377,7 +378,7 @@ Settings, the access token and logs are in `~/.crafthub` (`%USERPROFILE%\.crafth
 
 Known limits:
 
-- **Engines use any file you can until you keep them to folders**, as when their tools run on their own; GridCraft, LightCraft, FilmCraft and Craft Anything can't be kept to any.
+- **Engines use any file you can until you keep them to folders**, as when their tools run on their own; GridCraft, LightCraft, FilmCraft, Craft Anything and ShapeCraft can't be kept to any.
 - **A desktop app's window is the app's, not the hub's.** A live server's engine reaches it without the hub's token: the app decides who may drive it, with the token it keeps for agents in its settings folder, or the control token PhotoCraft asks for on a control port, which the hub gives it and its tool. The same goes for its folders: the app keeps agents to its own agent folders, or, on a control port, only FigCraft, VectorCraft and PhotoCraft can be opened kept to some, and an app you open yourself uses the folders you open it with.
 - **An older signed catalog passes too:** a signature says who published it, not when. That is as much as the launcher checks.
 - **The update check** is one request a day to github.com, sending nothing but the request itself.

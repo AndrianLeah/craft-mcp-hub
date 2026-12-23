@@ -658,6 +658,21 @@ former_names = ["D:Sneaky", "Fine"]
         assert!(listed.apps.iter().any(|a| a.id == "photocraft"));
     }
 
+    /// Every app the hub knows how to start is in TECHNICAL.md's table of the files engines may use,
+    /// and in the one of live servers.
+    #[test]
+    fn every_app_with_a_profile_is_in_the_documents() {
+        const TECHNICAL: &str = include_str!("../TECHNICAL.md");
+        let table = |head: &str| -> Vec<&str> {
+            let rows = TECHNICAL.lines().skip_while(|line| !line.starts_with(head)).take_while(|line| line.starts_with('|'));
+            rows.filter_map(|row| row.split('|').nth(1)).flat_map(|names| names.split(", ")).map(str::trim).collect()
+        };
+        let (files, live) = (table("| Engine | Any file |"), table("| App | Live server |"));
+        let known = built_in().iter().chain(extra_apps()).filter(|app| crate::profiles::builtin(&app.id).is_some());
+        let missing: Vec<&str> = known.map(|app| app.name.as_str()).filter(|name| !files.contains(name) || !live.contains(name)).collect();
+        assert_eq!(missing, Vec::<&str>::new(), "not in both tables of TECHNICAL.md");
+    }
+
     #[test]
     fn extra_apps_are_added_after_the_catalog() {
         let shapecraft = extra_apps().iter().find(|a| a.id == "shapecraft").expect("shapecraft is an extra app");

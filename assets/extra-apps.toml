@@ -4,7 +4,8 @@
 # aside by itself once its app joins the launcher.
 #
 # To add one, open a pull request with its entry here, its profile (port, arguments) in
-# assets/profiles.toml, and its tagline in Italian in assets/lang/it.toml (a test checks).
+# assets/profiles.toml, its tagline in Italian in assets/lang/it.toml, and its name in the two tables
+# of apps in TECHNICAL.md (tests check the last two).
 
 # https://github.com/jackharvest/shapecraft
 [[apps]]
