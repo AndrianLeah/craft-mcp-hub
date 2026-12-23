@@ -273,7 +273,7 @@ impl Panel {
         });
 
         self.note(ctx, now.note.as_ref());
-        self.windows(ctx, now.working());
+        self.windows(ctx, &now);
         self.take_screenshot(ctx, self.demo || (now.loaded && !now.working()));
     }
 }

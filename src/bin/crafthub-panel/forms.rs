@@ -1,6 +1,9 @@
 //! What the person is filling in, in the windows for a custom app and for the files an app may use.
 
+use crate::shared::Row;
 use crate::text::sentence;
+use crafthub::config::LIVE_SUFFIX;
+use crafthub::hub::{valid_id, Origin};
 use crafthub::profiles;
 use crafthub::sync::lock;
 use std::path::Path;
@@ -21,13 +24,32 @@ pub struct CustomForm {
     pub recognized: Arc<Mutex<Option<bool>>>,
 }
 
+/// Why a custom app can't go by this id among these apps, said under its field; `None` when it can.
+/// Under the id of another app it would take that app's place. One added before whose tool is gone
+/// has its new tool this way.
+pub fn refused_id(id: &str, rows: &[Row]) -> Option<String> {
+    if !valid_id(id) {
+        Some(tr!("lowercase letters, numbers and dashes"))
+    } else if id.ends_with(LIVE_SUFFIX) {
+        Some(tr!("names ending in {suffix} are for the apps' windows", suffix = LIVE_SUFFIX))
+    } else {
+        let other = rows.iter().find(|row| row.app.id == id && (row.app.origin != Origin::Custom || row.app.installed()))?;
+        Some(tr!("{name} has this name already", name = other.app.name))
+    }
+}
+
 impl CustomForm {
-    /// Takes the tool at `path`, names the app after it, and finds out in the background whether
-    /// the hub can run it.
-    pub fn choose(&mut self, path: &Path) {
+    /// Takes the tool at `path`, names the app after it, as no other of these apps is named (a fork
+    /// often keeps the name of the tool it comes from), and finds out in the background whether the
+    /// hub can run it.
+    pub fn choose(&mut self, path: &Path, rows: &[Row]) {
         self.cli = path.to_string_lossy().into_owned();
         let stem = path.file_stem().map(|stem| stem.to_string_lossy().to_lowercase()).unwrap_or_default();
         self.id = stem.trim_end_matches("-cli").replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "-");
+        if valid_id(&self.id) && refused_id(&self.id, rows).is_some() {
+            let numbered = (2..).map(|n| format!("{}-{n}", self.id)).find(|id| refused_id(id, rows).is_none());
+            self.id = numbered.unwrap_or_default();
+        }
         self.name = self.id.split('-').filter(|word| !word.is_empty()).map(sentence).collect::<Vec<_>>().join(" ");
         let recognized = Arc::new(Mutex::new(None));
         self.recognized = recognized.clone();
@@ -36,9 +58,9 @@ impl CustomForm {
     }
 
     /// Asks for the tool with the system's own file dialog.
-    pub fn pick(&mut self) {
+    pub fn pick(&mut self, rows: &[Row]) {
         if let Some(file) = rfd::FileDialog::new().set_title(tr!("The app's command-line tool")).pick_file() {
-            self.choose(&file);
+            self.choose(&file, rows);
         }
     }
 }

@@ -4,12 +4,14 @@
 //! the hub: what the panel asks for is a job, caught by the test.
 
 use crate::app::{Panel, Tab};
+use crate::forms::CustomForm;
 use crate::jobs::Job;
 use crate::note::NOTE_LASTS;
 use crate::shared::{CheckResult, Link, Note};
 use crate::widgets::style_panel;
 use crate::windows::Window;
 use crate::{lang, model};
+use crafthub::hub::Origin;
 use crafthub::sync::lock;
 use crafthub::update_check;
 use eframe::egui::accesskit::{Action, Node, NodeId, Role, Toggled};
@@ -934,6 +936,44 @@ fn an_assistant_that_cant_be_read_needs_you() {
     }
     let panel = Driver::with("first-run-found", 1000.0, 900.0, |panel| lock(&panel.shared).clients[0].unread = Some("settings.json".into()));
     assert!(panel.names().iter().any(|name| name.starts_with("The settings of ") && name.contains("Set them all up")), "{:?}", panel.names());
+}
+
+/// A fork often keeps the name of the tool it comes from: it is added beside the official app, never
+/// in its place.
+#[test]
+fn a_custom_app_never_takes_another_apps_name() {
+    let mut panel = Driver::new("custom-chosen", 1000.0, 900.0);
+    let rows = lock(&panel.panel.shared).rows.clone();
+    let named = |file: &str| {
+        let mut form = CustomForm::default();
+        form.choose(std::path::Path::new(file), &rows);
+        (form.id, form.name)
+    };
+    assert_eq!(named("chromaforge-cli.exe"), ("chromaforge".into(), "Chromaforge".into()));
+    assert_eq!(named("photocraft-cli.exe"), ("photocraft-2".into(), "Photocraft 2".into()));
+    assert_eq!(named("anicraft-cli.exe").0, "anicraft-2", "nor one that isn't installed");
+    assert_eq!(named("chroma-live.exe").0, "chroma-live-2", "nor one of an app's window");
+    assert_eq!(named("-cli.exe").0, "", "a file without a name has none to give");
+
+    let enabled = |panel: &Driver| !panel.node(Role::Button, "Add and turn on").is_disabled();
+    assert!(enabled(&panel));
+    for (id, why) in [("photocraft", "PhotoCraft has this name already"), ("chroma-live", "names ending in -live are for the apps' windows")] {
+        if let Some(Window::Custom(form)) = &mut panel.panel.window {
+            form.id = id.into();
+        }
+        panel.settle();
+        assert!(!enabled(&panel) && panel.has(Role::Label, why), "{id}: {:?}", panel.names());
+    }
+    // A custom app whose tool is gone is given its new one under the name it has.
+    let mut shared = lock(&panel.panel.shared);
+    let app = &mut shared.rows.iter_mut().find(|row| row.app.id == "photocraft").unwrap().app;
+    (app.origin, app.cli) = (Origin::Custom, None);
+    drop(shared);
+    if let Some(Window::Custom(form)) = &mut panel.panel.window {
+        form.id = "photocraft".into();
+    }
+    panel.settle();
+    assert!(enabled(&panel), "{:?}", panel.names());
 }
 
 /// A note that names many apps goes over several lines instead of past the window's edges.

@@ -1,21 +1,21 @@
 //! Adding a custom app: a fork or a build of one's own.
 
-use crate::app::Panel;
-use crate::forms::CustomForm;
+use crate::app::{Now, Panel};
+use crate::forms::{refused_id, CustomForm};
 use crate::jobs::Job;
 use crate::theme::th;
 use crate::widgets::{chosen_file, drop_zone, fold, modal, modal_head, window_field, window_foot, FootButton, Look, SMALL_SIZE, WINDOW_WIDTH};
-use crafthub::hub::{valid_id, AddOptions};
+use crafthub::hub::AddOptions;
 use crafthub::sync::lock;
 use eframe::egui::{self, Margin, RichText};
 
 impl Panel {
     /// Add a custom app: its command-line tool, dropped or chosen, then its names, filled in from
     /// the file. How to start it is folded away under More options.
-    pub fn custom_window(&self, ctx: &egui::Context, form: &mut CustomForm, busy: bool) -> bool {
+    pub fn custom_window(&self, ctx: &egui::Context, form: &mut CustomForm, now: &Now) -> bool {
         // A file dropped on the window is the app's command-line tool.
         if let Some(dropped) = ctx.input(|input| input.raw.dropped_files.first().and_then(|file| file.path.clone())) {
-            form.choose(&dropped);
+            form.choose(&dropped, &now.rows);
         }
         let hovering = ctx.input(|input| !input.raw.hovered_files.is_empty());
         let recognized = *lock(&form.recognized);
@@ -24,7 +24,7 @@ impl Panel {
             close |= modal_head(ui, None, &tr!("Add a custom app"), &tr!("A fork or your own build of an ArtCraft app."), true);
             if form.cli.is_empty() {
                 if drop_zone(ui, hovering) {
-                    form.pick();
+                    form.pick(&now.rows);
                 }
                 ui.add(
                     egui::Label::new(RichText::new(tr!("It's the file whose name ends in -cli, next to the app's main program.")).size(12.5).color(th().muted))
@@ -32,11 +32,12 @@ impl Panel {
                 );
             } else {
                 if chosen_file(ui, &form.cli, recognized) {
-                    form.pick();
+                    form.pick(&now.rows);
                 }
                 // Its names: side by side, or one over the other in a narrow window.
-                let hint = tr!("lowercase letters, numbers and dashes");
-                let hint_color = if form.id.is_empty() || valid_id(&form.id) { th().caption } else { th().red_text };
+                let refused = refused_id(&form.id, &now.rows).filter(|_| !form.id.is_empty());
+                let hint_color = if refused.is_none() { th().caption } else { th().red_text };
+                let hint = refused.unwrap_or_else(|| tr!("lowercase letters, numbers and dashes"));
                 if ui.available_width() < 440.0 {
                     window_field(ui, &tr!("Name"), &mut form.name, false, None);
                     window_field(ui, &tr!("Name the assistants see"), &mut form.id, true, Some((&hint, hint_color)));
@@ -82,8 +83,8 @@ impl Panel {
                     });
                 }
             }
-            let ready = !form.cli.is_empty() && valid_id(&form.id) && recognized != Some(false);
-            let add = FootButton::new(tr!("Add and turn on"), Look::Primary, &mut add).enabled(!busy && ready);
+            let ready = !form.cli.is_empty() && refused_id(&form.id, &now.rows).is_none() && recognized != Some(false);
+            let add = FootButton::new(tr!("Add and turn on"), Look::Primary, &mut add).enabled(!now.working() && ready);
             window_foot(ui, None, [add, FootButton::new(tr!("Cancel"), Look::Raised, &mut close)]);
         });
         if add {

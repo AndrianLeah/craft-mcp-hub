@@ -8,7 +8,7 @@ mod failure;
 mod files;
 mod uninstall;
 
-use crate::app::Panel;
+use crate::app::{Now, Panel};
 use crate::forms::{CustomForm, RootEdit};
 use crafthub::sync::lock;
 use crafthub::uninstall::Summary;
@@ -28,7 +28,8 @@ pub enum Window {
 
 impl Panel {
     /// The windows over the panel. The last one drawn is on top: what went wrong comes last.
-    pub fn windows(&mut self, ctx: &egui::Context, busy: bool) {
+    pub fn windows(&mut self, ctx: &egui::Context, now: &Now) {
+        let busy = now.working();
         let (diagnosis, uninstalling) = {
             let shared = lock(&self.shared);
             (shared.diagnosis.clone(), shared.uninstalling.clone())
@@ -44,7 +45,7 @@ impl Panel {
             let open = match &mut window {
                 Window::Files(edit) => self.files_window(ctx, edit, busy),
                 Window::AppFolders(folders) => self.app_folders_window(ctx, folders, busy),
-                Window::Custom(form) => self.custom_window(ctx, form, busy),
+                Window::Custom(form) => self.custom_window(ctx, form, now),
                 Window::Uninstall(summary, plan) => self.uninstall_window(ctx, summary, plan, busy),
             };
             if open {
