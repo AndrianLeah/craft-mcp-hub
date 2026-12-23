@@ -1,6 +1,6 @@
 //! How an app's command-line tool is started as a windowless MCP engine.
 
-use crate::proc;
+use crate::{paths, proc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -182,7 +182,7 @@ pub fn probe(cli: &[String]) -> Result<Profile, String> {
     let program = cli.first().ok_or("no program to start")?;
     let general = help(cli, &["--help"], HELP_WITHIN).text;
     if !lists_mcp(&general) {
-        let name = Path::new(program).file_name().map_or_else(|| program.clone(), |name| name.to_string_lossy().into_owned());
+        let name = paths::file_name(Path::new(program));
         return Err(format!("{name}'s help lists no `mcp` command, so it can't run as an MCP engine. Is it the app's command-line tool?"));
     }
     Ok(from_help(&format!("{general}\n{}", help(cli, &["mcp", "--help"], HELP_WITHIN).text)))

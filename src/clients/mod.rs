@@ -215,8 +215,7 @@ fn registration_for(servers: &Servers, app: &str, hub: &Path) -> Registration {
         return Registration::OursElsewhere(command.to_string());
     }
     let what = if command.is_empty() { server.get("url").and_then(Value::as_str).unwrap_or("another server") } else { command };
-    let name = Path::new(what).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| what.to_string());
-    Registration::Other(name)
+    Registration::Other(paths::file_name(Path::new(what)))
 }
 
 impl Client {

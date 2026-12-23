@@ -7,6 +7,7 @@
 //! only session with requests in flight. When it can't be told, the request is refused rather than
 //! put to a session it may not be for.
 
+use crate::paths;
 use serde_json::{json, Map, Value};
 use std::path::Path;
 
@@ -23,7 +24,7 @@ pub fn roots_list(folders: &[String]) -> Value {
     let roots: Vec<Value> = folders
         .iter()
         .map(|folder| {
-            let name = Path::new(folder).file_name().map_or_else(|| folder.clone(), |name| name.to_string_lossy().into_owned());
+            let name = paths::file_name(Path::new(folder));
             json!({ "uri": file_uri(folder), "name": name })
         })
         .collect();

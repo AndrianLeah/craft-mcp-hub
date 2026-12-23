@@ -26,8 +26,7 @@ fn unique(items: impl IntoIterator<Item = String>) -> Vec<String> {
 
 /// The names the command-line tool may have: `<binary>-cli`, also under the app's former ids.
 fn cli_names(app: &CatalogApp) -> Vec<String> {
-    let binary = if app.binary.is_empty() { app.id.clone() } else { app.binary.clone() };
-    unique(std::iter::once(binary).chain(app.former_ids.iter().cloned())).into_iter().map(|b| format!("{b}-cli")).collect()
+    unique(std::iter::once(app.binary_name().to_string()).chain(app.former_ids.iter().cloned())).into_iter().map(|b| format!("{b}-cli")).collect()
 }
 
 /// The names the app's install folder may have.
@@ -65,8 +64,7 @@ fn install_dirs(app: &CatalogApp) -> Vec<PathBuf> {
 #[cfg(all(unix, not(target_os = "macos")))]
 fn install_dirs(app: &CatalogApp) -> Vec<PathBuf> {
     let mut dirs = vec![paths::system_dir("/usr/bin"), paths::system_dir("/usr/local/bin"), paths::home_dir().join(".local/bin")];
-    let binary = if app.binary.is_empty() { app.id.clone() } else { app.binary.clone() };
-    for name in unique(std::iter::once(binary).chain(folder_names(app))) {
+    for name in unique(std::iter::once(app.binary_name().to_string()).chain(folder_names(app))) {
         dirs.push(paths::system_dir("/opt").join(&name));
         dirs.push(paths::system_dir("/opt").join(&name).join("bin"));
         dirs.push(paths::system_dir("/usr/lib").join(&name));

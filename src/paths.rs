@@ -221,6 +221,11 @@ pub fn file_stamp(file: &std::path::Path) -> Option<FileStamp> {
     Some((meta.modified().ok()?, meta.len()))
 }
 
+/// The name of a file or folder, to be read: the whole path when it has none, as a disk's root.
+pub fn file_name(path: &Path) -> String {
+    path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned())
+}
+
 pub fn exe_name(stem: &str) -> String {
     if cfg!(windows) {
         format!("{stem}.exe")
