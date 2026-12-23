@@ -44,7 +44,7 @@ use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Set to a file, it makes the test program the engine, which records its starts in that file.
 pub const RECORD_VAR: &str = "CRAFTHUB_E2E_ENGINE";
@@ -79,9 +79,24 @@ fn value_of<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
     args.iter().position(|arg| arg == flag).and_then(|i| args.get(i + 1)).map(String::as_str)
 }
 
+/// Asked for its help while there is a `hold` file beside it, this program says so in an `asked`
+/// file and answers once the first is gone, as a tool that is slow to start does.
+fn hold_help() {
+    let Ok(program) = std::env::current_exe() else { return };
+    let hold = program.with_extension("hold");
+    if hold.exists() {
+        let _ = std::fs::write(program.with_extension("asked"), "");
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while hold.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
 pub fn run(record: PathBuf) -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|arg| arg == "--help") {
+        hold_help();
         let link = if record.with_extension("agent-link").exists() { AGENT_LINK_HELP } else { "" };
         print!("{HELP}{link}");
         return ExitCode::SUCCESS;

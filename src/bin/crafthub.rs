@@ -2,7 +2,7 @@
 
 use clap::{Parser, Subcommand};
 use crafthub::clients::Snapshot;
-use crafthub::config::Config;
+use crafthub::config::{self, Config};
 use crafthub::control::{self, Occupant};
 use crafthub::hub::{self, AddOptions, App, Hub, Origin, StateKind};
 use crafthub::server::{self, ServerSpec};
@@ -500,7 +500,7 @@ fn root(id: &str, dirs: Vec<String>, anywhere: bool, save: Option<String>) -> bo
     }
     // Changing them: settings that can't be read are the reason, not a custom app missing from them.
     if !dirs.is_empty() || anywhere || save.is_some() {
-        if let Err(why) = Config::load().writable() {
+        if let Err(why) = config::ensure_writable() {
             eprintln!("{why}");
             return false;
         }

@@ -5,6 +5,7 @@ use crate::{files, paths};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// How many minutes an engine may sit with no session before its server stops it, unless the
@@ -18,10 +19,10 @@ pub const QUIET_STOP_MINUTES: f64 = 30.0;
 /// What an app's live server is called, after the app's id: `figcraft-live`.
 pub const LIVE_SUFFIX: &str = "-live";
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Config {
     /// Why the settings file couldn't be read, when it is there but isn't valid: the settings are
-    /// then empty, and nothing is saved over the file (see [`Config::save`]).
+    /// then empty, and nothing is saved over the file (see [`update`]).
     #[serde(skip)]
     pub unreadable: Option<String>,
     /// The AI clients apps are registered with, by id. Not set: Claude Code, as before clients
@@ -80,7 +81,7 @@ pub struct CustomClient {
 
 /// One app that has been set up. Everything but the port is optional: an app from the catalog is
 /// found on disk and started the way its built-in profile says.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AppConfig {
     pub port: u16,
     /// Display name, for an app the catalog doesn't know.
@@ -138,8 +139,11 @@ impl Config {
     /// The saved settings; empty when there are none yet, and also when the file can't be read,
     /// which `unreadable` then says.
     pub fn load() -> Config {
-        let file = paths::config_file();
-        match fs::read_to_string(&file) {
+        Config::load_from(&paths::config_file())
+    }
+
+    fn load_from(file: &Path) -> Config {
+        match fs::read_to_string(file) {
             Ok(text) => {
                 Config::parse(&text).unwrap_or_else(|why| Config { unreadable: Some(format!("{} can't be read: {why}", file.display())), ..Config::default() })
             }
@@ -167,22 +171,18 @@ impl Config {
     }
 
     /// Whether these settings may be written back: not when the file was there but couldn't be
-    /// read. What changes the settings asks first, so that it changes nothing else (a client's
-    /// file, a running server) before the settings refuse it.
-    pub fn writable(&self) -> Result<(), String> {
+    /// read, as writing these (empty) settings over it would lose every app, port, folder and
+    /// client it holds.
+    fn writable(&self) -> Result<(), String> {
         match &self.unreadable {
             Some(why) => Err(format!("{why}. Fix it, or move it away to start afresh: nothing was saved, so what it holds isn't lost.")),
             None => Ok(()),
         }
     }
 
-    /// Writes the settings. Refused when the file was there but couldn't be read: writing these
-    /// (empty) settings over it would lose every app, port, folder and client it holds.
-    pub fn save(&self) -> Result<(), String> {
-        self.writable()?;
-        let file = paths::config_file();
+    fn save_to(&self, file: &Path) -> Result<(), String> {
         let text = toml::to_string_pretty(self).map_err(|e| e.to_string())?;
-        files::write_atomic(&file, text.as_bytes()).map_err(|e| format!("cannot write {}: {e}", file.display()))
+        files::write_atomic(file, text.as_bytes()).map_err(|e| format!("cannot write {}: {e}", file.display()))
     }
 
     /// How long the app's engine may sit with no session before its server stops it: the app's own
@@ -201,9 +201,34 @@ impl Config {
     }
 }
 
-/// Held while the settings are read, changed and written back, so that the panel and a command
-/// changing them at the same moment don't undo each other's change.
-pub struct Lock(std::path::PathBuf);
+/// Changes the settings: the only way to. `change` gets them as they are now, and what it leaves is
+/// written; when it fails, or changes nothing, nothing is. The lock is held all along, so that the
+/// panel and a command changing them at the same moment don't undo each other's change: what takes
+/// long (a download, a tool's help) is done before, and `change` doesn't call this again.
+pub fn update<T>(change: impl FnOnce(&mut Config) -> Result<T, String>) -> Result<T, String> {
+    update_in(&paths::config_file(), &paths::config_lock(), change)
+}
+
+fn update_in<T>(file: &Path, lock: &Path, change: impl FnOnce(&mut Config) -> Result<T, String>) -> Result<T, String> {
+    let _lock = lock_file(lock)?;
+    let mut config = Config::load_from(file);
+    config.writable()?;
+    let before = config.clone();
+    let changed = change(&mut config)?;
+    if config != before {
+        config.save_to(file)?;
+    }
+    Ok(changed)
+}
+
+/// Whether [`update`] would be refused because the settings can't be read. What changes something
+/// else too (a client's file, a running server) asks before it does.
+pub fn ensure_writable() -> Result<(), String> {
+    Config::load().writable()
+}
+
+/// Held while the settings are read, changed and written back.
+struct Lock(PathBuf);
 
 impl Drop for Lock {
     fn drop(&mut self) {
@@ -213,11 +238,7 @@ impl Drop for Lock {
 
 /// Takes the settings' lock, waiting up to 10 seconds for whoever holds it. A lock older than 30
 /// seconds was left by a program that ended without letting it go, and is taken over.
-pub fn lock() -> Result<Lock, String> {
-    lock_file(&paths::config_lock())
-}
-
-fn lock_file(file: &std::path::Path) -> Result<Lock, String> {
+fn lock_file(file: &Path) -> Result<Lock, String> {
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     loop {
         match fs::OpenOptions::new().write(true).create_new(true).open(file) {
@@ -310,14 +331,56 @@ control = 7730
         // One bad value spoils the whole file: the settings are empty, and say why.
         let bad = Config::parse("[apps.photocraft]\nport = 70000\n");
         assert!(bad.is_err());
-        let config = Config { unreadable: Some("config.toml can't be read: port out of range".into()), ..Config::default() };
-        let refused = config.save().unwrap_err();
-        assert!(refused.contains("nothing was saved"), "{refused}");
-        // What changes the settings asks first, and hears the same.
-        assert_eq!(config.writable().unwrap_err(), refused);
+        in_a_folder("unreadable", |file, lock| {
+            let text = "[apps.photocraft]\nport = 70000\n";
+            fs::write(file, text).unwrap();
+            let refused = update_in(file, lock, |_| -> Result<(), String> { panic!("there is nothing to change") }).unwrap_err();
+            assert!(refused.contains("nothing was saved"), "{refused}");
+            assert_eq!(fs::read_to_string(file).unwrap(), text);
+            // What changes something else too asks first, and hears the same.
+            assert_eq!(Config::load_from(file).writable().unwrap_err(), refused);
+        });
         assert!(Config::default().writable().is_ok());
         // A byte order mark, as Notepad writes, is no reason to refuse it.
         assert_eq!(Config::parse("\u{feff}[apps.photocraft]\nport = 7801\n").unwrap().apps["photocraft"].port, 7801);
+    }
+
+    /// Runs a test on a settings file of its own, not made yet, and its lock.
+    fn in_a_folder(name: &str, test: impl FnOnce(&Path, &Path)) {
+        let dir = std::env::temp_dir().join(format!("crafthub-config-{name}-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        test(&dir.join("config.toml"), &dir.join("config.toml.lock"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_change_that_fails_or_changes_nothing_writes_nothing() {
+        in_a_folder("update", |file, lock| {
+            assert_eq!(update_in(file, lock, |config| Ok(config.apps.len())), Ok(0));
+            assert!(!file.exists(), "nothing to keep: no file");
+            // Written by hand, with a comment the hub doesn't keep when it writes.
+            let text = "# mine\ntheme = \"dark\"\n";
+            fs::write(file, text).unwrap();
+            let failed = update_in(file, lock, |config| {
+                config.theme = Some("light".into());
+                Err::<(), _>("no".to_string())
+            });
+            assert_eq!(failed, Err("no".to_string()));
+            update_in(file, lock, |config| {
+                config.theme = Some("dark".into());
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(fs::read_to_string(file).unwrap(), text);
+            assert!(!lock.exists(), "let go of when done");
+
+            update_in(file, lock, |config| {
+                config.theme = Some("light".into());
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(Config::load_from(file).theme.as_deref(), Some("light"));
+        });
     }
 
     #[test]

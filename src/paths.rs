@@ -96,7 +96,7 @@ pub fn config_file() -> PathBuf {
     own("config.toml")
 }
 
-/// The settings' lock (see `config::lock`).
+/// The settings' lock (see `config::update`).
 pub fn config_lock() -> PathBuf {
     own("config.toml.lock")
 }

@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 pub const ALL: &[Test] = &[
     ("settings_that_cant_be_read_are_never_changed", settings_that_cant_be_read_are_never_changed),
     ("checks_that_nothing_started_ask_the_hub", checks_that_nothing_started_ask_the_hub),
+    ("changes_made_at_the_same_time_are_all_kept", changes_made_at_the_same_time_are_all_kept),
     ("a_folder_saved_by_an_older_hub_is_still_given_and_then_written_anew", a_folder_saved_by_an_older_hub_is_still_given_and_then_written_anew),
     ("root_refuses_folders_the_engine_cant_take", root_refuses_folders_the_engine_cant_take),
     ("a_folder_given_from_where_the_command_runs_is_kept_whole", a_folder_given_from_where_the_command_runs_is_kept_whole),
@@ -162,7 +163,7 @@ fn settings_that_cant_be_read_are_never_changed() {
     let other = hub.user.join("other-client").join("mcp.json");
     fs::create_dir_all(other.parent().unwrap()).unwrap();
     let (moved, added) = (free_port().to_string(), free_port().to_string());
-    let commands: [&[&str]; 10] = [
+    let commands: [&[&str]; 12] = [
         &["on", "fake"],
         &["port", "fake", &moved],
         &["remove", "fake"],
@@ -173,6 +174,8 @@ fn settings_that_cant_be_read_are_never_changed() {
         &["add", "fake2", "--cli", arg(hub.engine()), "--port", &added, "--off"],
         &["add", "fake", "--cli", arg(hub.engine()), "--off"],
         &["root", "fake", arg(&docs)],
+        &["app-folders", "add", arg(&docs)],
+        &["app-folders", "remove", arg(&docs)],
     ];
     for args in commands {
         let command = args.join(" ");
@@ -207,6 +210,43 @@ fn checks_that_nothing_started_ask_the_hub() {
         }
     }
     assert!(wrong.is_empty(), "these tell whether a server started by whether its port is free; ask `hub.server_started_on(port)`:\n{}", wrong.join("\n"));
+}
+
+/// Two programs (the panel, a command, two assistants) changing the settings at the same moment
+/// each keep the other's change, even when one of them read them long before it wrote.
+fn changes_made_at_the_same_time_are_all_kept() {
+    let hub = TestHub::new("changes_made_at_the_same_time_are_all_kept");
+    let folders: Vec<PathBuf> = (0..6).map(|n| hub.user.join(format!("Apps {n}"))).collect();
+    thread::scope(|scope| {
+        for folder in &folders {
+            fs::create_dir_all(folder).unwrap();
+            scope.spawn(|| hub.run(&["app-folders", "add", arg(folder)]));
+        }
+    });
+    let kept = settings(&hub)["app_folders"].as_array().cloned().unwrap_or_default();
+    for folder in &folders {
+        assert!(kept.contains(&toml::Value::String(arg(folder).to_string())), "{} is lost: {kept:?}", folder.display());
+    }
+
+    // An app is added again with another program, whose help is slow to come. The folders chosen
+    // for the app meanwhile are still its folders.
+    hub.add_app("fake");
+    let program = hub.user.join("Newer").join(crafthub::paths::exe_name("newer"));
+    fs::create_dir_all(program.parent().unwrap()).unwrap();
+    place_engine(&hub, &program);
+    let docs = hub.user.join("Docs");
+    fs::create_dir_all(&docs).unwrap();
+    let hold = program.with_extension("hold");
+    fs::write(&hold, "").unwrap();
+    thread::scope(|scope| {
+        scope.spawn(|| hub.run(&["add", "fake", "--cli", arg(&program), "--off"]));
+        wait_for("the tool to be asked for its help", || program.with_extension("asked").exists().then_some(()));
+        hub.run(&["root", "fake", arg(&docs)]);
+        fs::remove_file(&hold).unwrap();
+    });
+    let fake = app_settings(&hub, "fake");
+    assert_eq!(fake["cli"], toml::Value::Array(vec![arg(&program).into()]), "{fake}");
+    assert_eq!(fake.get("roots"), Some(&toml::Value::Array(vec![arg(&docs).into()])), "{fake}");
 }
 
 // ---------------------------------------------------------------- folders

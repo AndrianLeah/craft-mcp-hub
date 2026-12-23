@@ -327,22 +327,8 @@ pub(super) fn run(job: Job, shared: &Mutex<Shared>, ctx: &egui::Context) {
             });
             (done, tr!("The folders couldn't be kept."))
         }
-        Job::SetLanguage(code) => {
-            let saved = crafthub::config::lock().and_then(|_lock| {
-                let mut config = Config::load();
-                config.language = Some(code);
-                config.save()
-            });
-            (saved.map(|()| None), tr!("The language couldn't be kept for next time."))
-        }
-        Job::SetTheme(theme) => {
-            let saved = crafthub::config::lock().and_then(|_lock| {
-                let mut config = Config::load();
-                config.theme = theme;
-                config.save()
-            });
-            (saved.map(|()| None), tr!("The theme couldn't be kept for next time."))
-        }
+        Job::SetLanguage(code) => (hub::set_language(&code).map(|()| None), tr!("The language couldn't be kept for next time.")),
+        Job::SetTheme(theme) => (hub::set_theme(theme.as_deref()).map(|()| None), tr!("The theme couldn't be kept for next time.")),
         Job::Uninstall => unreachable!("handled above"),
         Job::SetClient(id, on) => {
             let client = clients::get(id);

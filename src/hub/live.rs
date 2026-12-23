@@ -46,45 +46,40 @@ pub(super) fn preferred_live_ports(base_port: u16) -> (Option<u16>, Option<u16>)
 /// Gives an app's live server its ports, keeping the ones it has unless others are asked for. The
 /// app must have been added. Returns the live server.
 pub(super) fn set_up_live(base: &str, port: Option<u16>, control: Option<u16>) -> Result<App, String> {
-    let lock = config::lock()?;
-    let hub = Hub::load();
-    let app = hub.app(base).ok_or_else(|| unknown(base))?;
+    let app = Hub::load().app(base).ok_or_else(|| unknown(base))?;
     if !app.drives_window() {
         return Err(cannot_go_live(&app));
     }
     let id = live_id(base);
-    let mut config = hub.config;
-    let saved = config.apps.get(base).ok_or_else(|| format!("{base} has not been added yet: `crafthub add {base}`."))?;
-    let had = saved.live;
-    let (preferred_port, preferred_control) = preferred_live_ports(saved.port);
-    let port = match port.or(had.map(|live| live.port)) {
-        Some(port) => port,
-        None => free_port(&config, preferred_port.filter(|port| !control::port_in_use(*port))),
-    };
-    if let Some(conflict) = port_taken(&config, &id, port) {
-        return Err(conflict.into());
-    }
-    // Given out before the control port is chosen, so that the two can't be the same.
-    let keep = |config: &mut Config, live: LiveConfig| {
-        if let Some(saved) = config.apps.get_mut(base) {
-            saved.live = Some(live);
+    config::update(|config| {
+        let saved = config.apps.get(base).ok_or_else(|| format!("{base} has not been added yet: `crafthub add {base}`."))?;
+        let had = saved.live;
+        let (preferred_port, preferred_control) = preferred_live_ports(saved.port);
+        let port = match port.or(had.map(|live| live.port)) {
+            Some(port) => port,
+            None => free_port(config, preferred_port.filter(|port| !control::port_in_use(*port))),
+        };
+        if let Some(conflict) = port_taken(config, &id, port) {
+            return Err(conflict.into());
         }
-    };
-    keep(&mut config, LiveConfig { port, control: had.map_or(0, |live| live.control) });
-    let control = match control.or(had.map(|live| live.control)) {
-        Some(control) => control,
-        // The desktop app may already be open on that port: being in use doesn't rule it out.
-        None => free_port(&config, preferred_control),
-    };
-    if let Some(conflict) = port_taken(&config, &format!("{id} control"), control) {
-        return Err(conflict.into());
-    }
-    let live = LiveConfig { port, control };
-    keep(&mut config, live);
-    if had != Some(live) {
-        config.save()?;
-    }
-    drop(lock);
+        // Given out before the control port is chosen, so that the two can't be the same.
+        let keep = |config: &mut Config, live: LiveConfig| {
+            if let Some(saved) = config.apps.get_mut(base) {
+                saved.live = Some(live);
+            }
+        };
+        keep(config, LiveConfig { port, control: had.map_or(0, |live| live.control) });
+        let control = match control.or(had.map(|live| live.control)) {
+            Some(control) => control,
+            // The desktop app may already be open on that port: being in use doesn't rule it out.
+            None => free_port(config, preferred_control),
+        };
+        if let Some(conflict) = port_taken(config, &format!("{id} control"), control) {
+            return Err(conflict.into());
+        }
+        keep(config, LiveConfig { port, control });
+        Ok(())
+    })?;
     Hub::load().app(&id).ok_or_else(|| unknown(&id))
 }
 
@@ -115,7 +110,7 @@ pub fn live_base(id: &str) -> Option<String> {
 /// attaches to. `id` is the app or its live server. The live server is set up if it wasn't, but
 /// not turned on.
 pub fn set_control(id: &str, port: u16) -> Result<(), String> {
-    Config::load().writable()?;
+    config::ensure_writable()?;
     let base = live_base(id).unwrap_or_else(|| id.to_string());
     let app = Hub::load().app(&base).ok_or_else(|| unknown(&base))?;
     if !app.drives_window() {

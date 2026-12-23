@@ -8,6 +8,7 @@
 - **Uninstalling leaves nothing behind.** `~/.crafthub/tool-help.json`, new in 1.2.0, was missing from what the uninstaller deletes, so the hub's folder stayed.
 - **An app is asked on its own server only.** With settings changed by hand so that an app had a port another app's server uses, `crafthub check` said the app answered, with the other's tools, `crafthub close-library` closed the other's library, and `crafthub restart all` reported it as failed. They look at whose server is there now, and `check` and `close-library` say what has the port; for a program that never answers they say so in seconds, not half a minute.
 - **A failed check shows what the engine said.** In the panel, an engine that refused to start, or whose last lines had the word *refused* in them, showed as "refused the hub's token". It shows its own words now.
+- **Two changes to the settings at once are both kept.** `crafthub app-folders add` twice at the same moment, as an assistant may run it, kept one folder and said both were added; and folders chosen for an app while it was being added again, which can take a while, were put back to the ones of before.
 
 ## 1.2.2
 

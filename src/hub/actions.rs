@@ -33,7 +33,7 @@ pub fn valid_id(id: &str) -> bool {
 
 /// Adds an app to the hub: gives it a port and works out how to start it. It is not turned on.
 pub fn add(id: &str, options: AddOptions) -> Result<App, String> {
-    Config::load().writable()?;
+    config::ensure_writable()?;
     if !valid_id(id) {
         return Err(format!("`{id}` can't be an app id: use lowercase letters, digits and dashes."));
     }
@@ -42,74 +42,74 @@ pub fn add(id: &str, options: AddOptions) -> Result<App, String> {
     }
     let hub = Hub::load();
     let listed = hub.catalog.get(id).cloned();
-    let mut saved = hub.config.apps.get(id).cloned().unwrap_or_default();
+    let read = hub.config.apps.get(id).cloned().unwrap_or_default();
     let mut profile = profiles::builtin(id).cloned().unwrap_or_default();
 
-    let cli = match &options.cli {
-        Some(path) => {
-            if !Path::new(path).is_file() {
-                return Err(format!("There is no file at {path}."));
-            }
-            // Kept as a full path: the server starts it from another folder.
-            saved.cli = vec![absolute(path)];
-            // A catalog app installed somewhere unusual keeps its own profile.
-            saved.custom = listed.is_none();
-            saved.cli.clone()
-        }
-        None if !saved.cli.is_empty() => saved.cli.clone(),
-        None => match &listed {
-            Some(listed) => ensure_cli(listed)?,
-            None => return Err(unknown(id)),
-        },
+    let given = match &options.cli {
+        Some(path) if !Path::new(path).is_file() => return Err(format!("There is no file at {path}.")),
+        // Kept as a full path: the server starts it from another folder.
+        given => given.as_deref().map(|path| vec![absolute(path)]),
     };
-    if let Some(name) = options.name {
-        saved.name = Some(name);
-    }
-    if let Some(desktop) = options.desktop {
-        if !Path::new(&desktop).is_file() {
-            return Err(format!("There is no file at {desktop}."));
-        }
-        saved.desktop = Some(absolute(&desktop));
-    }
+    let cli = match (&given, &listed) {
+        (Some(cli), _) => cli.clone(),
+        (None, _) if !read.cli.is_empty() => read.cli.clone(),
+        (None, Some(listed)) => ensure_cli(listed)?,
+        (None, None) => return Err(unknown(id)),
+    };
+    // A catalog app installed somewhere unusual keeps its own profile.
+    let custom = if given.is_some() { listed.is_none() } else { read.custom };
+    let desktop = match &options.desktop {
+        Some(path) if !Path::new(path).is_file() => return Err(format!("There is no file at {path}.")),
+        desktop => desktop.as_deref().map(absolute),
+    };
 
     // A custom app, or one whose profile isn't verified, is started the way a known app is
     // (--like) or the way its own help suggests.
-    if started_as_saved(id, &saved) {
+    let mut start = None;
+    let mut settings = None;
+    if started_as_saved(id, custom) {
         let default_port = profile.port;
         profile = match &options.like {
             Some(like) => profiles::builtin(like).filter(|p| !p.probe).ok_or_else(|| format!("`{like}` has no verified profile to copy."))?.clone(),
             None => profiles::probe(&cli)?,
         };
         profile.port = default_port;
-        saved.start = Start::of(&profile);
-        if profile.library && saved.settings.is_none() {
-            saved.settings = Some(vec![saved.name.clone().or_else(|| listed.as_ref().map(|l| l.name.clone())).unwrap_or_else(|| id.to_string())]);
+        start = Some(Start::of(&profile));
+        if profile.library {
+            let name = options.name.clone().or_else(|| read.name.clone()).or_else(|| listed.map(|listed| listed.name));
+            settings = Some(vec![name.unwrap_or_else(|| id.to_string())]);
         }
     } else if options.like.is_some() {
         return Err(format!(
             "The hub knows how to start {id}, so it can't be started like another app. A build of your own is added under an id of its own: `crafthub add my-{id} --cli <path> --like {id}`."
         ));
     }
-    if !options.settings.is_empty() {
-        saved.settings = Some(options.settings.clone());
-    }
 
-    // The settings as they are now, under the lock: a download above may have taken minutes, and
-    // the panel or another command may have changed them meanwhile.
-    let _lock = config::lock()?;
-    let mut config = Config::load();
-    let wanted = options.port.or((saved.port != 0).then_some(saved.port));
-    saved.port = match wanted {
-        Some(port) => {
-            if let Some(conflict) = port_conflict(&config, id, port) {
-                return Err(conflict.into());
-            }
-            port
+    config::update(|config| {
+        // The app's settings as they are now, with only what was worked out here changed: a
+        // download or a slow tool above may have taken minutes, and the panel or another command
+        // may have changed its folders meanwhile.
+        let mut saved = config.apps.get(id).cloned().unwrap_or(read);
+        if let Some(given) = given {
+            saved.cli = given;
         }
-        None => free_port(&config, if saved.custom { None } else { profile.port }),
-    };
-    config.apps.insert(id.to_string(), saved);
-    config.save()?;
+        saved.custom = custom;
+        saved.name = options.name.or(saved.name);
+        saved.desktop = desktop.or(saved.desktop);
+        saved.start = start.unwrap_or(saved.start);
+        saved.settings = if options.settings.is_empty() { saved.settings.or(settings) } else { Some(options.settings) };
+        saved.port = match options.port.or((saved.port != 0).then_some(saved.port)) {
+            Some(port) => {
+                if let Some(conflict) = port_conflict(config, id, port) {
+                    return Err(conflict.into());
+                }
+                port
+            }
+            None => free_port(config, if custom { None } else { profile.port }),
+        };
+        config.apps.insert(id.to_string(), saved);
+        Ok(())
+    })?;
     Hub::load().app(id).ok_or_else(|| unknown(id))
 }
 
@@ -214,7 +214,7 @@ pub(super) fn start_server(app: &App) -> Result<(), String> {
 /// Turns an app on: adds it if needed, registers it with the client, starts its server. For an
 /// app's live server the app is added too (not turned on), and the live server given its ports.
 pub fn turn_on(id: &str) -> Result<(), String> {
-    Config::load().writable()?;
+    config::ensure_writable()?;
     let app = Hub::load().app(id).ok_or_else(|| unknown(id))?;
     let app = match &app.live {
         Some(live) => {
@@ -293,19 +293,17 @@ pub fn turn_off(id: &str) -> Result<(), String> {
 
 /// Starts registering apps with a client, beginning with the ones that are on. Returns their ids.
 pub fn enable_client(id: &str) -> Result<Vec<String>, String> {
-    Config::load().writable()?;
+    config::ensure_writable()?;
     let client = clients::get(id).ok_or_else(|| unknown_client(id))?;
     let on: Vec<String> = Hub::load().apps().into_iter().filter(|app| clients::registered_anywhere(&app.id)).map(|app| app.id).collect();
-    {
-        let _lock = config::lock()?;
-        let mut config = Config::load();
-        let mut ids: Vec<String> = clients::enabled(&config).iter().map(|c| c.id.to_string()).collect();
+    config::update(|config| {
+        let mut ids: Vec<String> = clients::enabled(config).iter().map(|c| c.id.to_string()).collect();
         if !ids.iter().any(|enabled| enabled == id) {
             ids.push(id.to_string());
         }
         config.clients = Some(ids);
-        config.save()?;
-    }
+        Ok(())
+    })?;
     client.register(&on.iter().map(String::as_str).collect::<Vec<_>>())?;
     Ok(on)
 }
@@ -313,17 +311,15 @@ pub fn enable_client(id: &str) -> Result<Vec<String>, String> {
 /// Stops registering apps with a client and takes ours out of it. Servers of apps that are then
 /// registered nowhere are stopped.
 pub fn disable_client(id: &str) -> Result<(), String> {
-    Config::load().writable()?;
+    config::ensure_writable()?;
     let client = clients::get(id).ok_or_else(|| unknown_client(id))?;
     let hub = Hub::load();
     let apps = hub.apps();
     let removed = client.unregister(&apps.iter().map(|app| app.id.as_str()).collect::<Vec<_>>());
-    {
-        let _lock = config::lock()?;
-        let mut config = Config::load();
-        config.clients = Some(clients::enabled(&config).iter().map(|c| c.id.to_string()).filter(|enabled| enabled != id).collect());
-        config.save()?;
-    }
+    config::update(|config| {
+        config.clients = Some(clients::enabled(config).iter().map(|c| c.id.to_string()).filter(|enabled| enabled != id).collect());
+        Ok(())
+    })?;
     for app in apps.iter().filter(|app| app.port != 0 && !clients::registered_anywhere(&app.id)) {
         control::shutdown(&app.id, app.port);
     }
@@ -347,7 +343,7 @@ pub struct ClientOptions {
 /// Describes an AI client to the hub, so it can register apps with it like the built-in ones.
 /// The client is not enabled yet.
 pub fn add_client(id: &str, options: ClientOptions) -> Result<(), String> {
-    Config::load().writable()?;
+    config::ensure_writable()?;
     if !valid_id(id) {
         return Err(format!("`{id}` can't be a client id: use lowercase letters, digits and dashes."));
     }
@@ -376,23 +372,23 @@ pub fn add_client(id: &str, options: ClientOptions) -> Result<(), String> {
         typed: options.typed,
         restart: options.restart,
     };
-    let _lock = config::lock()?;
-    let mut config = Config::load();
-    config.custom_clients.insert(id.to_string(), described);
-    // It must be a file the hub can read, or registering the first app would fail later.
-    let readable = clients::all_in(&config).into_iter().find(|client| client.id == id).is_some_and(|client| client.registered().is_some());
-    if !readable {
-        return Err(format!(
-            "{} could not be read as {format}, so the hub can't edit it. Add the servers by hand instead: `crafthub snippet` prints them.",
-            file.display()
-        ));
-    }
-    config.save()
+    config::update(|config| {
+        config.custom_clients.insert(id.to_string(), described);
+        // It must be a file the hub can read, or registering the first app would fail later.
+        let readable = clients::all_in(config).into_iter().find(|client| client.id == id).is_some_and(|client| client.registered().is_some());
+        if !readable {
+            return Err(format!(
+                "{} could not be read as {format}, so the hub can't edit it. Add the servers by hand instead: `crafthub snippet` prints them.",
+                file.display()
+            ));
+        }
+        Ok(())
+    })
 }
 
 /// Forgets a client that was described to the hub, taking the hub's servers out of it first.
 pub fn remove_client(id: &str) -> Result<(), String> {
-    Config::load().writable()?;
+    config::ensure_writable()?;
     if clients::is_built_in(id) {
         return Err(format!("`{id}` is built in and can't be removed: `crafthub clients off {id}` disables it."));
     }
@@ -400,10 +396,10 @@ pub fn remove_client(id: &str) -> Result<(), String> {
         return Err(unknown_client(id));
     }
     disable_client(id)?;
-    let _lock = config::lock()?;
-    let mut config = Config::load();
-    config.custom_clients.remove(id);
-    config.save()
+    config::update(|config| {
+        config.custom_clients.remove(id);
+        Ok(())
+    })
 }
 
 pub(super) fn unknown_client(id: &str) -> String {
@@ -426,16 +422,15 @@ pub(super) fn was_running(app: &App) -> bool {
 }
 
 pub(super) fn edit(id: &str, change: impl FnOnce(&mut AppConfig)) -> Result<(), String> {
-    let _lock = config::lock()?;
-    let mut config = Config::load();
-    let saved = config.apps.get_mut(id).ok_or_else(|| format!("{id} has not been added yet: `crafthub add {id}`."))?;
-    change(saved);
-    config.save()
+    config::update(|config| {
+        change(config.apps.get_mut(id).ok_or_else(|| format!("{id} has not been added yet: `crafthub add {id}`."))?);
+        Ok(())
+    })
 }
 
 /// Moves an app's server to another port. Client sessions follow: they look the port up each time.
 pub fn set_port(id: &str, port: u16) -> Result<(), String> {
-    Config::load().writable()?;
+    config::ensure_writable()?;
     let app = Hub::load().app(id).ok_or_else(|| unknown(id))?;
     if app.port == port && app.configured {
         return Ok(());
@@ -470,7 +465,7 @@ pub fn set_port(id: &str, port: u16) -> Result<(), String> {
 /// an engine that saves into one folder only, `save` is that folder (`None` keeps the one chosen
 /// before): one of the folders, or with any file, any folder.
 pub fn set_roots(id: &str, dirs: &[String], save: Option<&str>) -> Result<(), String> {
-    Config::load().writable()?;
+    config::ensure_writable()?;
     // A live server opens the desktop app with its app's folders.
     if let Some(base) = live_base(id) {
         return set_roots(&base, dirs, save);
@@ -522,7 +517,7 @@ pub fn set_roots(id: &str, dirs: &[String], save: Option<&str>) -> Result<(), St
 /// Forgets an app: turns it and its live server off and drops its settings. For a live server,
 /// only the live server is turned off and forgotten.
 pub fn remove(id: &str) -> Result<(), String> {
-    Config::load().writable()?;
+    config::ensure_writable()?;
     // A client whose file can't be read doesn't keep the app in the hub: it is said afterwards.
     let mut left = Vec::new();
     if let Some(base) = live_base(id) {
@@ -538,10 +533,10 @@ pub fn remove(id: &str) -> Result<(), String> {
     // What its live server kept: the control token it shares with the app, and its tools.
     let _ = std::fs::remove_file(live_token_file(id));
     let _ = std::fs::remove_file(live_cache_file(id));
-    let _lock = config::lock()?;
-    let mut config = Config::load();
-    config.apps.remove(id);
-    config.save()?;
+    config::update(|config| {
+        config.apps.remove(id);
+        Ok(())
+    })?;
     removed_but(id, &left)
 }
 
@@ -570,6 +565,22 @@ pub fn check(id: &str) -> Result<CheckOk, CheckError> {
 pub fn close_library(id: &str) -> Result<(), String> {
     let app = Hub::load().app(id).ok_or_else(|| unknown(id))?;
     control::close_library(&app.id, app.port)
+}
+
+/// Keeps the control panel's language, by its code.
+pub fn set_language(code: &str) -> Result<(), String> {
+    config::update(|config| {
+        config.language = Some(code.to_string());
+        Ok(())
+    })
+}
+
+/// Keeps the control panel's theme: `light`, `dark` or, for `None`, the system's.
+pub fn set_theme(theme: Option<&str>) -> Result<(), String> {
+    config::update(|config| {
+        config.theme = theme.map(str::to_string);
+        Ok(())
+    })
 }
 
 /// Adds and turns on every installed app that isn't in the hub yet.

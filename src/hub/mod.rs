@@ -383,7 +383,7 @@ impl Hub {
         let mut profile = profiles::builtin(id).cloned().unwrap_or_default();
         if let Some(saved) = saved {
             profile.settings = saved.settings.clone().unwrap_or(profile.settings);
-            if started_as_saved(id, saved) {
+            if started_as_saved(id, saved.custom) {
                 saved.start.clone().apply(&mut profile);
             }
         }
@@ -442,11 +442,11 @@ impl Hub {
     }
 }
 
-/// Whether the app is started as its settings say, rather than by the hub's own profile. How to
-/// start it was saved when it was worked out from its tool's help: once the hub has a verified
-/// profile for the app, that one knows it better.
-fn started_as_saved(id: &str, saved: &AppConfig) -> bool {
-    saved.custom || profiles::builtin(id).is_none_or(|builtin| builtin.probe)
+/// Whether an app (a `custom` one or not) is started as its settings say, rather than by the hub's
+/// own profile. How to start it was saved when it was worked out from its tool's help: once the hub
+/// has a verified profile for the app, that one knows it better.
+fn started_as_saved(id: &str, custom: bool) -> bool {
+    custom || profiles::builtin(id).is_none_or(|builtin| builtin.probe)
 }
 
 /// Asks these apps' tools for the agent link, side by side: the ones whose help hasn't been read
