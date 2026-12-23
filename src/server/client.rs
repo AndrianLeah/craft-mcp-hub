@@ -230,6 +230,13 @@ impl Client {
         new
     }
 
+    /// As [`Client::works_in`], for a session whose connection was cut: it counts as at work there still,
+    /// so another isn't given that engine to stop.
+    pub(super) fn back_at_work(&self, workspace: &str, generation: u64) {
+        self.works_in(workspace, generation);
+        *lock(&self.last_work) = Some(Instant::now());
+    }
+
     /// The start of a workspace's engine that the session has something on, until it has heard that
     /// it is gone or said that it is done. 0, which is no start, when it went before this connection.
     pub(super) fn start_in(&self, workspace: &str) -> Option<u64> {

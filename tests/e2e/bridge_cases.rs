@@ -2,7 +2,7 @@
 //! its session goes on.
 
 use crate::scenarios::Test;
-use crate::support::{arg, kill_hard, listed, log, servers_in, use_test_client, wait_for, Program, Session, TestHub};
+use crate::support::{arg, kill_hard, listed, log, servers_in, text, use_test_client, wait_for, Program, Session, TestHub};
 use serde_json::{json, Value};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -307,6 +307,10 @@ fn a_connection_lost_to_a_server_that_goes_on_costs_a_session_nothing() {
     let pid = |result: &Value| result["structuredContent"]["pid"].clone();
     let shared = pid(&a.tool("echo", json!({ "text": "shared" })));
     between.cut();
+    // It still counts as using the engine, though it asks nothing: another can't have that stopped.
+    wait_for("the bridge to be back", || log(&hub, "fake-client").contains("Reconnected to the server").then_some(()));
+    let released = other.tool("app_release", json!({}));
+    assert!(text(&released).contains("client-a also used fake recently"), "{released}");
     let back = echo_once_back(&mut a);
     assert_eq!((back["isError"] == true, pid(&back)), (false, shared.clone()), "{back}");
 

@@ -481,6 +481,9 @@ fn a_session_back_on_the_same_server_has_lost_nothing() {
     back.call("hub/workspace", on_shared);
     let mut other = Connected::to(&hub, port);
     hub.wait_for_server(port, "the sessions before to have left", |status| status["sessions"] == 2);
+    // It is at work there as before: the other is told so first.
+    let told = other.echo();
+    assert!(told["content"][0]["text"].as_str().is_some_and(|text| text.starts_with("Another AI session (client) is working")), "{told}");
     other.tool("leave", json!({}));
     drop(other);
     hub.wait_for_server(port, "the engine and the session that sent it away to go", |status| status["sessions"] == 1 && status["engine"]["state"] == "idle");

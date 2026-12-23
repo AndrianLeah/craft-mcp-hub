@@ -152,7 +152,7 @@ impl Server {
             if name != SHARED {
                 self.rejoin_private(client, name, same_server, start);
             } else if let Some(start) = start {
-                client.works_in(SHARED, start);
+                client.back_at_work(SHARED, start);
             } else if instance.is_some() && !same_server {
                 let app = &self.common.spec.app;
                 client.lost(SHARED, format!("The {app} server restarted: the documents that were open in its engine are gone. Send the call again to go on."));
@@ -176,7 +176,7 @@ impl Server {
                 let happened = match (same_server, started) {
                     (true, false) => {
                         if let Some(start) = start {
-                            client.works_in(name, start);
+                            client.back_at_work(name, start);
                         }
                         return;
                     }
