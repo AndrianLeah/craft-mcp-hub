@@ -471,21 +471,6 @@ mod tests {
     use serde_json::{json, Value};
 
     #[test]
-    fn a_live_token_is_made_once_and_kept() {
-        let dir = std::env::temp_dir().join(format!("crafthub-live-token-test-{}", std::process::id()));
-        let file = dir.join("filmcraft.token");
-        let first = token_in(&file).expect("a token is made");
-        assert!(first.len() == 64 && first.bytes().all(|b| b.is_ascii_hexdigit()), "{first}");
-        assert_eq!(token_in(&file).as_deref(), Some(first.as_str()), "the same one the next time");
-        // One cut short is replaced.
-        std::fs::write(&file, "abc").unwrap();
-        let again = token_in(&file).expect("a token is made");
-        assert_ne!(again, first);
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), again);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn app_ids_are_plain() {
         assert!(valid_id("chromaforge"));
         assert!(valid_id("craft-anything"));

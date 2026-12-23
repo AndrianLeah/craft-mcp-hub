@@ -6,7 +6,7 @@ use crafthub::config::Config;
 use crafthub::control::{self, Probe};
 use crafthub::hub::{self, AddOptions, App, Hub, Origin, StateKind};
 use crafthub::server::{self, ServerSpec};
-use crafthub::{catalog, clients, doctor, guide, linuxapp, logger, macapp, paths, shim, uninstall, update_check};
+use crafthub::{catalog, clients, doctor, guide, linuxapp, logger, macapp, paths, shim, token, uninstall, update_check};
 use serde_json::json;
 use std::process::ExitCode;
 
@@ -238,7 +238,14 @@ fn main() -> ExitCode {
         Command::Uninstall { yes } => uninstall_hub(yes),
         Command::UpdateCheck => update_check_now(),
         Command::InstallApp { link } => install_app(link.as_deref()),
-        Command::Connect { id } => return ExitCode::from(shim::run(&id) as u8),
+        Command::Connect { id } => {
+            // Without the token no server would take the session, and say why.
+            if let Err(why) = token::load() {
+                eprintln!("crafthub {id}: {why}");
+                return ExitCode::FAILURE;
+            }
+            return ExitCode::from(shim::run(&id) as u8);
+        }
         Command::Serve { id } => return ExitCode::from(serve(&id) as u8),
     };
     if ok {
@@ -794,6 +801,11 @@ fn panel() -> bool {
 
 fn serve(id: &str) -> i32 {
     let log = logger::Logger::new(id);
+    if let Err(why) = token::load() {
+        log.write(&why);
+        eprintln!("crafthub {id}: {why}");
+        return 2;
+    }
     // The tool is the app's, for its live server too.
     let base = hub::live_base(id).unwrap_or_else(|| id.to_string());
     // A tool the hub fetched that has gone missing is fetched again before anything starts. One that

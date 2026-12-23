@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 pub const ALL: &[Test] = &[
     ("a_token_file_left_empty_is_replaced_and_everything_connects", a_token_file_left_empty_is_replaced_and_everything_connects),
     ("a_token_file_cut_short_is_replaced_and_everything_connects", a_token_file_cut_short_is_replaced_and_everything_connects),
+    ("a_token_that_cant_be_kept_is_said_and_nothing_waits_for_it", a_token_that_cant_be_kept_is_said_and_nothing_waits_for_it),
     ("bridges_that_start_together_on_a_broken_token_file_all_connect", bridges_that_start_together_on_a_broken_token_file_all_connect),
     ("a_request_cancelled_before_a_restart_gets_no_answer", a_request_cancelled_before_a_restart_gets_no_answer),
     ("an_engines_answer_to_a_cancelled_request_reaches_nobody", an_engines_answer_to_a_cancelled_request_reaches_nobody),
@@ -206,6 +207,23 @@ fn bridges_that_start_together_on_a_broken_token_file_all_connect() {
             let init = session.call("initialize", initialize_request(json!(1), app)["params"].clone());
             assert!(init.get("result").is_some(), "round {round}, {app}: {init}");
         }
+    }
+}
+
+/// The hub's folder can't be written (a full disk, a drive that has gone), and something listens on
+/// an app's port: whatever asks it who it is needs the token, and used to wait for it for good.
+fn a_token_that_cant_be_kept_is_said_and_nothing_waits_for_it() {
+    let hub = TestHub::new("a_token_that_cant_be_kept_is_said_and_nothing_waits_for_it");
+    let port = hub.add_app("fake");
+    // A folder in its place can be neither read nor replaced.
+    let _ = fs::remove_file(hub.home.join("token"));
+    fs::create_dir(hub.home.join("token")).unwrap();
+    let _listening = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+    let listed = hub.run(&["list"]);
+    assert!(listed.contains("fake"), "{listed}");
+    for args in [["connect", "fake"], ["serve", "fake"]] {
+        let said = hub.run_failing(&args);
+        assert!(said.contains("cannot keep a token in"), "{args:?}: {said}");
     }
 }
 

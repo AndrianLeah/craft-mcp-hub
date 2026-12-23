@@ -191,7 +191,6 @@ fn settings_that_cant_be_read_are_never_changed() {
         let said = hub.run_failing(args);
         assert!(said.contains(&why) && said.contains(what_to_do), "`crafthub {command}` should say why it can't: {said}");
         assert_eq!(fs::read(&file).unwrap(), broken, "`crafthub {command}` changed the settings");
-        assert!(!hub.home.join("config.toml.lock").exists(), "`crafthub {command}` left the settings' lock");
         assert_eq!(fs::read(&client).unwrap(), registered, "`crafthub {command}` changed the client's file");
         let status = hub.status(port).unwrap_or_else(|| panic!("`crafthub {command}` stopped the server"));
         assert_eq!((&status["pid"], &status["engine"]["pid"]), (&running["pid"], &running["engine"]["pid"]), "`crafthub {command}` restarted the server");

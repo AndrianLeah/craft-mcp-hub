@@ -12,6 +12,8 @@
 - ***Look again* looks again.** Clicked within 15 seconds of the last look, as when you come back from installing an app, it gave the old answer: no app found yet. It forgets what it knew first now.
 - **Installing leaves other programs' files alone (Windows).** With `CRAFTHUB_INSTALL_DIR` set to a folder shared with other programs, `install.ps1` deleted every `.old` file in it. It deletes only the hub's own.
 - **An update that fails halfway leaves the previous version in place.** With the disk full, or a program that couldn't be replaced, the install script could leave no `crafthub` at all, and every AI client without its servers. On a Mac with Apple silicon it also takes the right build from a terminal opened with Rosetta.
+- **A download you stop can be started again at once (macOS).** Stopping `crafthub on photocraft` with Ctrl-C while it fetched PhotoCraft's tool left the hub saying that it was already being downloaded, for 20 minutes. The system lets go of the hub's locks when a program ends now.
+- **No program waits for good on a token that can't be kept.** With the hub's folder missing or not writable, a chat or a command could hang using a whole processor core. It says why now.
 
 ## 1.2.2
 

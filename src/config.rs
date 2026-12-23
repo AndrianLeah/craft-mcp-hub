@@ -1,5 +1,6 @@
 //! The hub's settings: which apps are set up, on which port, and how custom apps are started.
 
+use crate::lock::{self, Lock};
 use crate::profiles::Start;
 use crate::{files, paths};
 use serde::{Deserialize, Serialize};
@@ -201,45 +202,14 @@ impl Config {
     }
 }
 
-/// Held while the settings are read, changed and written back, so that the panel and a command
-/// changing them at the same moment don't undo each other's change.
-pub struct Lock(std::path::PathBuf);
-
-impl Drop for Lock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
-}
-
-/// Takes the settings' lock, waiting up to 10 seconds for whoever holds it. A lock older than 30
-/// seconds was left by a program that ended without letting it go, and is taken over.
+/// Takes the settings' lock, waiting up to 10 seconds for whoever holds it. It is held while the
+/// settings are read, changed and written back, so that the panel and a command changing them at the
+/// same moment don't undo each other's change.
 pub fn lock() -> Result<Lock, String> {
-    lock_file(&paths::config_lock())
-}
-
-fn lock_file(file: &std::path::Path) -> Result<Lock, String> {
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        match fs::OpenOptions::new().write(true).create_new(true).open(file) {
-            Ok(_) => return Ok(Lock(file.to_path_buf())),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                let age = fs::metadata(file).and_then(|meta| meta.modified()).ok().and_then(|at| at.elapsed().ok());
-                if age.is_some_and(|age| age > Duration::from_secs(30)) {
-                    let _ = fs::remove_file(file);
-                    continue;
-                }
-                if std::time::Instant::now() >= deadline {
-                    return Err(format!("the hub's settings are being changed by another program (lock {}): try again", file.display()));
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let dir = file.parent().ok_or_else(|| format!("no folder for {}", file.display()))?;
-                fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
-            }
-            Err(e) => return Err(format!("cannot take the settings' lock {}: {e}", file.display())),
-        }
-    }
+    let file = paths::config_lock();
+    lock::take(&file, Duration::from_secs(10))
+        .map_err(|e| format!("cannot take the settings' lock {}: {e}", file.display()))?
+        .ok_or_else(|| format!("the hub's settings are being changed by another program (lock {}): try again", file.display()))
 }
 
 /// A wait in minutes, as a duration. 0 (or anything that isn't a positive number) is never, and so
@@ -318,42 +288,6 @@ control = 7730
         assert!(Config::default().writable().is_ok());
         // A byte order mark, as Notepad writes, is no reason to refuse it.
         assert_eq!(Config::parse("\u{feff}[apps.photocraft]\nport = 7801\n").unwrap().apps["photocraft"].port, 7801);
-    }
-
-    #[test]
-    fn a_lock_left_by_a_program_that_ended_is_taken_over() {
-        let dir = std::env::temp_dir().join(format!("crafthub-stale-lock-test-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("config.toml.lock");
-        let stale = fs::File::create(&file).unwrap();
-        stale.set_modified(std::time::SystemTime::now() - Duration::from_secs(60)).unwrap();
-        drop(stale);
-        let began = std::time::Instant::now();
-        let lock = lock_file(&file).unwrap();
-        assert!(began.elapsed() < Duration::from_secs(2), "taken over at once, not after the wait");
-        drop(lock);
-        assert!(!file.exists(), "let go of when done");
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn the_lock_is_held_by_one_at_a_time() {
-        let dir = std::env::temp_dir().join(format!("crafthub-lock-test-{}", std::process::id()));
-        let file = dir.join("config.toml.lock");
-        let first = lock_file(&file).unwrap();
-        let waiting = {
-            let file = file.clone();
-            std::thread::spawn(move || {
-                let began = std::time::Instant::now();
-                let _second = lock_file(&file).unwrap();
-                began.elapsed()
-            })
-        };
-        std::thread::sleep(Duration::from_millis(300));
-        drop(first);
-        assert!(waiting.join().unwrap() >= Duration::from_millis(250));
-        assert!(!file.exists());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -68,12 +68,11 @@ pub fn hub_home() -> PathBuf {
 /// The name of everything the hub keeps in its folder: what uninstalling deletes there. Each has
 /// its path from a function below; the ones beside another (a lock, a signature, a file being
 /// written) are listed too. The languages people add (`lang`) are theirs.
-pub const HUB_FILES: [&str; 16] = [
+pub const HUB_FILES: [&str; 15] = [
     "config.toml",
     "config.toml.lock",
     "token",
-    "token.replacing",
-    "token.new",
+    "token.lock",
     "logs",
     "backup",
     "catalog.toml",

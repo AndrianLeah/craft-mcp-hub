@@ -10,6 +10,15 @@ use std::path::Path;
 /// permissions, so a settings file holding API keys is never readable by more people than before.
 /// A symbolic link is written through, not replaced: settings kept in a dotfiles folder stay linked.
 pub fn write_atomic(path: &Path, content: &[u8]) -> io::Result<()> {
+    replace(path, content, true)
+}
+
+/// As [`write_atomic`], for a secret: the file is this user's alone, whatever the old one was.
+pub fn write_private(path: &Path, content: &[u8]) -> io::Result<()> {
+    replace(path, content, false)
+}
+
+fn replace(path: &Path, content: &[u8], keep_permissions: bool) -> io::Result<()> {
     let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     if let Some(dir) = target.parent() {
         fs::create_dir_all(dir)?;
@@ -24,8 +33,8 @@ pub fn write_atomic(path: &Path, content: &[u8]) -> io::Result<()> {
     let mut name = target.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".crafthub-tmp-{}-{n}", std::process::id()));
     let temp = target.with_file_name(name);
-    let written = write_private(&temp, content).and_then(|()| {
-        if let Ok(existing) = fs::metadata(&target) {
+    let written = write_new(&temp, content).and_then(|()| {
+        if let Some(existing) = fs::metadata(&target).ok().filter(|_| keep_permissions) {
             fs::set_permissions(&temp, existing.permissions())?;
         }
         fs::rename(&temp, &target)
@@ -49,7 +58,7 @@ pub fn private_options() -> OpenOptions {
     OpenOptions::new()
 }
 
-fn write_private(file: &Path, content: &[u8]) -> io::Result<()> {
+fn write_new(file: &Path, content: &[u8]) -> io::Result<()> {
     let mut file = private_options().write(true).create(true).truncate(true).open(file)?;
     file.write_all(content)?;
     file.sync_all()
