@@ -23,6 +23,7 @@ pub const ALL: &[Test] = &[
     ("a_chat_hears_that_its_tools_may_have_changed_with_a_new_server", a_chat_hears_that_its_tools_may_have_changed_with_a_new_server),
     ("a_connection_lost_to_a_server_that_goes_on_costs_a_session_nothing", a_connection_lost_to_a_server_that_goes_on_costs_a_session_nothing),
     ("what_was_open_on_the_shared_engine_is_said_to_be_gone_after_a_restart_too", what_was_open_on_the_shared_engine_is_said_to_be_gone_after_a_restart_too),
+    ("a_session_stays_apart_though_its_server_goes_again_as_it_comes_back", a_session_stays_apart_though_its_server_goes_again_as_it_comes_back),
 ];
 
 /// What the app's bridges wrote in their log.
@@ -316,4 +317,31 @@ fn what_was_open_on_the_shared_engine_is_said_to_be_gone_after_a_restart_too() {
     // The other one had only connected: it hears of the one at work, and of nothing lost.
     let other = echo_once_back(&mut b);
     assert!(other["content"][0]["text"].as_str().is_some_and(|text| text.starts_with("Another AI session (client-a) is working")), "{other}");
+}
+
+/// Restarted twice, or gone while it puts the session back in its workspace, which takes as long as an
+/// engine takes to start: the session went on in the engine the others share, and nobody was told.
+fn a_session_stays_apart_though_its_server_goes_again_as_it_comes_back() {
+    let hub = TestHub::new("a_session_stays_apart_though_its_server_goes_again_as_it_comes_back");
+    use_test_client(&hub);
+    let port = hub.add_app("fake");
+    hub.run(&["on", "fake"]);
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    a.tool("workspace_open", json!({}));
+    a.tool("echo", json!({ "text": "apart" }));
+    hub.engines_take_to_start(Duration::from_secs(2));
+    let its_engine_starts = |status: &Value| status["workspaces"][0]["state"] == "starting" && status["workspaces"][0]["pid"] != 0;
+
+    let restart: &dyn Fn(&Value) = &|_| drop(hub.run(&["restart", "fake"]));
+    let crash: &dyn Fn(&Value) = &|status| kill_hard(status["pid"].as_u64().unwrap());
+    for goes_again in [restart, crash] {
+        hub.run(&["restart", "fake"]);
+        goes_again(&hub.wait_for_server(port, "the private engine to be starting", its_engine_starts));
+        let told = echo_once_back(&mut a);
+        assert!(told["content"][0]["text"].as_str().is_some_and(|text| text.contains("workspace `w1` came back empty")), "{told}");
+        let back = a.tool("echo", json!({ "text": "again" }));
+        let status = hub.status(port).expect("the server answers");
+        assert_eq!((&back["structuredContent"]["pid"], &status["workspaces"][0]["name"]), (&status["workspaces"][0]["pid"], &json!("w1")), "{status}");
+    }
 }

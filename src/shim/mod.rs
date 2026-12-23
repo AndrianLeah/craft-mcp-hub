@@ -207,7 +207,7 @@ impl Bridge {
         if let Some(was) = was {
             match place.as_ref().and_then(|place| place.get("workspace")).and_then(Value::as_str) {
                 Some(now) => self.log.write(&format!("Back in workspace {now} (was in {was})")),
-                None => self.log.write(&format!("Could not put the session back in workspace {was}: it is on the shared engine")),
+                None => self.log.write(&format!("The server went, or did not answer, as it was to put the session back in workspace {was}")),
             }
         }
         Some(place)

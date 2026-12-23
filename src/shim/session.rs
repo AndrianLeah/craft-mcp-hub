@@ -245,8 +245,14 @@ impl<S: Clone> Session<S> {
         let instance = said("instance");
         let had = self.private.as_ref().map_or(self.shared.as_deref(), |private| private.instance.as_deref());
         let same = instance.is_some() && had == instance;
-        // On the shared engine it stands as it did, until it works there again and hears so.
-        self.private = said("workspace").filter(|name| *name != SHARED).map(|name| Private { name: name.to_owned(), instance: instance.map(str::to_owned) });
+        match said("workspace") {
+            Some(name) if name != SHARED => self.private = Some(Private { name: name.to_owned(), instance: instance.map(str::to_owned) }),
+            // One of an earlier version, which will say no more.
+            Some(_) if instance.is_none() => self.private = None,
+            // It isn't back in its workspace, and has yet to hear so. The server says where it is once
+            // it has, and works there: should that one go first, the next is asked for the same.
+            _ => {}
+        }
         if same {
             return Vec::new();
         }
@@ -511,6 +517,23 @@ mod tests {
         session.lost();
         session.reconnected("new", Some(&json!({ "workspace": "shared" })));
         assert_eq!((session.workspace(), places(&session)), (None, vec![json!({})]));
+    }
+
+    /// The server goes too while it is putting the session back: it says nothing, or that its private
+    /// engine didn't come up. What it would have told the session goes with it.
+    #[test]
+    fn a_session_is_brought_to_its_workspace_until_it_has_heard_that_it_is_elsewhere() {
+        for answer in [None, Some(json!({ "workspace": "shared", "instance": "two" }))] {
+            let mut session = begun();
+            let private = json!({ "name": "w1", "instance": "one" });
+            moved(&mut session, private.clone());
+            session.lost();
+            session.reconnected("new", answer.as_ref());
+            assert_eq!(places(&session), [private], "the next server is asked for it too");
+            // It has heard so, and gone on.
+            moved(&mut session, json!({ "name": "shared", "instance": "two.1" }));
+            assert_eq!((session.workspace(), places(&session)), (None, vec![json!({ "name": "shared", "instance": "two.1" })]));
+        }
     }
 
     #[test]
