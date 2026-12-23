@@ -6,7 +6,7 @@
 
 use crate::text::sentence;
 use crafthub::config::{PortOwner, ServerId, LIVE_SUFFIX};
-use crafthub::control::{CheckError, Stranger};
+use crafthub::control::{CheckError, StartError, Stranger};
 use crafthub::doctor::{Found, Topic};
 use crafthub::hub::{live_id, ActionError, AppState, Done, Files, PortConflict, Problem, StateTip};
 use crafthub::linuxapp;
@@ -184,6 +184,19 @@ pub fn port_conflict(conflict: &PortConflict) -> String {
     }
 }
 
+/// Why an app's server didn't start.
+fn no_start(why: &StartError) -> String {
+    match why {
+        StartError::PortUsed { port, by } => port_conflict(&PortConflict::Used { port: *port, by: by.clone() }),
+        StartError::NotStarted { program, why } => tr!("could not start {program}: {why}", program = program.display(), why = why),
+        StartError::Ended { why: Some(why), log } => tr!("the server ended as it started: {why} (log: {log})", why = why, log = log.display()),
+        StartError::Ended { why: None, log } => tr!("the server ended as it started (log: {log})", log = log.display()),
+        StartError::TooSlow { port, seconds, log } => {
+            tr!("the server did not start on port {port} within {seconds} s (log: {log})", port = port, seconds = seconds, log = log.display())
+        }
+    }
+}
+
 /// What an action did, though not all of it worked. `name` is its app's or its assistant's.
 pub fn in_part(done: &Done, name: &str) -> String {
     match done {
@@ -232,7 +245,8 @@ fn problem(problem: &Problem) -> String {
         Problem::Clients(clients) => clients.iter().map(|(client, why)| format!("{client}: {why}")).collect::<Vec<_>>().join("
 "),
         Problem::EngineFailed { app, why } => tr!("The server is up, but the {name} engine does not start: {why}", name = app, why = why),
-        Problem::NoServer(why) | Problem::Other(why) => why.clone(),
+        Problem::NoServer(why) => no_start(why),
+        Problem::Other(why) => why.clone(),
         Problem::Check(why) => check_error(why),
         Problem::NoFile(path) => tr!("There is no file at {path}.", path = path),
         Problem::NoFolder(path) => tr!("There is no folder at {path}.", path = path),
@@ -401,6 +415,17 @@ mod tests {
         errors
     }
 
+    fn start_errors() -> [StartError; 5] {
+        let ended = |why: Option<&str>| StartError::Ended { why: why.map(owned), log: "D:/x.log".into() };
+        [
+            StartError::PortUsed { port: 7801, by: Stranger::Program },
+            StartError::NotStarted { program: "D:/crafthub.exe".into(), why: owned("access denied") },
+            ended(Some("no tool")),
+            ended(None),
+            StartError::TooSlow { port: 7801, seconds: 25, log: "D:/x.log".into() },
+        ]
+    }
+
     /// Everything a check can find but a tool's own name.
     fn founds() -> Vec<Found> {
         let files = |folders: &[&str], every_drive: bool, drive: Option<&str>, save: Option<&str>| {
@@ -496,6 +521,7 @@ mod tests {
             Problem::Port(PortConflict::Given { port: 7801, to: PortOwner::Desktop(id()) }),
         ];
         problems.extend(everyone().map(|by| Problem::Port(PortConflict::Used { port: 7801, by })));
+        problems.extend(start_errors().map(Problem::NoServer));
         problems.extend(check_errors().into_iter().map(Problem::Check));
         problems
     }
@@ -547,7 +573,6 @@ mod tests {
         assert_eq!(undone(&Undone::Other(owned("the disk is full"))), "The disk is full");
         let clients = || Problem::Clients(vec![("Codex", owned("it is read-only")), ("Cursor", owned("it is gone"))]);
         assert_eq!(problem(&clients()), "Codex: it is read-only\nCursor: it is gone");
-        assert_eq!(problem(&Problem::NoServer(owned("the server ended"))), "the server ended");
         assert_eq!(problem(&Problem::Other(owned("no network"))), "no network");
         let engine = || Problem::EngineFailed { app: owned("PhotoCraft"), why: owned("no licence") };
         assert_eq!(

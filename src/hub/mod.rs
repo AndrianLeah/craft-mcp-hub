@@ -4,7 +4,7 @@
 use crate::catalog::{self, Catalog, CatalogApp};
 use crate::clients::{self, Format, Snapshot};
 use crate::config::{self, AppConfig, Config, CustomClient, LiveConfig, PortOwner, ServerId, Theme, LIVE_SUFFIX};
-use crate::control::{self, CheckError, CheckOk, EngineState, Occupant, Status, Stranger};
+use crate::control::{self, CheckError, CheckOk, EngineState, Occupant, StartError, Status, Stranger};
 use crate::profiles::{self, LiveProfile, Profile, Start};
 use crate::{agent_link, discover, fetch, paths, proc, timefmt, VERSION};
 use std::path::{Path, PathBuf};

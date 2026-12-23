@@ -70,7 +70,7 @@ pub enum Problem {
         why: String,
     },
     /// The server didn't start, or isn't the one that answers.
-    NoServer(String),
+    NoServer(StartError),
     /// The server that runs didn't answer as it should.
     Check(CheckError),
     NoFile(String),
@@ -128,7 +128,8 @@ impl fmt::Display for Problem {
             Problem::NoClient => f.write_str(&no_client_hint()),
             Problem::Clients(clients) => f.write_str(&clients.iter().map(|(client, why)| format!("{client}: {why}")).collect::<Vec<_>>().join("\n")),
             Problem::EngineFailed { app, why } => write!(f, "The server is up, but the {app} engine does not start: {why}"),
-            Problem::NoServer(why) | Problem::Other(why) => f.write_str(why),
+            Problem::NoServer(why) => why.fmt(f),
+            Problem::Other(why) => f.write_str(why),
             Problem::Check(why) => why.fmt(f),
             Problem::NoFile(path) => write!(f, "There is no file at {path}."),
             Problem::NoFolder(path) => write!(f, "There is no folder at {path}."),
@@ -240,7 +241,7 @@ mod tests {
             said(Some(Done::Removed { id: "figcraft".to_string() }), vec![clients()]),
             "figcraft is removed from the hub, but it may still be in these clients:\nCodex: read-only\nCursor: gone"
         );
-        let two = said(Some(Done::Changed), vec![engine(), Problem::NoServer("no answer".to_string())]);
-        assert_eq!(two, "The server is up, but the FigCraft engine does not start: no licence\nno answer");
+        let two = said(Some(Done::Changed), vec![engine(), Problem::NoServer(StartError::PortUsed { port: 7805, by: Stranger::Program })]);
+        assert_eq!(two, "The server is up, but the FigCraft engine does not start: no licence\nport 7805 is already used by another program");
     }
 }

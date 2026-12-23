@@ -93,7 +93,7 @@ pub fn run(app_id: &str) -> i32 {
         match conn {
             Ok(Err(_)) if tries < 3 => thread::sleep(Duration::from_millis(500)),
             Ok(conn) => break conn,
-            Err(why) => break Err(why),
+            Err(why) => break Err(why.to_string()),
         }
     };
     let conn = match conn {

@@ -7,6 +7,7 @@ use crate::shared::{Busy, CheckResult, ClientRow, Failure, Link, Note, Row, Shar
 use crate::text::{and_list, apps, from_home, home_as_tilde};
 use crate::{model, words};
 use crafthub::clients::{self, Snapshot};
+use crafthub::control::StartError;
 use crafthub::hub::{self, ActionError, AddOptions, App, Done, Hub, PortConflict, Problem, StateKind};
 use crafthub::sync::lock;
 use crafthub::uninstall::{Stage, Undone};
@@ -69,7 +70,12 @@ impl Wrong {
             Wrong::Each(_) => None,
             Wrong::Added { error, .. } => Some(error),
         };
-        let taken = |problem: &Problem| if let Problem::Port(conflict) = problem { Some(conflict.clone()) } else { None };
+        let taken = |problem: &Problem| match problem {
+            Problem::Port(conflict) => Some(conflict.clone()),
+            // Taken after it was looked at: as its server started.
+            Problem::NoServer(StartError::PortUsed { port, by }) => Some(PortConflict::Used { port: *port, by: by.clone() }),
+            _ => None,
+        };
         if let Some(conflict) = turning_on.and_then(|error| error.problems.iter().find_map(taken)) {
             failure.offer_free_port(&conflict, free_port);
         }
@@ -922,8 +928,8 @@ mod tests {
             assert_eq!(failure.app.as_deref(), Some("fork"), "it has a diagnosis");
             (failure.text, failure.fix)
         };
-        let (text, fix) = failure(Problem::NoServer("the server ended as it started".into()));
-        assert_eq!((text.as_str(), fix), ("the server ended as it started", None));
+        let (text, fix) = failure(Problem::NoServer(StartError::Ended { why: Some("no tool".into()), log: "fork.log".into() }));
+        assert_eq!((text.as_str(), fix), ("the server ended as it started: no tool (log: fork.log)", None));
         let (text, fix) = failure(Problem::Port(PortConflict::Used { port: 7850, by: Stranger::Program }));
         assert_eq!(text, "Port 7850 is already used by another program, so its server can't start there. Port 7811 is free.");
         assert_eq!(fix, Some(("Use port 7811 and turn on".to_string(), 7811)));
@@ -952,6 +958,11 @@ mod tests {
             let moved = turned_on(conflict, Job::SetPort("photocraft".into(), 7801));
             assert_eq!((moved.text, moved.fix), (format!("{why}."), None), "it was only to change its port");
         }
+        // Also when it was free until the server started.
+        let late = StartError::PortUsed { port: 7801, by: Stranger::Program };
+        let late = Wrong::One(Problem::NoServer(late).into()).told(&turn_on(), "PhotoCraft", || 7811).1;
+        assert_eq!(late.text, "Port 7801 is already used by another program, so its server can't start there. Port 7811 is free.");
+        assert_eq!(late.fix, Some(("Use port 7811 and turn on".to_string(), 7811)));
         let kept = turned_on(PortConflict::Reserved(80), turn_on());
         assert_eq!((kept.text.as_str(), kept.fix), ("Port 80 is reserved by the system: use 1024 or higher.", None));
     }
