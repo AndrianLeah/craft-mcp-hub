@@ -64,7 +64,7 @@ pub(super) fn set_up_live(base: &str, port: Option<u16>, control: Option<u16>) -
             None => preferred_control.filter(|port| port_taken(config, &desktop, *port).is_none()).unwrap_or_else(|| free_port(config, None)),
         };
         if let Some(conflict) = port_taken(config, &desktop, control) {
-            return Err(conflict.into());
+            return Err(Problem::ControlPort(conflict).into());
         }
         keep(config, LiveConfig { port, control });
         Ok(())

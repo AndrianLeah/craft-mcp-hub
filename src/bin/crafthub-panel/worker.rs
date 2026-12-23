@@ -1044,6 +1044,31 @@ mod tests {
         });
     }
 
+    /// A live server has two ports, and only its own is moved: another of these is no help when it is
+    /// the one its app's window listens on that something else has.
+    #[test]
+    fn no_free_port_is_offered_for_the_one_the_window_listens_on() {
+        in_a_scratch_hub("no_free_port_is_offered_for_the_one_the_window_listens_on", || {
+            let home = paths::hub_home();
+            std::fs::write(home.join("fork-cli"), "").unwrap();
+            let failure = |port: u16, control: u16| {
+                let settings = format!(
+                    "clients = []\n[apps.other]\nport = 17801\n[apps.fork]\nport = 17802\ncustom = true\ncli = ['{}']\nargs = [\"mcp\"]\n\
+                     [apps.fork.attach]\nargs = [\"mcp\", \"--attach\", \"{{port}}\"]\n[apps.fork.live]\nport = {port}\ncontrol = {control}\n",
+                    home.join("fork-cli").display()
+                );
+                std::fs::write(home.join("config.toml"), settings).unwrap();
+                let shared = Mutex::new(Shared::default());
+                done(Job::TurnOn("fork-live".into()), &shared);
+                let failure = lock(&shared).failure.clone().expect("the window");
+                (failure.text, failure.fix.is_some())
+            };
+            assert_eq!(failure(17902, 17801), ("Port 17801 is already given to other.".to_string(), false));
+            let (text, offered) = failure(17801, 17702);
+            assert!(text.starts_with("Port 17801 is already given to other, so its server can't start there. Port ") && offered, "{text}");
+        });
+    }
+
     #[test]
     fn acting_on_every_app_when_there_is_none_says_so() {
         in_a_scratch_hub("acting_on_every_app_when_there_is_none_says_so", || {

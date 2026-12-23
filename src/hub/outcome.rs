@@ -57,6 +57,9 @@ pub enum Problem {
         id: String,
     },
     Port(PortConflict),
+    /// As [`Problem::Port`], of the port the live server reaches the app's window on: moving the server
+    /// to another doesn't help.
+    ControlPort(PortConflict),
     /// No AI client is on.
     NoClient,
     /// These clients couldn't be given the app, or have it taken out, each with why.
@@ -121,7 +124,7 @@ impl fmt::Display for Problem {
                 "The hub knows how to start {id}, so it can't be started like another app. A build of your own is added under an id of its own: `crafthub add my-{id} --cli <path> --like {id}`."
             ),
             Problem::NoPort { id } => write!(f, "{id} has no port: `crafthub port {id} <port>` gives it one."),
-            Problem::Port(conflict) => conflict.fmt(f),
+            Problem::Port(conflict) | Problem::ControlPort(conflict) => conflict.fmt(f),
             Problem::NoClient => f.write_str(&no_client_hint()),
             Problem::Clients(clients) => f.write_str(&clients.iter().map(|(client, why)| format!("{client}: {why}")).collect::<Vec<_>>().join("\n")),
             Problem::EngineFailed { app, why } => write!(f, "The server is up, but the {app} engine does not start: {why}"),

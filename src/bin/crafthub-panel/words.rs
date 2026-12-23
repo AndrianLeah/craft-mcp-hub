@@ -227,7 +227,7 @@ fn problem(problem: &Problem) -> String {
             id = id
         ),
         Problem::NoPort { id } => tr!("{id} has no port: give it one in Details.", id = id),
-        Problem::Port(conflict) => port_conflict(conflict),
+        Problem::Port(conflict) | Problem::ControlPort(conflict) => port_conflict(conflict),
         Problem::NoClient => tr!("No AI assistant is on, so there is nowhere to add the app: add an assistant in the Overview first."),
         Problem::Clients(clients) => clients.iter().map(|(client, why)| format!("{client}: {why}")).collect::<Vec<_>>().join("
 "),
