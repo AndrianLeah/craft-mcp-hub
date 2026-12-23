@@ -247,7 +247,7 @@ impl Config {
     /// Whether these settings may be written back: not when the file was there but couldn't be
     /// read, as writing these (empty) settings over it would lose every app, port, folder and
     /// client it holds.
-    fn writable(&self) -> Result<(), String> {
+    pub fn writable(&self) -> Result<(), String> {
         match &self.unreadable {
             Some(why) => Err(format!("{why}. Fix it, or move it away to start afresh: nothing was saved, so what it holds isn't lost.")),
             None => Ok(()),

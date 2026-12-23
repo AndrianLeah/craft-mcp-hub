@@ -213,8 +213,12 @@ fn settings_that_cant_be_read_are_never_changed() {
     let other = hub.user.join("other-client").join("mcp.json");
     fs::create_dir_all(other.parent().unwrap()).unwrap();
     let (moved, added) = (free_port().to_string(), free_port().to_string());
-    let commands: [&[&str]; 12] = [
+    let commands: [&[&str]; 16] = [
         &["on", "fake"],
+        &["off", "fake"],
+        &["close-library", "fake"],
+        &["restart", "fake"],
+        &["restart", "figcraft"],
         &["port", "fake", &moved],
         &["remove", "fake"],
         &["clients", "on", "e2e"],

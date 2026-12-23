@@ -33,6 +33,8 @@ pub(super) fn start_server(app: &App) -> Result<(), ActionError> {
 
 /// Restarts the app's server, which also closes any library it has open.
 pub fn restart(id: &str) -> Result<(), ActionError> {
+    // It would start again without its settings.
+    config::ensure_writable()?;
     let app = known(id)?;
     if !app.configured {
         // Nothing is done to an app, or a live server, that the hub has no settings of.
