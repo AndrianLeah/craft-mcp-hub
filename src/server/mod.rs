@@ -212,10 +212,19 @@ struct Engine {
     library: Option<String>,
 }
 
+/// A line on its way to a session.
+struct Line {
+    text: Vec<u8>,
+    /// A server that has stopped would never write it.
+    _keeps_the_server: InUse,
+}
+
 struct Client {
     id: u64,
     /// Lines for this session, written by its own thread so a slow session can't stall the others.
-    out: SyncSender<Vec<u8>>,
+    out: SyncSender<Line>,
+    /// The server's (see `Server::uses`).
+    uses: Arc<AtomicUsize>,
     /// Its connection, to end it when it stops reading.
     conn: TcpStream,
     /// It stopped reading, and was disconnected for it.
@@ -247,12 +256,12 @@ impl Client {
     }
 
     fn send(&self, line: &str) {
-        let mut data = Vec::with_capacity(line.len() + 1);
-        data.extend_from_slice(line.as_bytes());
-        data.push(b'\n');
+        let mut text = Vec::with_capacity(line.len() + 1);
+        text.extend_from_slice(line.as_bytes());
+        text.push(b'\n');
         // A session that has stopped reading would hold everything sent its way in memory: it is
         // disconnected instead (its bridge reconnects if its client is still there).
-        if let Err(TrySendError::Full(_)) = self.out.try_send(data) {
+        if let Err(TrySendError::Full(_)) = self.out.try_send(Line { text, _keeps_the_server: InUse::of(&self.uses) }) {
             if !self.overflowed.swap(true, Ordering::SeqCst) {
                 let _ = self.conn.shutdown(Shutdown::Both);
             }
@@ -340,9 +349,10 @@ struct Server {
     /// The work asked of it, minute by minute.
     activity: Mutex<Activity>,
     next_client: AtomicU64,
-    /// The connections that use the server now: sessions, and any other until it has asked the
-    /// status and nothing else, as the panel does.
-    connections: AtomicUsize,
+    /// What uses the server now, so that it doesn't stop: each session, any other connection until
+    /// it has asked the status and nothing else (as the panel does), and each line still to be
+    /// written to either.
+    uses: Arc<AtomicUsize>,
     started_at: u64,
     /// Held while a live server opens the desktop app, so that it is opened once.
     app_gate: Mutex<()>,
@@ -428,7 +438,7 @@ pub fn run(spec: ServerSpec) -> i32 {
         requests: AtomicU64::new(0),
         activity: Mutex::new(Activity::new()),
         next_client: AtomicU64::new(0),
-        connections: AtomicUsize::new(0),
+        uses: Arc::new(AtomicUsize::new(0)),
         started_at: timefmt::now_secs(),
         app_gate: Mutex::new(()),
         own_asks: Mutex::new(HashMap::new()),
@@ -470,9 +480,8 @@ pub fn run(spec: ServerSpec) -> i32 {
             continue;
         }
         if let Ok(stream) = stream {
-            let server = server.clone();
-            server.connections.fetch_add(1, Ordering::SeqCst);
-            thread::spawn(move || server.serve_client(stream));
+            let (server, in_use) = (server.clone(), InUse::of(&server.uses));
+            thread::spawn(move || server.serve_client(stream, in_use));
         }
     }
     0
@@ -696,7 +705,7 @@ impl Server {
         })
     }
 
-    /// Ends the server once nothing has used it for `limit`: no connection that uses it, no private
+    /// Ends the server once nothing has used it for `limit`: nothing in `uses`, no private
     /// workspace, nothing in flight, and the engine untouched for that long. Its engine is stopped
     /// first, with what it started.
     fn exit_loop(self: Arc<Self>, limit: Duration) {
@@ -712,7 +721,7 @@ impl Server {
     }
 
     fn unused_for(&self, limit: Duration) -> bool {
-        if self.connections.load(Ordering::SeqCst) > 0 || !lock(&self.private).is_empty() {
+        if self.uses.load(Ordering::SeqCst) > 0 || !lock(&self.private).is_empty() {
             return false;
         }
         let shared = &self.shared;
@@ -780,10 +789,17 @@ fn first_asked_id() -> u64 {
     u64::from(u32::from_le_bytes(bytes)) << 20
 }
 
-/// Takes one off a count when it goes.
-struct Counted<'a>(&'a AtomicUsize);
+/// One of the server's uses, for as long as it is held.
+struct InUse(Arc<AtomicUsize>);
 
-impl Drop for Counted<'_> {
+impl InUse {
+    fn of(uses: &Arc<AtomicUsize>) -> InUse {
+        uses.fetch_add(1, Ordering::SeqCst);
+        InUse(uses.clone())
+    }
+}
+
+impl Drop for InUse {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::SeqCst);
     }

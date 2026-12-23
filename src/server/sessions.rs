@@ -41,9 +41,11 @@ pub(super) fn session_line(reader: &mut BufReader<TcpStream>, client: &Client) -
 }
 
 impl Server {
-    pub(super) fn serve_client(self: Arc<Self>, stream: TcpStream) {
-        // Counted from its acceptance (in `run`) until it closes, whatever way this returns.
-        let mut counted = Some(Counted(&self.connections));
+    /// Serves a connection until it closes. It is `in_use` from its acceptance (in `run`) until it
+    /// closes, or has been answered on the status and has asked for nothing else; and again from its
+    /// first other request.
+    pub(super) fn serve_client(self: Arc<Self>, stream: TcpStream, in_use: InUse) {
+        let mut in_use = Some(in_use);
         let _ = stream.set_nodelay(true);
         let Ok(read_half) = stream.try_clone() else { return };
         let mut reader = BufReader::new(read_half);
@@ -69,14 +71,14 @@ impl Server {
         // reading: on Windows, ending the connection through another handle doesn't wake it.
         let _ = reader.get_ref().set_read_timeout(Some(SESSION_WAKE));
 
-        let (out, lines) = mpsc::sync_channel::<Vec<u8>>(SESSION_QUEUE);
+        let (out, lines) = mpsc::sync_channel::<Line>(SESSION_QUEUE);
         let Ok(mut write_half) = stream.try_clone() else { return };
         // A write nobody takes ends the writer, rather than holding its thread for good.
         let _ = write_half.set_write_timeout(Some(SESSION_WRITE_LIMIT));
         let Ok(conn) = stream.try_clone() else { return };
         thread::spawn(move || {
             for line in lines {
-                if write_half.write_all(&line).is_err() {
+                if write_half.write_all(&line.text).is_err() {
                     break;
                 }
             }
@@ -84,6 +86,7 @@ impl Server {
         let client = Arc::new(Client {
             id: self.next_client.fetch_add(1, Ordering::Relaxed) + 1,
             out,
+            uses: self.uses.clone(),
             conn,
             overflowed: AtomicBool::new(false),
             name: Mutex::new(String::new()),
@@ -105,9 +108,8 @@ impl Server {
             }
             let message = serde_json::from_str::<Value>(&line);
             used |= message.as_ref().map_or(true, |m| m.get("method").and_then(Value::as_str) != Some(HubMethod::Status.as_str()));
-            if used && counted.is_none() {
-                self.connections.fetch_add(1, Ordering::SeqCst);
-                counted = Some(Counted(&self.connections));
+            if used && in_use.is_none() {
+                in_use = Some(InUse::of(&self.uses));
             }
             match message {
                 Ok(Value::Object(message)) => self.handle_client_message(&client, message),
@@ -123,7 +125,7 @@ impl Server {
             // Whoever only asked the status has been answered. On a busy computer it may be seconds
             // before the end of its connection is seen, and more keep asking.
             if !used {
-                counted = None;
+                in_use = None;
             }
         }
 
