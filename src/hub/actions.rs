@@ -6,7 +6,13 @@ use super::*;
 /// The app that a command or the panel names. ArtCraft may have renamed it since it was added, and
 /// then it has two names: what is done to it goes by the one it has here, `app.id`.
 pub fn known(id: &str) -> Result<App, ActionError> {
-    Hub::load().app(id).ok_or_else(|| Problem::Unknown(id.to_string()).into())
+    let hub = Hub::load();
+    if let Some(app) = hub.app(id) {
+        return Ok(app);
+    }
+    // An app of one's own is known from the settings only.
+    hub.config.writable()?;
+    Err(Problem::Unknown(id.to_string()).into())
 }
 
 pub(super) fn unknown(id: &str) -> String {

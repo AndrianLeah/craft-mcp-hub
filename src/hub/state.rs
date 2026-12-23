@@ -337,10 +337,12 @@ pub fn stale(app: &App, status: &Status) -> bool {
     let opened = status.live.as_ref().map(|live| &live.open);
     // An engine that may use any file and has no file access without folders is given every
     // drive (Windows): a USB stick or a disc coming or going changes them, which is no reason to
-    // restart it and lose what it has open.
+    // restart it and lose what it has open. The folder it saves into is given for reading only
+    // while its drive isn't there; given for writing, it tells whether another was chosen.
+    let save = app.files().and_then(|files| files.save);
     let same = |running: &str, expected: &str| match app.every_drive_flags() {
         [] => running == expected,
-        flags => without_drives(running, flags) == without_drives(expected, flags),
+        flags => without_drives(running, flags, save.as_deref()) == without_drives(expected, flags, save.as_deref()),
     };
     let same_command = same(&status.engine.command, &expected);
     let same_app = match (opened, &opens) {
@@ -351,8 +353,8 @@ pub fn stale(app: &App, status: &Status) -> bool {
 }
 
 /// The arguments of a command line (as [`proc::display_command`] writes one) without the drives
-/// (`C:\`) given after `flags`.
-fn without_drives(command: &str, flags: &[String]) -> Vec<String> {
+/// (`C:\`) and the folder to save into given after `flags`.
+fn without_drives(command: &str, flags: &[String], save: Option<&str>) -> Vec<String> {
     let mut quoted = false;
     let args = command.split(|c| {
         quoted ^= c == '"';
@@ -362,7 +364,7 @@ fn without_drives(command: &str, flags: &[String]) -> Vec<String> {
     let drive = |arg: &String| matches!(arg.as_bytes(), [letter, b':', b'\\'] if letter.is_ascii_alphabetic());
     let mut kept = Vec::new();
     while let Some(arg) = args.next() {
-        if !flags.contains(&arg) || args.next_if(drive).is_none() {
+        if !flags.contains(&arg) || args.next_if(|arg| drive(arg) || save == Some(arg.as_str())).is_none() {
             kept.push(arg);
         }
     }
@@ -510,12 +512,24 @@ mod tests {
         assert!(!stale(&photocraft, &status), "{}", status.engine.command);
         photocraft.save_root = Some("Q:\\".into());
         assert!(stale(&photocraft, &status));
+
+        // The folder it saves into is on the drive that comes and goes: without the drive, the
+        // folder is given for reading by itself.
+        photocraft.save_root = Some("Q:\\My work".into());
+        let without = running(&photocraft);
+        let folder = r#"--automation-read-root "Q:\My work""#;
+        assert!(without.engine.command.contains(folder), "{}", without.engine.command);
+        let mut with = without.clone();
+        with.engine.command = with.engine.command.replace(folder, r"--automation-read-root Q:\");
+        assert!(!stale(&photocraft, &with), "{}", with.engine.command);
+        photocraft.save_root = Some("Q:\\Other".into());
+        assert!(stale(&photocraft, &with) && stale(&photocraft, &without));
     }
 
     #[test]
     fn the_drives_of_a_command_are_left_out() {
         let flags = ["--read".to_string(), "--write".to_string()];
-        let without = |command: &str| without_drives(command, &flags);
+        let without = |command: &str| without_drives(command, &flags, Some("F:\\My work"));
         let before = r#""C:\Program Files\FigCraft\figcraft-cli.exe" mcp --read C:\ --read F:\ --write C:\ --write F:\"#;
         let with_usb = r#""C:\Program Files\FigCraft\figcraft-cli.exe" mcp --read C:\ --read E:\ --read F:\ --write C:\ --write E:\ --write F:\"#;
         assert_eq!(without(before), without(with_usb));
@@ -523,6 +537,8 @@ mod tests {
         // A folder isn't a drive, whatever its name, and another flag isn't one for files.
         assert_eq!(without(r#"x --read "C:\My --read E:\""#), ["x", "--read", r"C:\My --read E:\"]);
         assert_eq!(without("x --save F:\\"), ["x", "--save", "F:\\"]);
+        // The folder to save into goes with its drive.
+        assert_eq!(without(r#"x --read "F:\My work" --save "F:\My work" --read F:\Other"#), ["x", "--save", r"F:\My work", "--read", r"F:\Other"]);
     }
 
     #[test]

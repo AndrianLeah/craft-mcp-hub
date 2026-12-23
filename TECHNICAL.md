@@ -289,9 +289,9 @@ start windowless, then ask the AI to save the document and open it in the app.
   otherwise do the work without a window, out of your sight. When the app keeps them out, a session
   whose AI client can put questions to you (MCP elicitation) asks you to turn it on and goes on
   once you have; other sessions are told what to turn on.
-- **Other apps are opened with a control port** (`--control <port>`, 7707 for DeckCraft and so on:
-  `crafthub control <app> <port>` changes it, for these apps), and the app's tool attaches to it. An app already
-  open on that port is used as it is, so you can open it yourself, from the ArtCraft launcher for
+- **Other apps are opened with a control port** (`--control <port>`, 7707 for DeckCraft and so on),
+  and the app's tool attaches to it. `crafthub control <app> <port>` changes it. An app already open
+  on that port is used as it is, so you can open it yourself, from the ArtCraft launcher for
   instance, with `--control <port>`. An app opened without it can't be reached: close it, and the
   next tool call opens it again.
 - **Closing the app is yours to do.** The hub never closes it, and doesn't open it again until a
