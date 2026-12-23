@@ -4,7 +4,7 @@
 //! a client's file broken or left with a dead entry, an engine given folders it shouldn't have.
 
 use crate::scenarios::Test;
-use crate::support::{arg, free_port, port_in_use, servers_in, use_test_client, wait_for, TestHub};
+use crate::support::{arg, free_port, port_in_use, servers_in, skip, use_test_client, wait_for, TestHub};
 use serde_json::{json, Value};
 use std::fs;
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
@@ -120,12 +120,10 @@ fn engine_name(hub: &TestHub) -> String {
 
 /// Uninstalling deletes the macOS app from /Applications, which no test folder stands in for: on
 /// a Mac where Craft MCP Hub is installed, the tests that uninstall don't run.
-fn the_real_app_is_in_the_way(test: &str) -> bool {
-    let installed = cfg!(target_os = "macos") && Path::new("/Applications/Craft MCP Hub.app").exists();
-    if installed {
-        eprintln!("{test}: skipped, Craft MCP Hub is installed in /Applications and uninstalling would delete it");
+fn skip_if_the_real_app_is_in_the_way() {
+    if cfg!(target_os = "macos") && Path::new("/Applications/Craft MCP Hub.app").exists() {
+        skip("Craft MCP Hub is installed in /Applications and uninstalling would delete it");
     }
-    installed
 }
 
 // ---------------------------------------------------------------- settings that can't be read
@@ -640,9 +638,7 @@ fn on_without_a_client_says_how_to_enable_one() {
 /// folder. Without --yes and nobody at a terminal to ask, it does nothing.
 fn uninstall_takes_out_what_the_hub_put_there_and_nothing_else() {
     let test = "uninstall_takes_out_what_the_hub_put_there_and_nothing_else";
-    if the_real_app_is_in_the_way(test) {
-        return;
-    }
+    skip_if_the_real_app_is_in_the_way();
     let hub = TestHub::new(test);
     let client = use_test_client(&hub);
     let port = hub.add_app("fake");
@@ -679,9 +675,7 @@ fn uninstall_takes_out_what_the_hub_put_there_and_nothing_else() {
 /// live server, is taken out of every client, and the settings file is kept, saying so.
 fn uninstall_with_settings_that_cant_be_read_still_cleans_the_clients() {
     let test = "uninstall_with_settings_that_cant_be_read_still_cleans_the_clients";
-    if the_real_app_is_in_the_way(test) {
-        return;
-    }
+    skip_if_the_real_app_is_in_the_way();
     let hub = TestHub::new(test);
     // Cursor has the hub's PhotoCraft and PhotoCraft Live, and a server of its own.
     let cursor = hub.user.join(".cursor").join("mcp.json");

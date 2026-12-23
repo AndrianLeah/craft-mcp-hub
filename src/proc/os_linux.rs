@@ -8,6 +8,11 @@ fn stat_fields(pid: u32) -> Option<Vec<String>> {
     Some(stat[stat.rfind(')')? + 1..].split_whitespace().map(str::to_string).collect())
 }
 
+/// Whether a process has ended and only waits for its parent to take note of it.
+fn ended(fields: &[String]) -> bool {
+    fields.first().is_some_and(|state| state == "Z" || state == "X")
+}
+
 pub fn group_members(group: u32) -> Vec<u32> {
     let Ok(entries) = fs::read_dir("/proc") else { return Vec::new() };
     entries
@@ -18,13 +23,17 @@ pub fn group_members(group: u32) -> Vec<u32> {
 }
 
 pub fn start_mark(pid: u32) -> Option<u64> {
+    let fields = stat_fields(pid)?;
+    if ended(&fields) {
+        return None;
+    }
     // The start, in clock ticks after the system started: the 20th field after the name.
-    stat_fields(pid)?.get(19)?.parse().ok()
+    fields.get(19)?.parse().ok()
 }
 
 pub fn running(pid: u32) -> Option<Running> {
     let fields = stat_fields(pid)?;
-    if fields.first().is_some_and(|state| state == "Z") {
+    if ended(&fields) {
         return None;
     }
     // SAFETY: sysconf only reads system settings.

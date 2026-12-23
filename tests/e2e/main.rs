@@ -17,6 +17,8 @@ mod settings_cases;
 mod support;
 
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
 use std::thread;
 use std::time::Instant;
 
@@ -33,10 +35,12 @@ fn main() -> ExitCode {
     outcome
 }
 
-/// Runs the tests that the command line picks, all at once: each has its own folders and ports.
+/// Runs the tests that the command line picks, all at once (or as many as `--test-threads` says):
+/// each has its own folders and ports, and spends most of its time waiting.
 fn run_tests(all: &[scenarios::Test]) -> ExitCode {
     let (mut filters, mut skips) = (Vec::new(), Vec::new());
     let (mut exact, mut list, mut only_ignored) = (false, false, false);
+    let mut at_once = usize::MAX;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -44,8 +48,9 @@ fn run_tests(all: &[scenarios::Test]) -> ExitCode {
             "--list" => list = true,
             "--ignored" => only_ignored = true,
             "--skip" => skips.extend(args.next()),
-            // The standard runner's options that take a value; the others don't matter here.
-            "--test-threads" | "--format" | "--color" | "--logfile" | "-Z" => {
+            "--test-threads" => at_once = args.next().and_then(|n| n.parse().ok()).filter(|n| *n > 0).unwrap_or(at_once),
+            // The standard runner's other options that take a value; the rest don't matter here.
+            "--format" | "--color" | "--logfile" | "-Z" => {
                 args.next();
             }
             flag if flag.starts_with('-') => {}
@@ -66,23 +71,41 @@ fn run_tests(all: &[scenarios::Test]) -> ExitCode {
 
     println!("\nrunning {} test{}", chosen.len(), if chosen.len() == 1 { "" } else { "s" });
     let started = Instant::now();
-    let running: Vec<_> =
-        chosen.iter().map(|&&(name, test)| (name, thread::Builder::new().name(name.to_string()).spawn(test).expect("a thread for the test"))).collect();
-    let mut failed = Vec::new();
-    for (name, test) in running {
-        let passed = test.join().is_ok();
-        println!("test {name} ... {}", if passed { "ok" } else { "FAILED" });
-        if !passed {
-            failed.push(name);
+    let next = AtomicUsize::new(0);
+    let (say, said) = mpsc::channel();
+    let (mut failed, mut skipped) = (Vec::new(), 0);
+    thread::scope(|scope| {
+        for _ in 0..at_once.min(chosen.len()) {
+            let (say, next, chosen) = (say.clone(), &next, &chosen);
+            scope.spawn(move || {
+                while let Some(&&(name, test)) = chosen.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let outcome = thread::Builder::new().name(name.to_string()).spawn(test).expect("a thread for the test").join();
+                    let _ = say.send((name, outcome));
+                }
+            });
         }
-    }
+        drop(say);
+        for (name, outcome) in said {
+            match outcome.map_err(|panic| panic.downcast::<support::Skipped>()) {
+                Ok(()) => println!("test {name} ... ok"),
+                Err(Ok(why)) => {
+                    println!("test {name} ... ignored, {}", why.0);
+                    skipped += 1;
+                }
+                Err(Err(_)) => {
+                    println!("test {name} ... FAILED");
+                    failed.push(name);
+                }
+            }
+        }
+    });
     let verdict = if failed.is_empty() { "ok" } else { "FAILED" };
     if !failed.is_empty() {
         println!("\nfailures:\n    {}", failed.join("\n    "));
     }
     println!(
-        "\ntest result: {verdict}. {} passed; {} failed; {} filtered out; finished in {:.2}s\n",
-        chosen.len() - failed.len(),
+        "\ntest result: {verdict}. {} passed; {} failed; {skipped} ignored; {} filtered out; finished in {:.2}s\n",
+        chosen.len() - failed.len() - skipped,
         failed.len(),
         all.len() - chosen.len(),
         started.elapsed().as_secs_f64()

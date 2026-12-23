@@ -33,6 +33,15 @@ pub fn wait_for<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
     }
 }
 
+/// Why a test didn't run here (see [`skip`]).
+pub struct Skipped(pub &'static str);
+
+/// Ends the test without a verdict: it can't be done on this computer. The runner says so, so that
+/// it isn't taken for one that passed.
+pub fn skip(why: &'static str) -> ! {
+    std::panic::resume_unwind(Box::new(Skipped(why)))
+}
+
 /// A path as an argument. The test folders are made by the tests, so they are always Unicode.
 pub fn arg(path: &Path) -> &str {
     path.to_str().expect("test paths are Unicode")
@@ -116,11 +125,6 @@ pub fn free_port() -> u16 {
     panic!("no free port between {} and {}", PORTS.start, PORTS.end);
 }
 
-/// Whether a process is running.
-pub fn alive(pid: u64) -> bool {
-    crafthub::proc::alive(pid as u32)
-}
-
 /// The child an engine with this process id wrote down since its latest start, in the stand-in
 /// engine's records (oldest first). Not the first child ever written down for the id: an engine
 /// that ended earlier may have had the same id, as Windows gives ended processes' ids out again.
@@ -146,7 +150,7 @@ impl Process {
 
     /// Whether it still runs: something runs under its id, and started when it did.
     pub fn runs(&self) -> bool {
-        alive(self.id) && crafthub::proc::start_mark(self.id as u32) == self.started
+        self.started.is_some() && crafthub::proc::start_mark(self.id as u32) == self.started
     }
 
     /// A process that had the same id before this one, and has ended: what a test finds when it

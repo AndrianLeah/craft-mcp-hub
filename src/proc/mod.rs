@@ -235,7 +235,8 @@ pub fn running(pid: u32) -> Option<Running> {
 /// When the process under this id started, as finely as the system says, in a unit of its own
 /// (hundreds of nanoseconds on Windows, clock ticks on Linux, microseconds on macOS): to tell it
 /// from a later process given the same id, as Windows does within a second. `None` when nothing
-/// runs under the id, or it can't be looked at.
+/// runs under the id (a program that has ended isn't running, also while its parent still holds
+/// it), or it can't be looked at. Asked of the system directly, so it answers at once.
 pub fn start_mark(pid: u32) -> Option<u64> {
     os::start_mark(pid)
 }
@@ -385,21 +386,6 @@ pub fn kill(pid: u32) {
     }
 }
 
-/// Whether a process by this id is running (a Unix process that ended but isn't reaped yet isn't).
-pub fn alive(pid: u32) -> bool {
-    #[cfg(unix)]
-    {
-        let out = run_for(Path::new("ps"), &["-o", "stat=", "-p", &pid.to_string()], Duration::from_secs(10));
-        out.ok && !out.stdout.trim().is_empty() && !out.stdout.trim().starts_with('Z')
-    }
-    #[cfg(windows)]
-    {
-        let filter = format!("PID eq {pid}");
-        let listed = run_for(Path::new("tasklist"), &["/FI", filter.as_str(), "/NH", "/FO", "CSV"], Duration::from_secs(10));
-        listed.ok && listed.stdout.contains(&format!("\"{pid}\""))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -438,6 +424,20 @@ mod tests {
         assert_eq!(out.stdout.trim(), "hello");
     }
 
+    /// Its handle, or on Unix its entry until it is reaped, is still there: that is no program running.
+    #[test]
+    fn a_program_that_has_ended_is_not_running_while_its_parent_still_holds_it() {
+        let (program, args) = if cfg!(windows) { ("cmd", vec!["/C", "exit 0"]) } else { ("sh", vec!["-c", "exit 0"]) };
+        let mut child = quiet(&mut Command::new(program)).args(args).stdin(Stdio::null()).stdout(Stdio::null()).spawn().expect("the shell starts");
+        let gone = (0..200).any(|_| {
+            thread::sleep(Duration::from_millis(50));
+            start_mark(child.id()).is_none()
+        });
+        let _ = child.wait();
+        assert!(gone, "the program {} has ended and still counts as running", child.id());
+        assert!(start_mark(std::process::id()).is_some(), "this test runs");
+    }
+
     #[test]
     fn an_owned_program_ends_with_every_program_it_started() {
         let (program, args) = hanging(60);
@@ -456,7 +456,7 @@ mod tests {
         let _ = owned.child.wait();
         let gone = (0..200).any(|_| {
             thread::sleep(Duration::from_millis(50));
-            !alive(started)
+            start_mark(started).is_none()
         });
         assert!(gone, "the program {started} started by {leader} is still running");
     }
@@ -485,7 +485,7 @@ mod tests {
         assert!(in_job.contains(&started), "the program {started} began outside the job, which holds {in_job:?}");
         let gone = (0..200).any(|_| {
             thread::sleep(Duration::from_millis(50));
-            !alive(started)
+            start_mark(started).is_none()
         });
         assert!(gone, "the program {started} is still running");
     }

@@ -3,6 +3,9 @@ use std::ffi::c_void;
 
 const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
 const PROCESS_VM_READ: u32 = 0x0010;
+const SYNCHRONIZE: u32 = 0x0010_0000;
+/// What a wait answers when the process hasn't ended.
+const WAIT_TIMEOUT: u32 = 258;
 
 #[repr(C)]
 #[derive(Default)]
@@ -22,6 +25,7 @@ struct MemoryCounters {
 extern "system" {
     fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
     fn CloseHandle(handle: *mut c_void) -> i32;
+    fn WaitForSingleObject(handle: *mut c_void, millis: u32) -> u32;
     fn K32GetProcessMemoryInfo(process: *mut c_void, counters: *mut MemoryCounters, size: u32) -> i32;
     fn QueryFullProcessImageNameW(process: *mut c_void, flags: u32, name: *mut u16, size: *mut u32) -> i32;
     fn GetProcessTimes(process: *mut c_void, creation: *mut u64, exit: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
@@ -31,12 +35,14 @@ pub fn start_mark(pid: u32) -> Option<u64> {
     // SAFETY: plain values and pointers to live locals; the handle is ours and closed before
     // returning.
     unsafe {
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, 0, pid);
         if handle.is_null() {
             return None;
         }
         let (mut creation, mut exit, mut kernel, mut user) = (0u64, 0u64, 0u64, 0u64);
-        let known = GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user) != 0;
+        // An ended process can still be opened for as long as anyone holds a handle of it.
+        let runs = WaitForSingleObject(handle, 0) == WAIT_TIMEOUT;
+        let known = runs && GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user) != 0;
         CloseHandle(handle);
         known.then_some(creation)
     }

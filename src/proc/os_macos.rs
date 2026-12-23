@@ -1,6 +1,10 @@
 use super::Running;
 use std::ffi::c_void;
 
+/// The status of a process that has ended and only waits for its parent to take note of it
+/// (`SZOMB` in sys/proc.h).
+const ENDED: u32 = 5;
+
 fn bsd_info(pid: u32) -> Option<libc::proc_bsdinfo> {
     // SAFETY: a zeroed plain struct, filled by the system up to the size given.
     unsafe {
@@ -19,7 +23,7 @@ pub fn group_members(group: u32) -> Vec<u32> {
 }
 
 pub fn start_mark(pid: u32) -> Option<u64> {
-    let bsd = bsd_info(pid)?;
+    let bsd = bsd_info(pid).filter(|bsd| bsd.pbi_status != ENDED)?;
     Some(bsd.pbi_start_tvsec * 1_000_000 + bsd.pbi_start_tvusec)
 }
 

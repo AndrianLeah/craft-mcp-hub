@@ -1,7 +1,7 @@
 //! The tests: what an AI client and the person using the hub see, through `crafthub serve` and
 //! `crafthub connect` as clients use them.
 
-use crate::support::{arg, kill_hard, latest_child, port_in_use, servers_in, use_test_client, wait_for, wait_gone, Process, Raw, Session, TestHub};
+use crate::support::{arg, kill_hard, latest_child, port_in_use, servers_in, skip, use_test_client, wait_for, wait_gone, Process, Raw, Session, TestHub};
 use serde_json::{json, Value};
 use std::fs;
 use std::thread;
@@ -1218,7 +1218,7 @@ fn a_process_is_told_from_a_later_one_with_its_id() {
     assert!(it.runs(), "{it:?}");
     // A process that had the id before it: something runs under the id, but not that process.
     let earlier = it.earlier_with_its_id();
-    assert!(crate::support::alive(earlier.id));
+    assert!(Process::seen(earlier.id).runs());
     assert!(!earlier.runs(), "{earlier:?} is taken for {it:?}, which has its id now");
     let _ = sleeper.kill();
     let _ = sleeper.wait();
@@ -1332,7 +1332,7 @@ fn a_server_ended_hard_leaves_nothing_running() {
 /// signal for a server without a console: there its engines go with it however it ends.
 fn a_signal_stops_the_server_and_its_engines() {
     if cfg!(windows) {
-        return;
+        skip("Windows ends programs without a signal");
     }
     let hub = TestHub::new("a_signal_stops_the_server_and_its_engines");
     let port = hub.add_app("fake");
