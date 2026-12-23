@@ -1064,6 +1064,20 @@ fn the_keyboard_s_place_shows() {
     }
     places.dedup();
     assert_eq!(places.len(), 12, "each Tab goes to another control");
+
+    // Scrolled out of sight, the control has no ring; it is back with it.
+    let mut panel = Driver::new(Scene::Details, 1000.0, 500.0);
+    let search = panel.search();
+    panel.click_at(search);
+    assert_eq!(ring(&mut panel).len(), 1);
+    let mut wheel = |by: f32| {
+        let turn = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, by), modifiers: Default::default() };
+        panel.frame(vec![egui::Event::PointerMoved(pos2(500.0, 400.0)), turn]);
+        panel.settle();
+        ring(&mut panel)
+    };
+    assert_eq!(wheel(-400.0), []);
+    assert_eq!(wheel(400.0).len(), 1);
 }
 
 /// Uninstalling can't be taken up again where it stopped, so the window doesn't close before it is

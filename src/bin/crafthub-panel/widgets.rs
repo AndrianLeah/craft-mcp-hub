@@ -284,9 +284,11 @@ pub fn name_field(response: &egui::Response, words: &str) {
     response.ctx.accesskit_node_builder(response.id, |node| node.set_label(words));
 }
 
-/// Shows where the keyboard is: a ring around the control that has the focus, whichever it is.
+/// Shows where the keyboard is: a ring around the control that has the focus, whichever it is, while
+/// it can be seen.
 pub fn focus_ring(ctx: &egui::Context) {
-    let Some(focused) = ctx.memory(|memory| memory.focused()).and_then(|id| ctx.read_response(id)) else { return };
+    let focused = ctx.memory(|memory| memory.focused()).and_then(|id| ctx.read_response(id));
+    let Some(focused) = focused.filter(|focused| focused.interact_rect.is_positive()) else { return };
     let around = focused.interact_rect.expand(2.0);
     ctx.layer_painter(focused.layer_id).rect_stroke(around, CornerRadius::same(8), Stroke::new(1.5_f32, th().strong), egui::StrokeKind::Outside);
 }
