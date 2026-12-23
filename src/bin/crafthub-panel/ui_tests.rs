@@ -1080,6 +1080,21 @@ fn the_keyboard_s_place_shows() {
     assert_eq!(wheel(400.0).len(), 1);
 }
 
+/// A button that waits isn't a place the keyboard stops at, nor a control with no name to a screen
+/// reader.
+#[test]
+fn what_waits_is_no_place_for_the_keyboard() {
+    let mut panel = Driver::new(Scene::Main, 1000.0, 900.0);
+    let nameless = |panel: &Driver| {
+        let controls = panel.nodes.iter().map(|(_, node)| node).filter(|node| node.supports_action(Action::Focus) && !node.is_disabled());
+        controls.filter(|node| Driver::name(node).is_none_or(str::is_empty)).count()
+    };
+    let before = nameless(&panel);
+    lock(&panel.panel.shared).ask(Job::CheckAll);
+    panel.settle();
+    assert_eq!(nameless(&panel), before);
+}
+
 /// Uninstalling can't be taken up again where it stopped, so the window doesn't close before it is
 /// done. Anything else can be asked for again.
 #[test]

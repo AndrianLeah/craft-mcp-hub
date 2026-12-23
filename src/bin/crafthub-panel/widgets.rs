@@ -927,8 +927,8 @@ pub fn put_button(ui: &mut Ui, right: Pos2, button: Flat, enabled: bool) -> egui
     let mut place = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(right - vec2(size.x, size.y / 2.0), size)));
     let response = place.add_enabled(enabled, button);
     if !enabled {
-        // A button that waits keeps its click from the card under it.
-        ui.interact(response.rect, response.id.with("waits"), Sense::click());
+        // A button that waits keeps its click from the card under it, and the keyboard passes it by.
+        ui.interact(response.rect, response.id.with("waits"), Sense::CLICK);
     }
     response
 }
