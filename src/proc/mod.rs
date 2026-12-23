@@ -267,8 +267,22 @@ pub fn start_mark(pid: u32) -> Option<u64> {
 
 /// The processes in a process group (the leader's id), the leader too.
 #[cfg(unix)]
-fn group_members(group: u32) -> Vec<u32> {
+pub(crate) fn group_members(group: u32) -> Vec<u32> {
     os::group_members(group)
+}
+
+/// The session a process is in (`setsid`), if it is there.
+#[cfg(unix)]
+pub(crate) fn session_of(pid: u32) -> Option<u32> {
+    // SAFETY: a plain value; it fails for a process that isn't there.
+    let session = unsafe { libc::getsid(pid as libc::pid_t) };
+    u32::try_from(session).ok().filter(|session| *session > 0)
+}
+
+/// What tells this run of the system from the others: another one each time it starts.
+#[cfg(unix)]
+pub(crate) fn boot_id() -> Option<String> {
+    os::boot_id()
 }
 
 #[cfg(windows)]

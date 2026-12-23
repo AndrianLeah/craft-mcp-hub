@@ -253,7 +253,7 @@ impl Workspace {
             return "Could not open the engine's pipes".to_string();
         };
         // So that the next server ends it if this one dies without doing so (Unix).
-        orphans::note(&self.common.spec.app, pid, program);
+        orphans::note(&self.common.spec.app, pid);
         lock(&self.engine).pid = pid;
         self.log(&format!("Engine started (pid {pid}): {}", proc::display_command(&command_line)));
         *lock(&self.child) = Some(child);

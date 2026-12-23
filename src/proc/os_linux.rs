@@ -22,6 +22,11 @@ pub fn group_members(group: u32) -> Vec<u32> {
         .collect()
 }
 
+pub fn boot_id() -> Option<String> {
+    let id = fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    Some(id.trim().to_string()).filter(|id| !id.is_empty())
+}
+
 pub fn start_mark(pid: u32) -> Option<u64> {
     let fields = stat_fields(pid)?;
     if ended(&fields) {

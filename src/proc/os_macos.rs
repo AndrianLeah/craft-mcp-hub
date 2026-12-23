@@ -1,5 +1,5 @@
 use super::Running;
-use std::ffi::c_void;
+use std::ffi::{c_void, CStr};
 
 /// The status of a process that has ended and only waits for its parent to take note of it
 /// (`SZOMB` in sys/proc.h).
@@ -20,6 +20,15 @@ pub fn group_members(group: u32) -> Vec<u32> {
     let count = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast::<c_void>(), (pids.len() * std::mem::size_of::<libc::pid_t>()) as i32) };
     pids.truncate(count.max(0) as usize);
     pids.into_iter().filter(|pid| *pid > 0).map(|pid| pid as u32).filter(|pid| bsd_info(*pid).is_some_and(|info| info.pbi_pgid == group)).collect()
+}
+
+pub fn boot_id() -> Option<String> {
+    let mut id = [0u8; 64];
+    let mut size = id.len();
+    // SAFETY: a buffer of the size given, which the system fills with a text and its end.
+    let done = unsafe { libc::sysctlbyname(c"kern.bootsessionuuid".as_ptr(), id.as_mut_ptr().cast::<c_void>(), &mut size, std::ptr::null_mut(), 0) } == 0;
+    let id = CStr::from_bytes_until_nul(&id).ok()?.to_str().ok()?;
+    (done && !id.is_empty()).then(|| id.to_string())
 }
 
 pub fn start_mark(pid: u32) -> Option<u64> {

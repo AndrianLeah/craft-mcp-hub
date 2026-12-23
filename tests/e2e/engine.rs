@@ -14,12 +14,13 @@
 //!
 //! While a file named like its record with the extension `refuse` exists, it won't start: it says
 //! so and exits with code 3. With one named `child`, it starts a program of its own that sleeps
-//! until it is ended (this test program again, with `SLEEP_VAR` set), as an engine may start
-//! helpers, and writes it down as `{"child": pid, "of": its own pid}`. With one named `deaf`, it
-//! doesn't exit when its input closes, as an engine that hangs wouldn't. With one named `mute`, it
-//! never answers `initialize`, as an engine that hangs at start; with one named `slow`, it answers
-//! after the milliseconds in it. With one named `silent-help`, it
-//! doesn't answer `--help` either, as a tool an antivirus holds up right after an update.
+//! until it is ended, as an engine may start helpers (this test program again, with `SLEEP_VAR`
+//! set; on macOS and Linux `sleep`, another program than the engine), and writes it down as
+//! `{"child": pid, "of": its own pid}`. With one named `deaf`, it doesn't exit when its input
+//! closes, as an engine that hangs wouldn't. With one named `mute`, it never answers `initialize`,
+//! as an engine that hangs at start; with one named `slow`, it answers after the milliseconds in
+//! it. With one named `silent-help`, it doesn't answer `--help` either, as a tool an antivirus
+//! holds up right after an update.
 //!
 //! One more tool, not listed: `ask` puts a request to its client (`method`, with `params`) and
 //! answers with the client's answer, as an engine asks for a model's answer (sampling), a question
@@ -172,7 +173,11 @@ pub fn run(record: PathBuf) -> ExitCode {
 /// Starts a program that sleeps until it is ended, and writes it down.
 fn start_child(record: &std::path::Path) {
     let Ok(program) = std::env::current_exe() else { return };
-    let started = std::process::Command::new(program)
+    let mut command = std::process::Command::new(if cfg!(unix) { "sleep".into() } else { program });
+    if cfg!(unix) {
+        command.arg("3600");
+    }
+    let started = command
         .env_remove(RECORD_VAR)
         .env(SLEEP_VAR, "1")
         .stdin(std::process::Stdio::null())
