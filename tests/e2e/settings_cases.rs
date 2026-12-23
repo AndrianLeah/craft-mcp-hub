@@ -34,6 +34,7 @@ pub const ALL: &[Test] = &[
     ("the_live_server_of_an_app_uninstalled_since_can_still_be_taken_out", the_live_server_of_an_app_uninstalled_since_can_still_be_taken_out),
     ("ports_already_given_or_taken_are_refused", ports_already_given_or_taken_are_refused),
     ("a_server_on_an_apps_port_is_asked_only_if_it_is_the_apps", a_server_on_an_apps_port_is_asked_only_if_it_is_the_apps),
+    ("programs_that_never_answer_on_the_apps_ports_are_waited_for_together", programs_that_never_answer_on_the_apps_ports_are_waited_for_together),
     ("add_refuses_what_it_cant_use_and_changes_nothing", add_refuses_what_it_cant_use_and_changes_nothing),
     ("a_former_id_adds_no_second_copy_and_hides_nothing", a_former_id_adds_no_second_copy_and_hides_nothing),
     ("an_app_renamed_since_it_was_added_is_reached_by_its_new_name", an_app_renamed_since_it_was_added_is_reached_by_its_new_name),
@@ -699,6 +700,28 @@ fn silent() -> Program {
         thread::sleep(Duration::from_secs(15));
         drop(connection);
     })
+}
+
+/// A program that isn't the hub's has an app's port and never answers: each is waited for 3 seconds.
+fn programs_that_never_answer_on_the_apps_ports_are_waited_for_together() {
+    let hub = TestHub::new("programs_that_never_answer_on_the_apps_ports_are_waited_for_together");
+    let client = use_test_client(&hub);
+    let ports: Vec<u16> = ["one", "two", "three", "four"].map(|id| hub.add_app(id)).to_vec();
+    // Turned on, without a server started.
+    fs::write(&client, hub.run(&["snippet"])).unwrap();
+    let _silent: Vec<TcpListener> = ports.iter().map(|port| TcpListener::bind((Ipv4Addr::LOCALHOST, *port)).unwrap()).collect();
+
+    let timed = |args: &[&str]| {
+        let began = Instant::now();
+        let said = hub.run(args);
+        assert!(began.elapsed() < Duration::from_secs(9), "`crafthub {}`: one after the other they take 12 s: {:?}", args.join(" "), began.elapsed());
+        said
+    };
+    assert!(timed(&["guide"]).contains("Apps that are on: four, one, three, two."));
+    assert_eq!(serde_json::from_str::<Value>(&timed(&["snippet"])).unwrap()["mcpServers"], servers_in(&client));
+    let listed: Value = serde_json::from_str(&timed(&["list", "--json"])).unwrap();
+    let taken = listed.as_array().unwrap().iter().filter(|app| app["state"] == "Port in use").count();
+    assert_eq!(taken, 4, "{listed}");
 }
 
 // ---------------------------------------------------------------- adding apps
