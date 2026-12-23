@@ -321,6 +321,10 @@ fn lock_file(file: &Path) -> Result<Lock, String> {
                 let dir = file.parent().ok_or_else(|| format!("no folder for {}", file.display()))?;
                 fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
             }
+            // Windows answers so for an instant while another program is deleting the lock.
+            Err(e) if cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied && std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
             Err(e) => return Err(format!("cannot take the settings' lock {}: {e}", file.display())),
         }
     }
@@ -480,6 +484,18 @@ control = 7730
         assert!(waiting.join().unwrap() >= Duration::from_millis(250));
         assert!(!file.exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Each finds the lock at every moment of another's letting it go.
+    #[test]
+    fn a_lock_being_let_go_is_waited_for() {
+        in_a_folder("contended-lock", |_, lock| {
+            std::thread::scope(|scope| {
+                for _ in 0..6 {
+                    scope.spawn(|| (0..40).for_each(|_| drop(lock_file(lock).unwrap())));
+                }
+            });
+        });
     }
 
     #[test]
