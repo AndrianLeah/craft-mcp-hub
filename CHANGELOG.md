@@ -8,7 +8,7 @@
 - **An open chat finds the tools of a newer version.** After an update and `crafthub restart all`, it went on with the list of before. The client is told to read it again.
 - **A server that crashes comes back also for a client set up by hand.** With an app used only from a client added with `crafthub snippet`, its open chats took it for turned off.
 - **A chat with an app you uninstalled is told so at once.** While the app was still added to an AI client, each new chat waited 20 seconds for its server, and was told only that it didn't start. A server that ends as it starts for another reason is no longer waited for either, and the reason is given.
-- **A new chat waits for a server that is slow to answer as it starts.** On a busy computer, as when several chats open at once, it could end saying that the port was already used by a program that does not answer. That program was the app's own server.
+- **A new chat waits for the server it starts, however busy the computer.** When that server took more than 3 seconds to say that it was there, the chat went without the app, saying that its port was already used by another program.
 - **A port Windows keeps for itself is said to be that.** It showed as used by a program that does not answer.
 - **Stopping a server never ends another program.** A server that didn't stop when asked was ended by its number, which could have been another program's by then.
 - **On macOS and Linux, nothing an app started stays behind after a crash.** When an app's server was ended by force, the next one ended what it had left only if the app's own tool was still among it, and forgot the rest: a helper such as a video encoder went on, holding memory and, on macOS, keeping the app from being updated.
