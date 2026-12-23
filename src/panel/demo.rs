@@ -275,24 +275,9 @@ const ABSENT: &[&str] = &[
     "wordcraft",
 ];
 
-fn label(kind: StateKind) -> &'static str {
-    match kind {
-        StateKind::NotInstalled => "Not installed",
-        StateKind::New => "New",
-        StateKind::Off => "Off",
-        StateKind::Other => "Other setup",
-        StateKind::Ready => "Ready",
-        StateKind::Starting => "Starting",
-        StateKind::On => "On",
-        StateKind::Error => "Error",
-        StateKind::PortBusy => "Port in use",
-    }
-}
-
 fn state(kind: StateKind) -> AppState {
     AppState {
         kind,
-        label: label(kind).to_string(),
         detail: String::new(),
         tip: String::new(),
         library: None,
@@ -327,7 +312,7 @@ fn activity(shape: &str, seed: u64) -> Vec<u32> {
 
 /// What a made-up app's server says about itself.
 fn status(id: &str, made: &Made) -> Status {
-    use crafthub::control::{ChatStatus, EngineStatus, ProgramStatus, WorkspaceStatus};
+    use crafthub::control::{ChatStatus, EngineState, EngineStatus, ProgramStatus, WorkspaceStatus};
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let chats = |list: &[(&str, bool, u64)]| {
         list.iter().map(|(client, working, idle)| ChatStatus { client: client.to_string(), working: *working, idle_for: Some(*idle) }).collect::<Vec<_>>()
@@ -339,7 +324,7 @@ fn status(id: &str, made: &Made) -> Status {
         let chats = chats(made.private);
         vec![WorkspaceStatus {
             name: "w1".to_string(),
-            state: "ready".to_string(),
+            state: EngineState::Ready,
             pid: pid + 1096,
             sessions: chats.len(),
             chats,
@@ -362,7 +347,7 @@ fn status(id: &str, made: &Made) -> Status {
         pid,
         started_at: now.saturating_sub(made.minutes * 60 + 4800),
         engine: EngineStatus {
-            state: if failed { "failed" } else { "ready" }.to_string(),
+            state: if failed { EngineState::Failed } else { EngineState::Ready },
             pid: if failed { 0 } else { pid + 120 },
             started_at: now.saturating_sub(made.minutes * 60),
             memory,

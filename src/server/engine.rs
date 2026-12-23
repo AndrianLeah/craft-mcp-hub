@@ -201,7 +201,8 @@ impl Workspace {
                     self.wake_changed.notify_all();
                     woken_at = Some(engine.generation);
                 }
-                EngineState::Starting => {}
+                // (Unknown is only ever read from another server.)
+                EngineState::Starting | EngineState::Unknown => {}
             }
             let now = Instant::now();
             if now >= deadline {

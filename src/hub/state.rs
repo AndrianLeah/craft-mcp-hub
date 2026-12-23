@@ -19,10 +19,26 @@ pub enum StateKind {
     PortBusy,
 }
 
+impl StateKind {
+    /// It in a word or two, as `crafthub list` says it. (The panel has words of its own.)
+    pub fn label(self) -> &'static str {
+        match self {
+            StateKind::NotInstalled => "Not installed",
+            StateKind::New => "New",
+            StateKind::Off => "Off",
+            StateKind::Other => "Other setup",
+            StateKind::Ready => "Ready",
+            StateKind::Starting => "Starting",
+            StateKind::On => "On",
+            StateKind::Error => "Error",
+            StateKind::PortBusy => "Port in use",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct AppState {
     pub kind: StateKind,
-    pub label: String,
     pub detail: String,
     /// The long explanation, for a tooltip or the diagnosis.
     pub tip: String,
@@ -40,10 +56,9 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub(super) fn new(kind: StateKind, label: &str, detail: impl Into<String>, tip: impl Into<String>) -> AppState {
+    pub(super) fn new(kind: StateKind, detail: impl Into<String>, tip: impl Into<String>) -> AppState {
         AppState {
             kind,
-            label: label.to_string(),
             detail: detail.into(),
             tip: tip.into(),
             library: None,
@@ -104,7 +119,6 @@ pub fn state(app: &App, registered: &Snapshot) -> AppState {
     if !app.installed() && app.fetchable {
         return AppState::new(
             StateKind::New,
-            "New",
             "its command-line tool is fetched when it's turned on",
             "The ArtCraft launcher installs only the desktop app on macOS. Turning it on downloads the matching command-line tool \
              from the app's release, checked against the release's checksums and the app's signature.",
@@ -112,16 +126,15 @@ pub fn state(app: &App, registered: &Snapshot) -> AppState {
     }
     if !app.installed() {
         if !app.configured {
-            return AppState::new(StateKind::NotInstalled, "Not installed", "", "");
+            return AppState::new(StateKind::NotInstalled, "", "");
         }
         // Uninstalled after it was added. Still in some AI client, it is something to fix: their
         // chats would try to start it in vain.
         let left_in: Vec<&'static str> = registered.of(&app.id).ours.iter().map(|client| client.name).collect();
         let mut state = match left_in.as_slice() {
-            [] => AppState::new(StateKind::NotInstalled, "Not installed", "its command-line tool is gone", ""),
+            [] => AppState::new(StateKind::NotInstalled, "its command-line tool is gone", ""),
             clients => AppState::new(
                 StateKind::NotInstalled,
-                "Not installed",
                 format!("its command-line tool is gone, but it is still in {}: `crafthub off {}` takes it out", clients.join(", "), app.id),
                 format!("{} was uninstalled while it was on: chats in {} can't start it. Turning it off takes it out of them.", app.name, clients.join(", ")),
             ),
@@ -135,17 +148,16 @@ pub fn state(app: &App, registered: &Snapshot) -> AppState {
         return match summary.other.first() {
             Some((client, what)) => AppState::new(
                 StateKind::Other,
-                "Other setup",
                 format!("registered by {what}"),
                 format!(
                     "{} has this name registered by something other than this hub. Turning it on here replaces that (a copy is kept in the hub's backup folder).",
                     client.name
                 ),
             ),
-            None if !app.configured => AppState::new(StateKind::New, "New", "installed, not added yet", "Add it to give it a port and turn it on."),
+            None if !app.configured => AppState::new(StateKind::New, "installed, not added yet", "Add it to give it a port and turn it on."),
             None => {
                 let running = matches!(&probe, Probe::Up(s) if s.app == app.id);
-                AppState::new(StateKind::Off, "Off", if running { "server still running" } else { "" }, "")
+                AppState::new(StateKind::Off, if running { "server still running" } else { "" }, "")
             }
         };
     }
@@ -161,40 +173,38 @@ pub fn state(app: &App, registered: &Snapshot) -> AppState {
 /// The state of an app that is registered: what its server is doing.
 pub(super) fn running_state(app: &App, probe: Probe) -> AppState {
     match probe {
-        Probe::Down => AppState::new(StateKind::Ready, "Ready", "starts with the next session", "No server is running: the next client session starts it."),
+        Probe::Down => AppState::new(StateKind::Ready, "starts with the next session", "No server is running: the next client session starts it."),
         Probe::Foreign(who) => {
             let tip = format!("Port {} is used by {who}. Choose another port.", app.port);
-            AppState::new(StateKind::PortBusy, "Port in use", who, tip)
+            AppState::new(StateKind::PortBusy, who, tip)
         }
         Probe::Up(status) if status.app != app.id => {
             let tip = format!("Port {} is used by the hub server of {}. Choose another port.", app.port, status.app);
-            AppState::new(StateKind::PortBusy, "Port in use", format!("by {}", status.app), tip)
+            AppState::new(StateKind::PortBusy, format!("by {}", status.app), tip)
         }
         Probe::Up(status) => {
             let stale = stale(app, &status);
             let open = status.live.as_ref().is_some_and(|live| live.app_open);
             let window = app.live.as_ref().is_some_and(|live| live.window.is_some());
-            let mut state = match status.engine.state.as_str() {
-                "ready" if window && !open => AppState::new(
+            let mut state = match status.engine.state {
+                EngineState::Ready if window && !open => AppState::new(
                     StateKind::On,
-                    "On",
                     format!("{} · app closed, or not letting agents in", plural(status.sessions, "session", "sessions")),
                     "The app is closed, or doesn't let AI agents use its window (its Preferences › AI agents). The next command opens it if it's closed.",
                 ),
-                "ready" if app.live.is_some() && !open => AppState::new(
+                EngineState::Ready if app.live.is_some() && !open => AppState::new(
                     StateKind::On,
-                    "On",
                     format!("{} · app closed: it opens on the next command", plural(status.sessions, "session", "sessions")),
                     "The app was closed. The next command that needs it opens it again.",
                 ),
-                "ready" if app.live.is_some() => {
+                EngineState::Ready if app.live.is_some() => {
                     let tip = match app.live.as_ref() {
                         Some(live) if live.window.is_none() => format!("Server pid {} · attached to the app on port {}", status.pid, live.control),
                         _ => format!("Server pid {} · working in the app's window, which lets agents use it", status.pid),
                     };
-                    AppState::new(StateKind::On, "On", format!("{} · app open", plural(status.sessions, "session", "sessions")), tip)
+                    AppState::new(StateKind::On, format!("{} · app open", plural(status.sessions, "session", "sessions")), tip)
                 }
-                "idle" if app.live.is_some() => {
+                EngineState::Idle if app.live.is_some() => {
                     let (detail, tip) = if open {
                         ("app open: attaches on the next request", "The app is open; the server attaches to it on the next request.")
                     } else {
@@ -203,23 +213,23 @@ pub(super) fn running_state(app: &App, probe: Probe) -> AppState {
                             "The app is not open: the first command that needs it opens it. Until then, sessions list its tools from the last time.",
                         )
                     };
-                    AppState::new(StateKind::Ready, "Ready", detail, tip)
+                    AppState::new(StateKind::Ready, detail, tip)
                 }
-                "ready" => {
+                EngineState::Ready => {
                     let tip =
                         format!("Server pid {} · engine {} (pid {}){}", status.pid, status.engine.server, status.engine.pid, private_engines(&status, " · "));
-                    AppState::new(StateKind::On, "On", sessions_detail(&status), tip)
+                    AppState::new(StateKind::On, sessions_detail(&status), tip)
                 }
                 // The shared engine was stopped for being idle, while sessions work on private ones.
-                "idle" if !status.workspaces.is_empty() => {
+                EngineState::Idle if !status.workspaces.is_empty() => {
                     let tip = format!("The shared engine is stopped while idle; the private engines run: {}.", private_engines(&status, ""));
-                    AppState::new(StateKind::On, "On", sessions_detail(&status), tip)
+                    AppState::new(StateKind::On, sessions_detail(&status), tip)
                 }
                 // Waiting for a session, like a server that isn't running: the server is, with its
                 // engine stopped to free its memory.
-                "idle" => AppState::new(StateKind::Ready, "Ready", "idle: starts on the next request", idle_tip(&status)),
-                "failed" => AppState::new(StateKind::Error, "Error", short_error(&status.last_error), status.last_error.clone()),
-                _ => AppState::new(StateKind::Starting, "Starting", "the engine is getting ready", ""),
+                EngineState::Idle => AppState::new(StateKind::Ready, "idle: starts on the next request", idle_tip(&status)),
+                EngineState::Failed => AppState::new(StateKind::Error, short_error(&status.last_error), status.last_error.clone()),
+                EngineState::Starting | EngineState::Stopped | EngineState::Unknown => AppState::new(StateKind::Starting, "the engine is getting ready", ""),
             };
             if stale {
                 state.tip = format!("{} Restart it to apply the current settings.", state.tip).trim().to_string();

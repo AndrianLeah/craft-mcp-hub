@@ -4,7 +4,7 @@
 
 #![cfg(unix)]
 
-use crafthub::control::{self, Probe};
+use crafthub::control::{self, EngineState, Probe};
 use crafthub::server::{self, ServerSpec, ToolUpdate, UpdateTiming};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -62,8 +62,8 @@ fn the_engine_restarts_on_an_updated_program_when_no_session_is_connected() {
     };
     thread::spawn(move || server::run(spec));
 
-    wait_for("the engine to start", port, |s| s.engine.state == "ready");
-    let after = wait_for("the engine to restart on the update", port, |s| s.engine.restarts >= 1 && s.engine.state == "ready");
+    wait_for("the engine to start", port, |s| s.engine.state == EngineState::Ready);
+    let after = wait_for("the engine to restart on the update", port, |s| s.engine.restarts >= 1 && s.engine.state == EngineState::Ready);
     assert_eq!(after.engine.restarts, 1);
     // Nothing newer since: no more restarts.
     thread::sleep(Duration::from_millis(800));

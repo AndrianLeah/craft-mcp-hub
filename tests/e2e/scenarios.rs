@@ -11,6 +11,7 @@ pub type Test = (&'static str, fn());
 
 pub const ALL: &[Test] = &[
     ("two_sessions_share_one_engine", two_sessions_share_one_engine),
+    ("the_status_document_is_spelled_as_ever", the_status_document_is_spelled_as_ever),
     ("a_second_server_for_the_same_app_ends_at_once", a_second_server_for_the_same_app_ends_at_once),
     ("progress_reaches_the_session_that_asked", progress_reaches_the_session_that_asked),
     ("notifications_reach_every_session", notifications_reach_every_session),
@@ -299,6 +300,92 @@ fn two_sessions_share_one_engine() {
     assert_eq!(activity.len(), 60);
     assert_eq!(activity.iter().filter_map(Value::as_u64).sum::<u64>(), 4, "{status}");
 }
+
+/// A status with what changes from run to run told only by its kind: a number there is becomes 1,
+/// and texts that hold paths, versions or names of the system become a word.
+fn told_by_kind(status: &Value) -> Value {
+    let some = |text: &str, word: &str| if text.is_empty() { json!("") } else { json!(word) };
+    match status {
+        Value::Array(items) => items.iter().map(told_by_kind).collect(),
+        Value::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .map(|(key, value)| {
+                    let told = match (key.as_str(), value) {
+                        ("pid" | "port" | "memory" | "startedAt" | "control", Value::Number(n)) => json!(u64::from(n.as_u64() != Some(0))),
+                        ("idleFor", Value::Number(_)) => json!(1),
+                        ("activity", Value::Array(minutes)) => json!([minutes.len(), minutes.iter().filter_map(Value::as_u64).sum::<u64>()]),
+                        ("command" | "open", Value::String(text)) => some(text, "a command line"),
+                        ("version", Value::String(text)) => some(text, "a version"),
+                        ("lastError", Value::String(text)) => some(text, "an error"),
+                        ("stderrTail", Value::Array(lines)) => json!(lines.len()),
+                        ("programs", Value::Array(programs)) => programs
+                            .iter()
+                            .take(1)
+                            .map(told_by_kind)
+                            .map(|mut program| {
+                                program["name"] = some(program["name"].as_str().unwrap_or(""), "a program");
+                                program
+                            })
+                            .collect(),
+                        _ => told_by_kind(value),
+                    };
+                    (key.clone(), told)
+                })
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// Servers and panels of different versions run side by side after an update, so the status keeps
+/// its keys, their order and what each holds.
+fn the_status_document_is_spelled_as_ever() {
+    let hub = TestHub::new("the_status_document_is_spelled_as_ever");
+    let (port, live_port, _) = hub.add_live_app("fake");
+    hub.engines_start_a_child();
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    let mut b = hub.connect("fake");
+    b.initialize("client-b");
+    b.tool("workspace_open", json!({}));
+    a.tool("echo", json!({ "text": "hi" }));
+    let programs = |status: &Value| status.pointer("/engine/programs/0").is_some() && status.pointer("/workspaces/0/programs/0").is_some();
+    let status = hub.wait_for_server(port, "both engines' programs", programs);
+    assert_eq!(told_by_kind(&status).to_string(), STATUS, "{status}");
+    let listed = text_json(&b.tool("workspace_list", json!({})));
+    assert_eq!(told_by_kind(&listed).to_string(), WORKSPACES, "{listed}");
+
+    let mut live = hub.connect("fake-live");
+    live.initialize("client-a");
+    let status = hub.wait_for_server(live_port, "the live server", |status| status["engine"]["state"] == "idle");
+    assert_eq!(told_by_kind(&status).to_string(), LIVE_STATUS, "{status}");
+}
+
+const STATUS: &str = concat!(
+    r#"{"app":"fake","port":1,"pid":1,"memory":1,"version":"a version","startedAt":1,"#,
+    r#""engine":{"state":"ready","pid":1,"startedAt":1,"restarts":0,"server":"fake-engine 1.0","command":"a command line","#,
+    r#""idleStop":600,"quietStop":1800,"memory":1,"programs":[{"pid":1,"name":"a program","memory":1,"startedAt":1}]},"#,
+    r#""library":null,"sessions":2,"sessionNames":["client-a 1.0","client-b 1.0"],"chats":[{"client":"client-a 1.0","working":false,"idleFor":1}],"#,
+    r#""requests":1,"activity":[60,1],"pending":0,"lastError":"","stderrTail":1,"#,
+    r#""workspaces":[{"name":"w1","state":"ready","pid":1,"startedAt":1,"sessions":1,"library":null,"#,
+    r#""chats":[{"client":"client-b 1.0","working":false,"idleFor":null}],"memory":1,"programs":[{"pid":1,"name":"a program","memory":1,"startedAt":1}]}],"#,
+    r#""live":null}"#
+);
+
+const WORKSPACES: &str = concat!(
+    r#"{"current":"w1","workspaces":[{"name":"shared","state":"ready","pid":1,"startedAt":1,"sessions":1,"library":null},"#,
+    r#"{"name":"w1","state":"ready","pid":1,"startedAt":1,"sessions":1,"library":null}]}"#
+);
+
+const LIVE_STATUS: &str = concat!(
+    r#"{"app":"fake-live","port":1,"pid":1,"memory":1,"version":"a version","startedAt":1,"#,
+    r#""engine":{"state":"idle","pid":0,"startedAt":1,"restarts":0,"server":"","command":"a command line","#,
+    r#""idleStop":600,"quietStop":1800,"memory":0,"programs":[]},"#,
+    r#""library":null,"sessions":1,"sessionNames":["client-a 1.0"],"chats":[{"client":"client-a 1.0","working":false,"idleFor":null}],"#,
+    r#""requests":0,"activity":[60,0],"pending":0,"lastError":"an error","stderrTail":1,"workspaces":[],"#,
+    r#""live":{"control":1,"appOpen":false,"open":"a command line"}}"#
+);
 
 fn a_second_server_for_the_same_app_ends_at_once() {
     let hub = TestHub::new("a_second_server_for_the_same_app_ends_at_once");

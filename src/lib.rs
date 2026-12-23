@@ -27,6 +27,7 @@ pub mod route;
 pub mod rpc;
 pub mod server;
 pub mod shim;
+pub mod status;
 pub mod sync;
 pub mod timefmt;
 pub mod token;

@@ -17,7 +17,15 @@ impl Server {
         match tool {
             "workspace_list" => {
                 let current = lock(&client.workspace).clone();
-                let workspaces: Vec<Value> = self.workspaces().iter().map(|workspace| workspace.summary()).collect();
+                let about = |workspace: &Arc<Workspace>| {
+                    let sessions = workspace.sessions();
+                    let engine = lock(&workspace.engine);
+                    json!({
+                        "name": workspace.name, "state": engine.state, "pid": engine.pid, "startedAt": engine.started_at,
+                        "sessions": sessions, "library": engine.library,
+                    })
+                };
+                let workspaces: Vec<Value> = self.workspaces().iter().map(about).collect();
                 tool_result(false, &json!({ "current": current, "workspaces": workspaces }).to_string())
             }
             "workspace_leave" => self.move_to(client, &self.shared.clone()),

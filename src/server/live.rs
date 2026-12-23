@@ -89,7 +89,8 @@ impl Workspace {
                     Some(asked) if engine.generation > asked => return None,
                     Some(_) => {}
                 },
-                EngineState::Starting => {}
+                // (Unknown is only ever read from another server.)
+                EngineState::Starting | EngineState::Unknown => {}
             }
             let now = Instant::now();
             if now >= deadline {

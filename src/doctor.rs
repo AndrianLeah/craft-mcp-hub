@@ -7,7 +7,7 @@
 use crate::catalog::Catalog;
 use crate::clients::{self, Registration};
 use crate::config::Config;
-use crate::control::{self, Probe};
+use crate::control::{self, EngineState, Probe};
 use crate::hub::{self, App, Hub};
 use crate::rpc::clip;
 use crate::{agent_link, fetch, logger, paths, proc, timefmt};
@@ -469,8 +469,8 @@ fn server(
     // The round trip is what takes time: it goes first, so the engine's line can say how many tools.
     let test = control::check(port);
     let engine = &status.engine;
-    match engine.state.as_str() {
-        "ready" => {
+    match engine.state {
+        EngineState::Ready => {
             out.push(format!("[OK]  Engine    ready: {} (pid {}, restarts: {})", engine.server, engine.pid, engine.restarts));
             match &test {
                 // Listing the tools doesn't reach a live server's app: one call does, while it is
@@ -497,7 +497,7 @@ fn server(
         }
         // A live server's engine waits for a command that needs the desktop app. The round trip
         // above doesn't open the app: it is answered from what the engine said last time.
-        "idle" if app.live.is_some() => {
+        EngineState::Idle if app.live.is_some() => {
             out.push("[OK]  Engine    waiting: it starts, attached to the app, with the first command that needs the app".to_string());
             match &test {
                 Ok(_) => checks.push(Check::new(Topic::Engine, "Engine", Mark::Ok, "starts with the first command")),
@@ -506,7 +506,7 @@ fn server(
         }
         // Stopped to free its memory, which is as it should be: the next request starts it. The
         // round trip above started it, and says whether it answers.
-        "idle" => {
+        EngineState::Idle => {
             // A server whose engine stopped with nobody connected exits: the sessions connected
             // are the ones that stopped sending requests.
             let limit = if status.sessions > 0 { engine.quiet_stop } else { engine.idle_stop };
@@ -519,7 +519,7 @@ fn server(
                 Err(why) => checks.push(Check::new(Topic::Engine, "Engine", Mark::Fail, format!("doesn't answer: {why}")).fix(Fix::Restart)),
             }
         }
-        "failed" => {
+        EngineState::Failed => {
             out.push(format!("[XX]  Engine    does not start: {}", status.last_error));
             if status.last_error.contains("Could not start the engine") {
                 todo.push(format!("The engine's program does not start: check that {} is installed, then crafthub restart {}.", app.name, app.id));
@@ -528,7 +528,7 @@ fn server(
             }
             checks.push(Check::new(Topic::Engine, "Engine", Mark::Fail, format!("doesn't start: {}", status.last_error)).fix(Fix::Restart));
         }
-        _ => {
+        EngineState::Starting | EngineState::Stopped | EngineState::Unknown => {
             out.push("[..]  Engine    starting".to_string());
             checks.push(Check::new(Topic::Engine, "Engine", Mark::Pending, "starting"));
         }

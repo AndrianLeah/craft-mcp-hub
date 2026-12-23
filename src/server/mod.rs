@@ -30,6 +30,7 @@ use crate::paths::{inside, same_path, same_place, trim_path};
 use crate::protocol::{self, ask_id, initialized, list_id, listed, HubMethod, ENGINE_INIT_ID, INITIALIZED, MCP_VERSION, MCP_VERSIONS, ONCE, SHARED};
 use crate::route;
 use crate::rpc::{self, clip, read_line};
+use crate::status::{ChatStatus, EngineState, EngineStatus, LiveStatus, ProgramStatus, Status, WorkspaceStatus};
 use crate::sync::lock;
 
 mod engine;
@@ -192,28 +193,6 @@ const PRIVATE_IDLE: Duration = Duration::from_secs(10 * 60);
 
 /// How many ended private workspaces are remembered, to say so when one is asked for.
 const ENDED_KEPT: usize = 50;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum EngineState {
-    Starting,
-    Ready,
-    /// Stopped because nobody used it: the next request starts it again.
-    Idle,
-    Failed,
-    Stopped,
-}
-
-impl EngineState {
-    fn as_str(self) -> &'static str {
-        match self {
-            EngineState::Starting => "starting",
-            EngineState::Ready => "ready",
-            EngineState::Idle => "idle",
-            EngineState::Failed => "failed",
-            EngineState::Stopped => "stopped",
-        }
-    }
-}
 
 struct Engine {
     state: EngineState,
@@ -586,42 +565,48 @@ impl Workspace {
 
     /// Its engine as a running program, for the status: the memory it holds, and the programs it
     /// started (the console host Windows gives a program is no program of its).
-    fn processes(&self) -> (u64, Value) {
+    fn processes(&self) -> (u64, Vec<ProgramStatus>) {
         // The ids under the lock, what they are after it: asking the system takes a moment.
         let Some((pid, started)) = lock(&self.child).as_ref().map(|engine| (engine.id(), engine.started())) else {
-            return (0, json!([]));
+            return (0, Vec::new());
         };
         let memory = proc::running(pid).map_or(0, |engine| engine.memory);
-        let programs: Vec<Value> = started
+        let programs = started
             .into_iter()
             .filter_map(proc::running)
             .filter(|program| !program.name.eq_ignore_ascii_case("conhost.exe"))
-            .map(|program| json!({ "pid": program.pid, "name": program.name, "memory": program.memory, "startedAt": program.started_at }))
+            .map(|program| ProgramStatus { pid: program.pid, name: program.name, memory: program.memory, started_at: program.started_at })
             .collect();
-        (memory, Value::Array(programs))
+        (memory, programs)
     }
 
     /// The sessions using its engine, for the status: each one's client, whether it has a request
     /// under way in it, and how long since it last asked for work.
-    fn chats(&self) -> Value {
+    fn chats(&self) -> Vec<ChatStatus> {
         let busy: std::collections::HashSet<u64> = lock(&self.pending).values().map(|pending| pending.client.id).collect();
-        let chats: Vec<Value> = self
-            .members()
+        self.members()
             .iter()
-            .map(|c| {
-                // How long since it last asked the engine for something: none, never (or it let go).
-                let idle_for = lock(&c.last_work).map(|at| at.elapsed().as_secs());
-                json!({ "client": lock(&c.name).clone(), "working": busy.contains(&c.id), "idleFor": idle_for })
-            })
-            .collect();
-        Value::Array(chats)
+            .map(|c| ChatStatus { client: lock(&c.name).clone(), working: busy.contains(&c.id), idle_for: lock(&c.last_work).map(|at| at.elapsed().as_secs()) })
+            .collect()
     }
 
-    /// What the status and workspace_list say about it.
-    fn summary(&self) -> Value {
+    /// What the status says about a private one.
+    fn status(&self) -> WorkspaceStatus {
         let sessions = self.sessions();
+        let chats = self.chats();
+        let (memory, programs) = self.processes();
         let engine = lock(&self.engine);
-        json!({ "name": self.name, "state": engine.state.as_str(), "pid": engine.pid, "startedAt": engine.started_at, "sessions": sessions, "library": engine.library })
+        WorkspaceStatus {
+            name: self.name.clone(),
+            state: engine.state,
+            pid: engine.pid,
+            started_at: engine.started_at,
+            sessions,
+            library: engine.library.clone(),
+            chats,
+            memory,
+            programs,
+        }
     }
 
     /// The other sessions using this engine that are working in it: with a request under way, or

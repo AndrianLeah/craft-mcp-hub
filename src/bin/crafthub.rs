@@ -385,7 +385,7 @@ fn list(only: Option<&str>, as_json: bool) -> bool {
             .map(|(app, state)| {
                 json!({
                     "id": app.id, "name": app.name, "origin": origin(app), "installed": app.installed(), "added": app.configured,
-                    "port": app.port, "state": state.label, "detail": state.detail, "library": state.library,
+                    "port": app.port, "state": state.kind.label(), "detail": state.detail, "library": state.library,
                     "missingIn": state.partial, "files": app.files().map(|files| files.folders),
                     "savesInto": app.files().and_then(|files| files.save), "engine": app.engine_command(), "server": state.status,
                     "liveOf": app.live.as_ref().map(|live| &live.base), "control": app.live.as_ref().map(|live| live.control),
@@ -421,7 +421,7 @@ fn list(only: Option<&str>, as_json: bool) -> bool {
         if app.origin != Origin::Official {
             detail = format!("{detail} [{}]", origin(app));
         }
-        println!("{:<16} {:<6} {:<14} {}", app.id, port, state.label.to_lowercase(), detail.trim_start_matches(" · ").trim());
+        println!("{:<16} {:<6} {:<14} {}", app.id, port, state.kind.label().to_lowercase(), detail.trim_start_matches(" · ").trim());
     }
     let new = rows.iter().filter(|(_, s)| s.kind == StateKind::New).count();
     if new > 0 {

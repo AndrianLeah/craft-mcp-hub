@@ -2,6 +2,7 @@
 //! it, with its search and filters.
 
 use super::*;
+use crafthub::control::EngineState;
 
 /// An engine in the Details: what it is, what it is doing, who uses it, and what it runs.
 pub(super) struct Engine {
@@ -179,14 +180,14 @@ pub(super) fn since(started: u64) -> String {
 }
 
 /// An engine's state in a word, and its colour.
-pub(super) fn engine_state(state: &str, working: bool) -> (String, Color32) {
+pub(super) fn engine_state(state: EngineState, working: bool) -> (String, Color32) {
     match state {
         _ if working => (tr!("working"), th().jade_text),
-        "ready" => (tr!("idle"), th().muted),
-        "starting" => (tr!("starting"), th().muted),
-        "idle" => (tr!("stopped while unused"), th().muted),
-        "failed" => (tr!("failed"), th().red_text),
-        _ => (tr!("stopped"), th().muted),
+        EngineState::Ready => (tr!("idle"), th().muted),
+        EngineState::Starting => (tr!("starting"), th().muted),
+        EngineState::Idle => (tr!("stopped while unused"), th().muted),
+        EngineState::Failed => (tr!("failed"), th().red_text),
+        EngineState::Stopped | EngineState::Unknown => (tr!("stopped"), th().muted),
     }
 }
 
@@ -495,7 +496,7 @@ impl Panel {
     pub(super) fn engines(&mut self, ui: &mut Ui, app: &App, status: &crafthub::control::Status, narrow: bool) {
         // What runs: the shared engine (or the window), each private one.
         let label = if app.live.is_some() { tr!("In the window") } else { tr!("Shared") };
-        let (word, color) = engine_state(&status.engine.state, status.chats.iter().any(model::working_now));
+        let (word, color) = engine_state(status.engine.state, status.chats.iter().any(model::working_now));
         let mut engines = vec![Engine {
             label,
             word,
@@ -507,7 +508,7 @@ impl Panel {
             programs: status.engine.programs.clone(),
         }];
         for workspace in &status.workspaces {
-            let (word, color) = engine_state(&workspace.state, workspace.chats.iter().any(model::working_now));
+            let (word, color) = engine_state(workspace.state, workspace.chats.iter().any(model::working_now));
             engines.push(Engine {
                 label: tr!("Private {name}", name = workspace.name),
                 word,

@@ -2,121 +2,13 @@
 
 use crate::protocol::{self, HubMethod, MCP_VERSION, ONCE};
 use crate::rpc::read_line;
+pub use crate::status::{ChatStatus, EngineState, EngineStatus, LiveStatus, ProgramStatus, Status, WorkspaceStatus};
 use crate::{logger, paths, proc, rpc, token, VERSION};
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::io::{BufReader, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::thread;
 use std::time::{Duration, Instant};
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct EngineStatus {
-    /// `starting`, `ready`, `idle` (stopped because nobody used it: the next request starts it),
-    /// `failed` or `stopped`.
-    pub state: String,
-    pub pid: u32,
-    pub started_at: u64,
-    /// Restarts after the engine ended, for a library or for an update; not its starts after an
-    /// idle stop.
-    pub restarts: u64,
-    /// The engine's own name and version.
-    pub server: String,
-    /// The command line it was started with (without a library).
-    pub command: String,
-    /// The seconds with no session after which the server stops the engine; 0 never.
-    pub idle_stop: u64,
-    /// The seconds without a request, with sessions connected, after which it stops it; 0 never.
-    pub quiet_stop: u64,
-    /// The memory the engine holds, in bytes; 0 while it isn't running.
-    pub memory: u64,
-    /// The programs the engine started, still running.
-    pub programs: Vec<ProgramStatus>,
-}
-
-/// A program an engine started, as the status shows it.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct ProgramStatus {
-    pub pid: u32,
-    /// Its file name.
-    pub name: String,
-    /// The memory it holds, in bytes.
-    pub memory: u64,
-    /// When it started, in seconds since the epoch; 0 when the system doesn't say.
-    pub started_at: u64,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct Status {
-    pub app: String,
-    pub port: u16,
-    pub pid: u32,
-    /// The memory the server itself holds, in bytes.
-    pub memory: u64,
-    pub version: String,
-    pub started_at: u64,
-    pub engine: EngineStatus,
-    pub library: Option<String>,
-    pub sessions: usize,
-    pub session_names: Vec<String>,
-    /// The sessions on the shared engine (on a live server, the app's window).
-    pub chats: Vec<ChatStatus>,
-    pub requests: u64,
-    /// The work asked of the server minute by minute in the last hour, the oldest first.
-    pub activity: Vec<u32>,
-    pub pending: usize,
-    pub last_error: String,
-    pub stderr_tail: Vec<String>,
-    /// The private workspaces: engines sessions opened to work apart from the others. The shared
-    /// engine is `engine` above.
-    pub workspaces: Vec<WorkspaceStatus>,
-    /// For a live server: the desktop app it drives.
-    pub live: Option<LiveStatus>,
-}
-
-/// A private workspace, with an engine of its own.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct WorkspaceStatus {
-    pub name: String,
-    /// As the shared engine's: `starting`, `ready`, `failed` or `stopped`.
-    pub state: String,
-    pub pid: u32,
-    /// When its engine started, in seconds since the epoch.
-    pub started_at: u64,
-    pub sessions: usize,
-    pub library: Option<String>,
-    pub chats: Vec<ChatStatus>,
-    /// As the shared engine's: what it holds, and the programs it started.
-    pub memory: u64,
-    pub programs: Vec<ProgramStatus>,
-}
-
-/// A session, as the status shows it: its AI client (the name and version it gave), whether it
-/// has a request under way, and how long since it last did.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct ChatStatus {
-    pub client: String,
-    pub working: bool,
-    /// Seconds since it last asked the engine to do something; `None` if it never did, or let go
-    /// of the app since. A session that only connected never did.
-    pub idle_for: Option<u64>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct LiveStatus {
-    /// The desktop app's control port.
-    pub control: u16,
-    /// Whether something listens on it: the app, open.
-    pub app_open: bool,
-    /// How the server opens the app (empty when it wasn't found).
-    pub open: String,
-}
 
 pub enum Probe {
     /// Nothing is listening on the port.

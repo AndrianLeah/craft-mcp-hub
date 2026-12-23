@@ -4,7 +4,7 @@
 use crate::catalog::{self, Catalog, CatalogApp};
 use crate::clients::{self, Snapshot};
 use crate::config::{self, AppConfig, Config, CustomClient, LiveConfig, LIVE_SUFFIX};
-use crate::control::{self, CheckOk, Probe, Status};
+use crate::control::{self, CheckOk, EngineState, Probe, Status};
 use crate::profiles::{self, LiveProfile, Profile, Start};
 use crate::{agent_link, discover, fetch, paths, proc, timefmt, VERSION};
 use std::path::{Path, PathBuf};
@@ -820,7 +820,7 @@ custom = true
             ..app_with("gridcraft", None)
         };
         let engine = control::EngineStatus {
-            state: "idle".into(),
+            state: EngineState::Idle,
             command: proc::display_command(&app.engine_command().unwrap()),
             idle_stop: 600,
             quiet_stop: 1800,
@@ -830,7 +830,7 @@ custom = true
 
         let state = running_state(&app, Probe::Up(Box::new(status.clone())));
         assert_eq!(state.kind, StateKind::Ready);
-        assert_eq!(state.label, "Ready");
+        assert_eq!(state.kind.label(), "Ready");
         assert_eq!(state.detail, "idle: starts on the next request");
         assert!(state.tip.contains("10 minutes"), "{}", state.tip);
         assert!(!state.stale);
@@ -864,26 +864,26 @@ custom = true
             ..app_with("vectorcraft", None)
         };
         let command = proc::display_command(&app.engine_command().unwrap());
-        let private = |name: &str, pid: u32| control::WorkspaceStatus { name: name.into(), state: "ready".into(), pid, sessions: 1, ..Default::default() };
-        let status = |state: &str, sessions: usize, workspaces: Vec<control::WorkspaceStatus>| Status {
+        let private = |name: &str, pid: u32| control::WorkspaceStatus { name: name.into(), state: EngineState::Ready, pid, sessions: 1, ..Default::default() };
+        let status = |state: EngineState, sessions: usize, workspaces: Vec<control::WorkspaceStatus>| Status {
             app: app.id.clone(),
             version: VERSION.into(),
-            engine: control::EngineStatus { state: state.into(), command: command.clone(), idle_stop: 600, quiet_stop: 1800, ..Default::default() },
+            engine: control::EngineStatus { state, command: command.clone(), idle_stop: 600, quiet_stop: 1800, ..Default::default() },
             sessions,
             workspaces,
             ..Default::default()
         };
 
-        let ready = running_state(&app, Probe::Up(Box::new(status("ready", 3, vec![private("w1", 4120)]))));
+        let ready = running_state(&app, Probe::Up(Box::new(status(EngineState::Ready, 3, vec![private("w1", 4120)]))));
         assert_eq!((ready.kind, ready.detail.as_str()), (StateKind::On, "3 sessions · 1 private engine"));
         assert!(ready.tip.ends_with(" · private engines: w1 (pid 4120)"), "{}", ready.tip);
 
         // The shared engine stopped for being idle: the app is still on, for the private ones.
-        let idle = running_state(&app, Probe::Up(Box::new(status("idle", 2, vec![private("w1", 4120), private("w2", 4388)]))));
+        let idle = running_state(&app, Probe::Up(Box::new(status(EngineState::Idle, 2, vec![private("w1", 4120), private("w2", 4388)]))));
         assert_eq!((idle.kind, idle.detail.as_str()), (StateKind::On, "2 sessions · 2 private engines"));
         assert_eq!(idle.tip, "The shared engine is stopped while idle; the private engines run: w1 (pid 4120), w2 (pid 4388).");
 
-        let alone = running_state(&app, Probe::Up(Box::new(status("ready", 1, Vec::new()))));
+        let alone = running_state(&app, Probe::Up(Box::new(status(EngineState::Ready, 1, Vec::new()))));
         assert_eq!(alone.detail, "1 session");
     }
 }

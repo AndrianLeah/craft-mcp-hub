@@ -255,14 +255,14 @@ pub(super) fn start_server(app: &App) -> Result<(), String> {
     }
     let mut status = control::ensure_server(&app.id, app.port, Duration::from_secs(25))?;
     let deadline = Instant::now() + Duration::from_secs(30);
-    while status.engine.state == "starting" && Instant::now() < deadline {
+    while status.engine.state == EngineState::Starting && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(250));
         match control::status(app.port) {
             Probe::Up(now) => status = *now,
             _ => break,
         }
     }
-    if status.engine.state == "failed" {
+    if status.engine.state == EngineState::Failed {
         return Err(format!("The server is up, but the {} engine does not start: {}", app.name, status.last_error));
     }
     Ok(())
