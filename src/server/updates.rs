@@ -37,16 +37,18 @@ impl Server {
         // Not while an idle stop or a library change has the engine; and decided with it held, as a
         // session may have arrived meanwhile.
         let _one_at_a_time = lock(&shared.switch_gate);
-        {
+        let updated = {
             let engine = lock(&shared.engine);
             // Stopped and started again since, or about to be by the next request.
-            if engine.generation > outdated || engine.state == EngineState::Idle {
-                self.common.log.write("The updated program needs no restart: the engine has started since, or starts on the next request");
-                return true;
-            }
-            if shared.sessions() > 0 || shared.in_flight() > 0 {
+            let updated = engine.generation > outdated || engine.state == EngineState::Idle;
+            if !updated && (shared.sessions() > 0 || shared.in_flight() > 0) {
                 return false;
             }
+            updated
+        };
+        if updated {
+            self.common.log.write("The updated program needs no restart: the engine has started since, or starts on the next request");
+            return true;
         }
         self.common.log.write("Restarting the engine on the updated program");
         match shared.restart_engine(shared.gone("was started again on a newer version of its program")) {
