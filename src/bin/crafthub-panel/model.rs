@@ -162,7 +162,7 @@ fn used_recently(chat: &crafthub::control::ChatStatus, quiet_stop: u64) -> bool 
 
 /// Whose a chat is: the AI client, when it is one of these, the hub's, and the name to show for it.
 fn who(chat: &crafthub::control::ChatStatus, clients: &[ClientRow]) -> (Option<&'static str>, String) {
-    let client = clients::identify(&chat.client);
+    let client = clients::identify(&chat.client, clients.iter().map(|row| (row.id, row.name)));
     let name = clients.iter().find(|row| Some(row.id) == client).map(|row| row.name.to_string());
     (client, name.unwrap_or_else(|| chat.client.split_whitespace().next().unwrap_or("?").to_string()))
 }

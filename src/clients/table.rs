@@ -194,7 +194,7 @@ mod tests {
         for client in &BUILT_IN {
             assert!(!client.says.is_empty(), "{}: its chats would be nobody's", client.id);
             for words in client.says {
-                assert_eq!(super::super::identify(words), Some(client.id), "{words}");
+                assert_eq!(super::super::identify(words, []), Some(client.id), "{words}");
             }
         }
         let colours: HashSet<[u8; 3]> = BUILT_IN.iter().map(|client| client.color).chain([super::super::UNKNOWN_COLOR]).collect();

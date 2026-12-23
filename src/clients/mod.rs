@@ -149,23 +149,20 @@ pub fn all() -> Vec<&'static Client> {
 /// The client a session comes from, by the name it gave as it connected (MCP's `clientInfo`, as in
 /// "claude-code 2.1.4" or "claude-ai 0.1.0"): the id of a client the hub knows, or `None`. A client is
 /// known by its words ([`Client::says`]), whole and one after another: the longest ones, then the first
-/// ones, as "cursor-vscode" is Cursor. A described client is known by its id or its name.
-pub fn identify(client_info: &str) -> Option<&'static str> {
-    identify_among(all, client_info)
-}
-
-fn identify_among(all: impl FnOnce() -> Vec<&'static Client>, client_info: &str) -> Option<&'static str> {
+/// ones, as "cursor-vscode" is Cursor. A described client, which is among the `known` ones (each with
+/// its id and its name), is known by either.
+pub fn identify(client_info: &str, known: impl IntoIterator<Item = (&'static str, &'static str)>) -> Option<&'static str> {
     let info = words(client_info);
     let place = |phrase: &str| -> Option<(Reverse<usize>, usize)> {
         let phrase = words(phrase);
         let at = info.windows(phrase.len().max(1)).position(|part| part == phrase)?;
         Some((Reverse(phrase.len()), at))
     };
-    let known = BUILT_IN.iter().flat_map(|client| client.says.iter().filter_map(move |phrase| Some((place(phrase)?, client.id))));
-    if let Some((_, id)) = known.min() {
+    let said = BUILT_IN.iter().flat_map(|client| client.says.iter().filter_map(move |phrase| Some((place(phrase)?, client.id))));
+    if let Some((_, id)) = said.min() {
         return Some(id);
     }
-    all().into_iter().filter(|client| !is_built_in(client.id)).find(|client| place(client.id).or_else(|| place(client.name)).is_some()).map(|client| client.id)
+    known.into_iter().filter(|(id, _)| !is_built_in(id)).find(|(id, name)| place(id).or_else(|| place(name)).is_some()).map(|(id, _)| id)
 }
 
 /// The words of a name, in small letters.
@@ -417,7 +414,7 @@ mod tests {
     fn a_session_s_client_is_known_by_the_name_it_gives() {
         let described = CustomClient { name: "My Agent".to_string(), file: "/x".to_string(), ..Default::default() };
         let config = Config { custom_clients: [("cline".to_string(), described)].into(), ..Default::default() };
-        let identify = |info| identify_among(|| all_in(&config), info);
+        let identify = |info| identify(info, all_in(&config).into_iter().map(|client| (client.id, client.name)));
         assert_eq!(identify("claude-code 2.1.4"), Some(CLAUDE_CODE));
         assert_eq!(identify("claude-ai 0.1.0"), Some("claude-desktop"));
         assert_eq!(identify("local-agent-mode-figcraft 1.0.0"), Some("claude-desktop"));

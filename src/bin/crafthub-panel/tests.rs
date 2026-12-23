@@ -1,11 +1,12 @@
 use crate::demo::{self, Scene};
 use crate::model::Badge;
-use crate::shared::DiagnosisView;
+use crate::shared::{ClientRow, DiagnosisView};
 use crate::text::and_list;
 use crate::widgets::choice;
 use crate::words;
 use crate::{model, theme};
 use crafthub::catalog;
+use crafthub::control::ChatStatus;
 use crafthub::doctor::{Check, Fix, Found, Mark, Topic};
 use crafthub::hub::Hub;
 use eframe::egui::{self, vec2, Pos2, Rect};
@@ -86,6 +87,17 @@ fn a_chat_is_named_as_its_assistant_is() {
     let names: Vec<&str> =
         overview.in_use.iter().flat_map(|card| &card.chats).filter(|chat| chat.client == Some("codex")).map(|chat| chat.name.as_str()).collect();
     assert_eq!(names, ["Codex at work", "Codex at work"]);
+}
+
+/// So is one the person described to the hub, by its id or its name.
+#[test]
+fn a_chat_of_an_assistant_that_was_described_is_named_too() {
+    let mut clients = demo::shared(Scene::Main).clients;
+    clients.push(ClientRow { id: "mine", name: "My Agent", ..clients[0].clone() });
+    let chat = |client: &str| ChatStatus { client: client.to_string(), working: true, idle_for: None };
+    let groups = model::chat_groups(&[chat("my-agent 2.0"), chat("mine/1.0"), chat("other 1.0")], 0, &clients);
+    let named: Vec<(Option<&str>, String)> = groups.iter().map(|group| (group.client, group.label())).collect();
+    assert_eq!(named, [(Some("mine"), "My Agent ×2".to_string()), (None, "other".to_string())]);
 }
 
 /// A quiet chat counts as using its app for as long as its engine is kept up for it, which is a
