@@ -25,6 +25,7 @@ pub const ALL: &[Test] = &[
     ("an_engine_that_ends_at_once_is_reported_with_its_reason", an_engine_that_ends_at_once_is_reported_with_its_reason),
     ("an_updated_engine_is_started_once_no_session_is_connected", an_updated_engine_is_started_once_no_session_is_connected),
     ("an_engine_started_since_the_update_is_left_running", an_engine_started_since_the_update_is_left_running),
+    ("an_engine_started_again_after_a_crash_is_the_updated_one_too", an_engine_started_again_after_a_crash_is_the_updated_one_too),
     ("a_session_back_on_the_same_server_has_lost_nothing", a_session_back_on_the_same_server_has_lost_nothing),
     ("a_session_back_on_the_same_server_hears_what_became_of_its_engine", a_session_back_on_the_same_server_hears_what_became_of_its_engine),
     ("a_workspace_that_ended_meanwhile_is_told_to_all_who_come_back", a_workspace_that_ended_meanwhile_is_told_to_all_who_come_back),
@@ -431,6 +432,19 @@ fn an_engine_started_since_the_update_is_left_running() {
     thread::sleep(Duration::from_millis(700));
     assert_eq!(hub.status(port).expect("the server answers")["engine"]["restarts"], 0);
     assert_eq!(hub.engine_starts().len(), starts);
+}
+
+/// That one was never at rest, where the server could see that its next start is on the new version.
+fn an_engine_started_again_after_a_crash_is_the_updated_one_too() {
+    let hub = TestHub::new("an_engine_started_again_after_a_crash_is_the_updated_one_too");
+    let port = hub.serve_with_updates(0);
+    let mut session = Connected::to(&hub, port);
+    hub.publish_an_update();
+    session.tool("crash", json!({}));
+    hub.wait_for_server(port, "the engine to start again", |status| status["engine"]["restarts"] == 1 && status["engine"]["state"] == "ready");
+    drop(session);
+    thread::sleep(Duration::from_millis(700));
+    assert_eq!(hub.status(port).expect("the server answers")["engine"]["restarts"], 1, "the one after the crash");
 }
 
 /// Why it ended is the last thing an engine says, and it may still be on its way when the engine
