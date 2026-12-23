@@ -628,6 +628,17 @@ fn a_client_described_again_takes_its_servers_along() {
     hub.run(&["clients", "off", "cline"]);
     hub.run(&["clients", "add", "cline", "--file", arg(&first)]);
     assert_eq!(servers_in(&first), json!({ "keep": own }));
+
+    // With the file it had broken, and the new one not to be changed either, both are said.
+    fs::write(&first, json!({ "mcpServers": { "one": ours("one") } }).to_string()).unwrap();
+    hub.run(&["clients", "on", "cline"]);
+    let editor = hub.user.join("editor").join("mcp.json");
+    add_client(&hub, "editor", &editor, true);
+    fs::write(&first, r#"{ "mcpServers": { "one": { "command": "crafthub""#).unwrap();
+    fs::write(&second, r#"{ "mcpServers": {}, "mcpServers": {} }"#).unwrap();
+    let said = hub.run_failing(&["clients", "add", "cline", "--file", arg(&second)]);
+    assert!(said.contains("cline is described anew, but") && said.contains("has `mcpServers` in it twice"), "{said}");
+    assert!(said.contains("may still be where they were") && said.contains(arg(&first)), "{said}");
 }
 
 /// Claude Code changes its settings itself, through its `claude` program: the client that is on when
@@ -724,6 +735,12 @@ fn a_described_client_keeps_its_comments_and_an_unknown_format_is_said() {
     let said = hub.run_failing(&["on", "fake"]);
     assert!(said.contains(why), "{said}");
     assert_eq!(fs::read_to_string(&file).unwrap(), before);
+
+    // Described again, as that says to, with the hub's server in the file: it is right where it is.
+    fs::write(&file, &with_it).unwrap();
+    let said = hub.run(&["clients", "add", "editor", "--file", arg(&file), "--format", "jsonc"]);
+    assert_eq!(said.trim(), "editor: described anew.");
+    assert_eq!(fs::read_to_string(&file).unwrap(), with_it);
 }
 
 /// What the hub made for a client goes with its last server: the whole file, for one that isn't on
