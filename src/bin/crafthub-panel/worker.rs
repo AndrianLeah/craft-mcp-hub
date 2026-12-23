@@ -146,14 +146,8 @@ pub(super) fn run(job: Job, shared: &Mutex<Shared>, ctx: &egui::Context) {
         return;
     }
 
-    // The app the job is about, and whether it turns it on: for the window that says what went wrong.
-    let (about, turns_on) = match &job {
-        Job::Add(id) | Job::TurnOn(id) | Job::MoveAndTurnOn(id, _) => (Some(id.clone()), true),
-        Job::Remove(id) | Job::TurnOff(id) | Job::Restart(id) | Job::SetPort(id, _) | Job::SetRoots(id, _, _) | Job::CloseLibrary(id) => {
-            (Some(id.clone()), false)
-        }
-        _ => (None, false),
-    };
+    // For the window that says what went wrong.
+    let (about, turns_on) = (job.about().map(str::to_string), job.turns_on());
 
     // What happened, for the status line; or why it failed, with the sentence that says what did.
     let (outcome, failed): (Result<Option<Note>, String>, String) = match job {

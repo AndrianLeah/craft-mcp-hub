@@ -36,6 +36,8 @@ macro_rules! tr {
     };
 }
 
+mod jobs;
+use jobs::Job;
 mod theme;
 use theme::th;
 
@@ -223,42 +225,6 @@ struct Shared {
     newer: Option<Newer>,
     /// The folders the hub also looks in for apps, as the settings have them.
     app_folders: Vec<String>,
-}
-
-#[derive(Debug)]
-enum Job {
-    Add(String),
-    AddCustom {
-        id: String,
-        options: AddOptions,
-    },
-    Remove(String),
-    TurnOn(String),
-    TurnOff(String),
-    Restart(String),
-    SetPort(String, u16),
-    /// The folders an app may use (none: any file), and the one it saves into, for an app that
-    /// saves into one folder only.
-    SetRoots(String, Vec<String>, Option<String>),
-    /// The folders the hub also looks in for apps: all of them, as the window leaves them.
-    SetAppFolders(Vec<String>),
-    CloseLibrary(String),
-    Diagnose(String),
-    /// Moves an app to a free port, then turns it on.
-    MoveAndTurnOn(String, u16),
-    /// Keeps the panel's language, by its code, in the hub's settings.
-    SetLanguage(String),
-    /// Keeps the panel's theme (`light`, `dark`, or none for the system's) in the hub's settings.
-    SetTheme(Option<String>),
-    SetUpNew,
-    AllOn,
-    AllOff,
-    CheckAll,
-    UpdateCatalog,
-    /// Looks for the apps again, with the launcher's newest list of them.
-    LookAgain,
-    SetClient(&'static str, bool),
-    Uninstall,
 }
 
 // ---------------------------------------------------------------- worker
