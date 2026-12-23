@@ -7,14 +7,12 @@
 //! release's SHA256SUMS.txt and the program is signed by the app's own Apple team (from the catalog).
 
 use crate::catalog::CatalogApp;
-use crate::{discover, files, paths, proc};
+use crate::download::{self, plain_version};
+use crate::{discover, files, lock, paths, proc};
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-
-/// A download lock older than this was left by a download that died: curl gives up after 15 minutes.
-const LOCK_GIVEN_UP_AFTER: Duration = Duration::from_secs(20 * 60);
 
 /// The file in a fetched tool's folder that says which version it is.
 const VERSION_FILE: &str = "VERSION";
@@ -25,11 +23,6 @@ fn binary(app: &CatalogApp) -> &str {
     } else {
         &app.binary
     }
-}
-
-/// A version as it may appear in a URL and a file name: nothing but digits, letters, `.`, `-`, `+`.
-fn plain_version(version: &str) -> bool {
-    !version.is_empty() && version.len() < 40 && version.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'))
 }
 
 /// The version of the desktop app installed on this computer.
@@ -46,6 +39,11 @@ pub fn desktop_version(app: &CatalogApp) -> Option<String> {
 /// The version of the tool the hub fetched for the app, if it fetched one.
 pub fn fetched_version(app: &CatalogApp) -> Option<String> {
     fs::read_to_string(discover::tool_dir(app).join(VERSION_FILE)).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+}
+
+/// Whether an app's tool is one the hub fetched.
+pub fn is_ours(cli: &[String]) -> bool {
+    cli.first().is_some_and(|program| Path::new(program).starts_with(paths::tools_dir()))
 }
 
 /// Whether the tool the hub fetched is for another version than the desktop app now installed (the
@@ -80,29 +78,6 @@ fn tool(name: &str) -> PathBuf {
     paths::find_in_path(name).unwrap_or_else(|| PathBuf::from("/usr/bin").join(name))
 }
 
-fn download(url: &str, to: &Path) -> Result<(), String> {
-    // curl gives up after its own 15 minutes; this is only in case it hangs past them.
-    let out = proc::run_for(
-        &tool("curl"),
-        &[
-            OsStr::new("-fsSL"),
-            OsStr::new("--proto"),
-            OsStr::new("=https"),
-            OsStr::new("--max-time"),
-            OsStr::new("900"),
-            OsStr::new("-o"),
-            to.as_os_str(),
-            OsStr::new(url),
-        ],
-        Duration::from_secs(16 * 60),
-    );
-    if out.ok {
-        Ok(())
-    } else {
-        Err(format!("could not download {url}: {}", out.text))
-    }
-}
-
 /// Downloads the app's command-line tool for the installed version of its desktop app and puts it
 /// in the hub's tools folder. Returns the program.
 pub fn fetch_cli(app: &CatalogApp) -> Result<PathBuf, String> {
@@ -124,19 +99,13 @@ pub fn fetch_cli(app: &CatalogApp) -> Result<PathBuf, String> {
     files::create_private_dir(&paths::hub_home()).map_err(|e| e.to_string())?;
     fs::create_dir_all(&tools).map_err(|e| format!("could not create {}: {e}", tools.display()))?;
     // One download per app at a time: the panel, a command and a server may all want it at once.
-    let lock = tools.join(format!(".{}.lock", app.id));
-    let abandoned = fs::metadata(&lock).and_then(|m| m.modified()).ok().and_then(|at| at.elapsed().ok()).is_some_and(|age| age > LOCK_GIVEN_UP_AFTER);
-    if abandoned {
-        let _ = fs::remove_file(&lock);
-    }
-    if fs::OpenOptions::new().write(true).create_new(true).open(&lock).is_err() {
-        return Err(format!("{}'s command-line tool is already being downloaded.", app.name));
-    }
+    let _lock = lock::take(&tools.join(format!(".{}.lock", app.id)), Duration::ZERO)
+        .map_err(|e| format!("could not write in {}: {e}", tools.display()))?
+        .ok_or_else(|| format!("{}'s command-line tool is already being downloaded.", app.name))?;
     let staging = tools.join(format!(".{}-{}", app.id, std::process::id()));
     let _ = fs::remove_dir_all(&staging);
     let outcome = fs::create_dir_all(&staging).map_err(|e| e.to_string()).and_then(|()| fetch_into(app, &staging, &base, &asset, &program, &version));
     let _ = fs::remove_dir_all(&staging);
-    let _ = fs::remove_file(&lock);
     let program = outcome?;
     discover::forget(&app.id);
     Ok(program)
@@ -144,12 +113,12 @@ pub fn fetch_cli(app: &CatalogApp) -> Result<PathBuf, String> {
 
 fn fetch_into(app: &CatalogApp, staging: &Path, base: &str, asset: &str, program: &str, version: &str) -> Result<PathBuf, String> {
     let sums_file = staging.join("SHA256SUMS.txt");
-    download(&format!("{base}/SHA256SUMS.txt"), &sums_file)?;
+    download::to_file(&format!("{base}/SHA256SUMS.txt"), &sums_file)?;
     let sums = fs::read_to_string(&sums_file).map_err(|e| e.to_string())?;
     let expected = listed_sum(&sums, asset).ok_or_else(|| format!("The {} {version} release has no {asset}.", app.name))?;
 
     let zip = staging.join(asset);
-    download(&format!("{base}/{asset}"), &zip)?;
+    download::to_file(&format!("{base}/{asset}"), &zip)?;
     let summed = proc::run(&tool("shasum"), &[OsStr::new("-a"), OsStr::new("256"), zip.as_os_str()]);
     let actual = summed.stdout.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
     if !summed.ok || actual != expected {
@@ -204,14 +173,5 @@ mod tests {
         );
         assert_eq!(listed_sum(sums, "pdfcraft-cli-0.21.1-macos"), None);
         assert_eq!(listed_sum("short  x.zip", "x.zip"), None);
-    }
-
-    #[test]
-    fn versions_must_be_plain() {
-        assert!(plain_version("0.21.1"));
-        assert!(plain_version("1.0.0-beta.2"));
-        assert!(!plain_version("0.1/../../x"));
-        assert!(!plain_version("0.1?x=1"));
-        assert!(!plain_version(""));
     }
 }

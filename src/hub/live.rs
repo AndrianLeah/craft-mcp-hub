@@ -10,20 +10,7 @@ pub fn live_id(base: &str) -> String {
 /// The control token a live server gives its desktop app and the tool in their environment: the
 /// one in its file, or a new one, 64 hex characters, kept there (private) for the next time.
 pub(super) fn live_token(base: &str) -> Option<String> {
-    token_in(&live_token_file(base))
-}
-
-/// The token in `file`, or a new one written there when it holds none.
-pub(super) fn token_in(file: &Path) -> Option<String> {
-    let valid = |text: &str| text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit());
-    if let Some(token) = std::fs::read_to_string(file).ok().map(|text| text.trim().to_string()).filter(|text| valid(text)) {
-        return Some(token);
-    }
-    let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes).ok()?;
-    let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    crate::files::write_atomic(file, token.as_bytes()).ok()?;
-    Some(token)
+    crate::token::load_or_create(&live_token_file(base)).ok()
 }
 
 /// Where a live server keeps the control token of its desktop app (the app makes it when missing).
@@ -46,7 +33,8 @@ pub(super) fn preferred_live_ports(base_port: u16) -> (Option<u16>, Option<u16>)
 /// Gives an app's live server its ports, keeping the ones it has unless others are asked for. The
 /// app must have been added. Returns the live server.
 pub(super) fn set_up_live(base: &str, port: Option<u16>, control: Option<u16>) -> Result<App, String> {
-    let app = Hub::load().app(base).ok_or_else(|| unknown(base))?;
+    // Asked before the settings are locked: the answer may have to wait for the tool's help.
+    let app = known(base)?;
     if !app.drives_window() {
         return Err(cannot_go_live(&app));
     }
@@ -111,13 +99,12 @@ pub fn live_base(id: &str) -> Option<String> {
 /// not turned on.
 pub fn set_control(id: &str, port: u16) -> Result<(), String> {
     config::ensure_writable()?;
-    let base = live_base(id).unwrap_or_else(|| id.to_string());
-    let app = Hub::load().app(&base).ok_or_else(|| unknown(&base))?;
+    let app = known(&live_base(id).unwrap_or_else(|| id.to_string()))?;
     if !app.drives_window() {
         return Err(cannot_go_live(&app));
     }
-    set_up(&base)?;
-    let changed = set_up_live(&base, None, Some(port))?;
+    set_up(&app.id)?;
+    let changed = set_up_live(&app.id, None, Some(port))?;
     if was_running(&changed) {
         start_server(&changed)?;
     }

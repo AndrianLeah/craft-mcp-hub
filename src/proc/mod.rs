@@ -1,9 +1,10 @@
 //! Running other programs: quietly, captured, owned with everything they start, or detached.
 
+use crate::sync;
 use std::io::{self, Read};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -31,6 +32,7 @@ thread_local! {
     static PAUSE_BEFORE_JOB: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
 }
 
+#[derive(Default)]
 pub struct Output {
     pub ok: bool,
     pub stdout: String,
@@ -70,26 +72,48 @@ pub fn run_for<S: AsRef<std::ffi::OsStr>>(program: &Path, args: &[S], timeout: D
         let name = program.file_name().map_or_else(|| program.display().to_string(), |name| name.to_string_lossy().into_owned());
         return Output { ok: false, stdout: String::new(), text: format!("{name} did not finish within {}: it was ended", crate::timefmt::span(timeout)) };
     };
-    // Its output is what came by then; a pipe still held open somewhere is not waited for.
-    let left = deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(200));
-    let stdout = String::from_utf8_lossy(&stdout.recv_timeout(left).unwrap_or_default()).into_owned();
-    let stderr = String::from_utf8_lossy(&stderr.recv_timeout(Duration::from_millis(200)).unwrap_or_default()).into_owned();
+    let (stdout, stderr) = (stdout.text(), stderr.text());
     let text = format!("{stdout}{stderr}").trim().to_string();
     Output { ok: status.success(), stdout, text }
 }
 
+/// What a program prints on a pipe, as it comes.
+struct Printed {
+    bytes: Arc<Mutex<Vec<u8>>>,
+    /// Hung up at the end of the pipe.
+    reading: mpsc::Receiver<()>,
+}
+
 /// Reads a pipe to its end on a thread of its own, so a program that fills one pipe can't block on
 /// it while the other is read.
-fn read_all(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<Vec<u8>> {
-    let (done, read) = mpsc::channel();
-    thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(mut pipe) = pipe {
-            let _ = pipe.read_to_end(&mut bytes);
-        }
-        let _ = done.send(bytes);
-    });
-    read
+fn read_all(pipe: Option<impl Read + Send + 'static>) -> Printed {
+    let bytes = Arc::new(Mutex::new(Vec::new()));
+    let (until_the_end, reading) = mpsc::channel();
+    if let Some(mut pipe) = pipe {
+        let bytes = Arc::clone(&bytes);
+        thread::spawn(move || {
+            let _until_the_end: mpsc::Sender<()> = until_the_end;
+            let mut chunk = [0; 8192];
+            loop {
+                match pipe.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(read) => sync::lock(&bytes).extend_from_slice(&chunk[..read]),
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    Err(_) => break,
+                }
+            }
+        });
+    }
+    Printed { bytes, reading }
+}
+
+impl Printed {
+    /// What it printed, once it has ended. Its pipe ends then too, unless something it left behind
+    /// still holds it: that isn't waited for past a moment, and what came by then is what there is.
+    fn text(&self) -> String {
+        let _ = self.reading.recv_timeout(Duration::from_secs(2));
+        String::from_utf8_lossy(&sync::lock(&self.bytes)).into_owned()
+    }
 }
 
 /// A program the hub runs and owns, with every program it starts: they end together. On Unix it
@@ -287,20 +311,23 @@ fn spawn_detached_in(program: &Path, args: &[String], env: &[(String, String)], 
     let mut command = Command::new(program);
     command.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     command.envs(env.iter().map(|(name, value)| (name, value)));
+    // As a full path: given from the current folder, it would be another one from `dir`.
+    if std::env::var_os("CRAFTHUB_HOME").is_some() {
+        command.env("CRAFTHUB_HOME", crate::paths::hub_home());
+    }
     if dir.is_dir() {
         command.current_dir(dir);
     }
     detach(command)
 }
 
-/// Whether a program by this file name is running, as far as the system's process list tells.
+/// Whether a program by this file name is running. On Windows the system is asked directly:
+/// `tasklist` takes a second, and on a busy computer many, while the app's first call waits.
 pub fn is_running(file_name: &str) -> bool {
-    if cfg!(windows) {
-        // As CSV: the table cuts names longer than 25 characters.
-        let filter = format!("IMAGENAME eq {file_name}");
-        let listed = run(Path::new("tasklist"), &["/FI", filter.as_str(), "/FO", "CSV", "/NH"]);
-        listed.ok && listed.stdout.to_ascii_lowercase().contains(&format!("\"{}\"", file_name.to_ascii_lowercase()))
-    } else {
+    #[cfg(windows)]
+    return os::is_running(file_name);
+    #[cfg(not(windows))]
+    {
         // `pgrep -x` matches the first 15 characters of the name on Linux.
         let short: String = file_name.chars().take(15).collect();
         run(Path::new("pgrep"), &["-x", short.as_str()]).ok
@@ -422,6 +449,30 @@ mod tests {
         let out = run_for(Path::new(program), &args, Duration::from_secs(20));
         assert!(out.ok, "{}", out.text);
         assert_eq!(out.stdout.trim(), "hello");
+    }
+
+    /// A helper it started, out of reach of what ends its other programs, keeps its output open.
+    #[test]
+    fn what_a_program_printed_is_there_though_something_still_holds_its_pipe() {
+        let (pipe, mut held) = std::io::pipe().unwrap();
+        let printed = read_all(Some(pipe));
+        std::io::Write::write_all(&mut held, b"figcraft-cli 0.21.0\n").unwrap();
+        let began = Instant::now();
+        assert_eq!(printed.text(), "figcraft-cli 0.21.0\n");
+        assert!(began.elapsed() < Duration::from_secs(10), "{:?}", began.elapsed());
+        drop(held);
+        assert_eq!(printed.text(), "figcraft-cli 0.21.0\n");
+    }
+
+    #[test]
+    fn a_running_program_is_found_by_its_file_name() {
+        let me = std::env::current_exe().unwrap().file_name().unwrap().to_string_lossy().into_owned();
+        assert!(is_running(&me), "{me} runs this test");
+        assert!(!is_running("no-such-craft.exe"));
+        if cfg!(windows) {
+            assert!(is_running(&me.to_uppercase()), "on Windows, whatever the case");
+            assert!(!is_running(&me[1..]), "the whole name");
+        }
     }
 
     /// Its handle, or on Unix its entry until it is reaped, is still there: that is no program running.

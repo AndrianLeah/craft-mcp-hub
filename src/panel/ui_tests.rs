@@ -4,6 +4,7 @@
 //! the hub: what the panel asks for is a job, caught by the test.
 
 use super::*;
+use crate::testing::{isolate, Folder};
 use egui::accesskit::{Action, Node, NodeId, Role, Toggled};
 use std::collections::HashMap;
 
@@ -304,7 +305,7 @@ fn past_the_edges(nodes: &[&Node], width: f32) -> Vec<String> {
 /// Runs `check` in a test program of its own, the panel in `language` ("" for English): the
 /// language is the whole program's, and the other tests read English.
 fn alone(test: &str, language: &str, check: impl FnOnce()) {
-    alone_with(&format!("ui_tests::{test}"), &[], || {
+    alone_in(&format!("ui_tests::{test}"), None, || {
         if !language.is_empty() {
             lang::choose(language);
         }
@@ -317,20 +318,21 @@ pub(crate) fn running_alone(path: &str) -> bool {
     std::env::var("CRAFTHUB_PANEL_TEST_ALONE").as_deref() == Ok(path)
 }
 
-/// Runs the test at `path` in a test program of its own, with these variables set, and fails when
-/// it fails; in that program, runs `check`.
-pub(crate) fn alone_with(path: &str, env: &[(&str, &std::ffi::OsStr)], check: impl FnOnce()) {
+/// Runs the test at `path` in a test program of its own, and fails when it fails; in that program,
+/// runs `check`. With a `scratch` folder, the program has a hub of its own there, in English, and
+/// sees none of this computer's apps and AI clients.
+pub(crate) fn alone_in(path: &str, scratch: Option<&Path>, check: impl FnOnce()) {
     if running_alone(path) {
         check();
         return;
     }
     let exe = std::env::current_exe().expect("the test program");
-    let run = std::process::Command::new(exe)
-        .args(["--exact", path, "--nocapture", "--test-threads=1"])
-        .env("CRAFTHUB_PANEL_TEST_ALONE", path)
-        .envs(env.iter().copied())
-        .output()
-        .expect("the run of its own");
+    let mut alone = std::process::Command::new(exe);
+    alone.args(["--exact", path, "--nocapture", "--test-threads=1"]).env("CRAFTHUB_PANEL_TEST_ALONE", path);
+    if let Some(scratch) = scratch {
+        isolate(&mut alone, &scratch.join("hub"), &scratch.join("user")).env("CRAFTHUB_LANG", "en");
+    }
+    let run = alone.output().expect("the run of its own");
     let said = format!("{}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
     assert!(run.status.success(), "{said}");
     assert!(said.contains("1 passed"), "{said}");
@@ -342,17 +344,15 @@ const WIDTHS: [f32; 5] = [480.0, 640.0, 860.0, 1000.0, 1400.0];
 /// leaves the folder empty. (Asking an app's tool what it can do does both.)
 #[test]
 fn the_scenes_run_and_save_nothing() {
-    let home = std::env::temp_dir().join(format!("crafthub-scenes-test-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&home);
-    std::fs::create_dir_all(&home).unwrap();
-    alone_with("ui_tests::the_scenes_run_and_save_nothing", &[("CRAFTHUB_HOME", home.as_os_str())], || {
+    let scratch = Folder::new("scenes");
+    std::fs::create_dir(scratch.join("hub")).unwrap();
+    alone_in("ui_tests::the_scenes_run_and_save_nothing", Some(&scratch), || {
         for scene in ["main", "details", "many-details", "uninstalled"] {
             Driver::new(scene, 860.0, 700.0).frames(3);
         }
         let left: Vec<_> = std::fs::read_dir(crafthub::paths::hub_home()).unwrap().flatten().map(|entry| entry.file_name()).collect();
         assert!(left.is_empty(), "{left:?}");
     });
-    let _ = std::fs::remove_dir_all(&home);
 }
 
 // ---------------------------------------------------------------- how it looks, everywhere

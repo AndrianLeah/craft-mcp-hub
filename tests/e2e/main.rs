@@ -10,6 +10,8 @@
 //!
 //! `cargo test --test e2e` runs them; a name, or part of one, runs only those tests.
 
+#[path = "../common/mod.rs"]
+mod common;
 mod engine;
 mod scenarios;
 mod session_cases;

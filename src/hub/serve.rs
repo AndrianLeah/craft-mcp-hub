@@ -4,6 +4,7 @@
 use super::*;
 use crate::logger::Logger;
 use crate::server::{self, LiveSpec, Note, ServerSpec};
+use crate::token;
 use std::sync::Arc;
 
 /// How long the desktop app may take to open its control port, or its window to agents.
@@ -12,6 +13,11 @@ const APP_OPENS_WITHIN: Duration = Duration::from_secs(60);
 /// Runs the server until it ends. Returns the program's exit code: what went wrong is in its log.
 pub fn serve(id: &str) -> i32 {
     let log = Logger::new(id);
+    if let Err(why) = token::load() {
+        log.write(&why);
+        eprintln!("crafthub {id}: {why}");
+        return 2;
+    }
     // The tool is the app's, for its live server too. One the hub fetched that has gone missing is
     // fetched again before anything starts; one that is only out of date is updated by the server
     // in the background (`ServerSpec::update`).

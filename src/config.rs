@@ -1,12 +1,13 @@
 //! The hub's settings: which apps are set up, on which port, and how custom apps are started.
 
+use crate::lock;
 use crate::profiles::Start;
 use crate::{files, paths};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 /// How many minutes an engine may sit with no session before its server stops it, unless the
@@ -273,7 +274,9 @@ pub fn update<T>(change: impl FnOnce(&mut Config) -> Result<T, String>) -> Resul
 }
 
 fn update_in<T>(file: &Path, lock: &Path, change: impl FnOnce(&mut Config) -> Result<T, String>) -> Result<T, String> {
-    let _lock = lock_file(lock)?;
+    let _lock = lock::take(lock, Duration::from_secs(10))
+        .map_err(|e| format!("cannot take the settings' lock {}: {e}", lock.display()))?
+        .ok_or_else(|| format!("the hub's settings are being changed by another program (lock {}): try again", lock.display()))?;
     let mut config = Config::load_from(file);
     config.writable()?;
     let before = config.clone();
@@ -290,46 +293,6 @@ pub fn ensure_writable() -> Result<(), String> {
     Config::load().writable()
 }
 
-/// Held while the settings are read, changed and written back.
-struct Lock(PathBuf);
-
-impl Drop for Lock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
-}
-
-/// Takes the settings' lock, waiting up to 10 seconds for whoever holds it. A lock older than 30
-/// seconds was left by a program that ended without letting it go, and is taken over.
-fn lock_file(file: &Path) -> Result<Lock, String> {
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        match fs::OpenOptions::new().write(true).create_new(true).open(file) {
-            Ok(_) => return Ok(Lock(file.to_path_buf())),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                let age = fs::metadata(file).and_then(|meta| meta.modified()).ok().and_then(|at| at.elapsed().ok());
-                if age.is_some_and(|age| age > Duration::from_secs(30)) {
-                    let _ = fs::remove_file(file);
-                    continue;
-                }
-                if std::time::Instant::now() >= deadline {
-                    return Err(format!("the hub's settings are being changed by another program (lock {}): try again", file.display()));
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let dir = file.parent().ok_or_else(|| format!("no folder for {}", file.display()))?;
-                fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
-            }
-            // Windows answers so for an instant while another program is deleting the lock.
-            Err(e) if cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied && std::time::Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            Err(e) => return Err(format!("cannot take the settings' lock {}: {e}", file.display())),
-        }
-    }
-}
-
 /// A wait in minutes, as a duration. 0 (or anything that isn't a positive number) is never, and so
 /// is a wait too long to count.
 fn minutes(minutes: f64) -> Option<Duration> {
@@ -342,6 +305,7 @@ fn minutes(minutes: f64) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Folder;
 
     #[test]
     fn idle_stop_is_the_apps_own_then_the_hubs_then_ten_minutes() {
@@ -414,10 +378,8 @@ control = 7730
 
     /// Runs a test on a settings file of its own, not made yet, and its lock.
     fn in_a_folder(name: &str, test: impl FnOnce(&Path, &Path)) {
-        let dir = std::env::temp_dir().join(format!("crafthub-config-{name}-test-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
+        let dir = Folder::new(name);
         test(&dir.join("config.toml"), &dir.join("config.toml.lock"));
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -439,7 +401,7 @@ control = 7730
             })
             .unwrap();
             assert_eq!(fs::read_to_string(file).unwrap(), text);
-            assert!(!lock.exists(), "let go of when done");
+            assert!(lock::take(lock, Duration::ZERO).unwrap().is_some(), "let go of when done");
 
             update_in(file, lock, |config| {
                 config.theme = Some("light".into());
@@ -447,54 +409,6 @@ control = 7730
             })
             .unwrap();
             assert_eq!(Config::load_from(file).theme.as_deref(), Some("light"));
-        });
-    }
-
-    #[test]
-    fn a_lock_left_by_a_program_that_ended_is_taken_over() {
-        let dir = std::env::temp_dir().join(format!("crafthub-stale-lock-test-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("config.toml.lock");
-        let stale = fs::File::create(&file).unwrap();
-        stale.set_modified(std::time::SystemTime::now() - Duration::from_secs(60)).unwrap();
-        drop(stale);
-        let began = std::time::Instant::now();
-        let lock = lock_file(&file).unwrap();
-        assert!(began.elapsed() < Duration::from_secs(2), "taken over at once, not after the wait");
-        drop(lock);
-        assert!(!file.exists(), "let go of when done");
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn the_lock_is_held_by_one_at_a_time() {
-        let dir = std::env::temp_dir().join(format!("crafthub-lock-test-{}", std::process::id()));
-        let file = dir.join("config.toml.lock");
-        let first = lock_file(&file).unwrap();
-        let waiting = {
-            let file = file.clone();
-            std::thread::spawn(move || {
-                let began = std::time::Instant::now();
-                let _second = lock_file(&file).unwrap();
-                began.elapsed()
-            })
-        };
-        std::thread::sleep(Duration::from_millis(300));
-        drop(first);
-        assert!(waiting.join().unwrap() >= Duration::from_millis(250));
-        assert!(!file.exists());
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    /// Each finds the lock at every moment of another's letting it go.
-    #[test]
-    fn a_lock_being_let_go_is_waited_for() {
-        in_a_folder("contended-lock", |_, lock| {
-            std::thread::scope(|scope| {
-                for _ in 0..6 {
-                    scope.spawn(|| (0..40).for_each(|_| drop(lock_file(lock).unwrap())));
-                }
-            });
         });
     }
 

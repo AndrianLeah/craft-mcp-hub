@@ -3,8 +3,9 @@
 //! that can't be added, paths with spaces, uninstalling. What must never happen: settings lost,
 //! a client's file broken or left with a dead entry, an engine given folders it shouldn't have.
 
+use crate::common::install_dir;
 use crate::scenarios::Test;
-use crate::support::{arg, free_port, port_in_use, servers_in, skip, use_test_client, wait_for, Program, TestHub};
+use crate::support::{arg, free_port, port_in_use, servers_in, use_test_client, wait_for, Program, TestHub};
 use serde_json::{json, Value};
 use std::fs;
 use std::io::Write;
@@ -15,6 +16,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 pub const ALL: &[Test] = &[
+    ("a_test_sees_only_the_apps_and_clients_it_is_given", a_test_sees_only_the_apps_and_clients_it_is_given),
     ("settings_that_cant_be_read_are_never_changed", settings_that_cant_be_read_are_never_changed),
     ("checks_that_nothing_started_ask_the_hub", checks_that_nothing_started_ask_the_hub),
     ("changes_made_at_the_same_time_are_all_kept", changes_made_at_the_same_time_are_all_kept),
@@ -29,9 +31,12 @@ pub const ALL: &[Test] = &[
     ("a_toml_client_gets_a_table_of_its_own", a_toml_client_gets_a_table_of_its_own),
     ("an_app_started_like_another_is_given_its_folders_the_same_way", an_app_started_like_another_is_given_its_folders_the_same_way),
     ("removing_an_app_finishes_when_a_clients_file_cant_be_read", removing_an_app_finishes_when_a_clients_file_cant_be_read),
+    ("the_live_server_of_an_app_uninstalled_since_can_still_be_taken_out", the_live_server_of_an_app_uninstalled_since_can_still_be_taken_out),
     ("ports_already_given_or_taken_are_refused", ports_already_given_or_taken_are_refused),
     ("a_server_on_an_apps_port_is_asked_only_if_it_is_the_apps", a_server_on_an_apps_port_is_asked_only_if_it_is_the_apps),
     ("add_refuses_what_it_cant_use_and_changes_nothing", add_refuses_what_it_cant_use_and_changes_nothing),
+    ("a_former_id_adds_no_second_copy_and_hides_nothing", a_former_id_adds_no_second_copy_and_hides_nothing),
+    ("an_app_renamed_since_it_was_added_is_reached_by_its_new_name", an_app_renamed_since_it_was_added_is_reached_by_its_new_name),
     ("a_custom_app_keeps_its_program_as_a_full_path_and_its_port", a_custom_app_keeps_its_program_as_a_full_path_and_its_port),
     ("on_starts_nothing_when_the_only_clients_file_is_broken", on_starts_nothing_when_the_only_clients_file_is_broken),
     ("on_registers_where_it_can_and_says_where_it_could_not", on_registers_where_it_can_and_says_where_it_could_not),
@@ -41,6 +46,7 @@ pub const ALL: &[Test] = &[
     ("uninstall_with_settings_that_cant_be_read_still_cleans_the_clients", uninstall_with_settings_that_cant_be_read_still_cleans_the_clients),
     ("paths_with_spaces_and_accents_reach_the_engine_whole", paths_with_spaces_and_accents_reach_the_engine_whole),
     ("a_library_outside_the_apps_folders_is_refused", a_library_outside_the_apps_folders_is_refused),
+    ("a_hub_folder_given_from_the_current_one_is_the_servers_too", a_hub_folder_given_from_the_current_one_is_the_servers_too),
     ("apps_in_a_folder_named_for_them_are_found_and_run_from_there", apps_in_a_folder_named_for_them_are_found_and_run_from_there),
 ];
 
@@ -56,6 +62,15 @@ fn place_engine(hub: &TestHub, to: &Path) {
         fs::copy(hub.engine(), to).unwrap();
         thread::sleep(Duration::from_millis(500));
     }
+}
+
+/// Puts the stand-in engine where PdfCraft's tool is installed. ArtCraft's list has the app under
+/// `pdfcraft`, with `printcraft` as the id it had before.
+fn install_pdfcraft(hub: &TestHub) -> PathBuf {
+    let program = install_dir(&hub.user, "PdfCraft").join(crafthub::paths::exe_name("pdfcraft-cli"));
+    fs::create_dir_all(program.parent().unwrap()).unwrap();
+    place_engine(hub, &program);
+    program
 }
 
 /// Describes a JSON client to the hub, with its settings file there, and enables it if asked.
@@ -124,12 +139,35 @@ fn engine_name(hub: &TestHub) -> String {
     hub.engine().file_name().expect("a program has a name").to_string_lossy().into_owned()
 }
 
-/// Uninstalling deletes the macOS app from /Applications, which no test folder stands in for: on
-/// a Mac where Craft MCP Hub is installed, the tests that uninstall don't run.
-fn skip_if_the_real_app_is_in_the_way() {
-    if cfg!(target_os = "macos") && Path::new("/Applications/Craft MCP Hub.app").exists() {
-        skip("Craft MCP Hub is installed in /Applications and uninstalling would delete it");
-    }
+/// `CRAFTHUB_HOME=./hub crafthub on fake`: the server the command starts runs in the hub's folder,
+/// and must not look for `./hub` from there.
+fn a_hub_folder_given_from_the_current_one_is_the_servers_too() {
+    let mut hub = TestHub::new("a_hub_folder_given_from_the_current_one_is_the_servers_too");
+    use_test_client(&hub);
+    hub.add_app("fake");
+    let full = hub.home.clone();
+    hub.home = Path::new(".").join(full.file_name().unwrap());
+    hub.run(&["on", "fake"]);
+    let checked = hub.run(&["check", "fake"]);
+    hub.home = full;
+    assert!(checked.contains("OK"), "{checked}");
+    assert!(!hub.home.join(hub.home.file_name().unwrap()).exists(), "the server made a hub folder in the hub's folder");
+}
+
+/// The hub under test finds the apps and the AI clients in the test's folders, and none of this
+/// computer's: their tools would be run, their servers asked, their files read and changed.
+fn a_test_sees_only_the_apps_and_clients_it_is_given() {
+    let hub = TestHub::new("a_test_sees_only_the_apps_and_clients_it_is_given");
+    let program = install_pdfcraft(&hub);
+    fs::create_dir_all(hub.user.join(".cursor")).unwrap();
+
+    let ids = |json: String, key: &str| -> Vec<String> {
+        let listed: Value = serde_json::from_str(&json).expect("a list in JSON");
+        listed.as_array().unwrap().iter().filter(|one| one[key] == true).map(|one| one["id"].as_str().unwrap().to_string()).collect()
+    };
+    assert_eq!(ids(hub.run(&["list", "--json"]), "installed"), ["pdfcraft"]);
+    assert_eq!(listed(&hub, "pdfcraft")["engine"][0], arg(&program));
+    assert_eq!(ids(hub.run(&["clients", "--json"]), "found"), ["cursor"]);
 }
 
 // ---------------------------------------------------------------- settings that can't be read
@@ -184,7 +222,6 @@ fn settings_that_cant_be_read_are_never_changed() {
         let said = hub.run_failing(args);
         assert!(said.contains(&why) && said.contains(what_to_do), "`crafthub {command}` should say why it can't: {said}");
         assert_eq!(fs::read(&file).unwrap(), broken, "`crafthub {command}` changed the settings");
-        assert!(!hub.home.join("config.toml.lock").exists(), "`crafthub {command}` left the settings' lock");
         assert_eq!(fs::read(&client).unwrap(), registered, "`crafthub {command}` changed the client's file");
         let status = hub.status(port).unwrap_or_else(|| panic!("`crafthub {command}` stopped the server"));
         assert_eq!((&status["pid"], &status["engine"]["pid"]), (&running["pid"], &running["engine"]["pid"]), "`crafthub {command}` restarted the server");
@@ -698,6 +735,75 @@ fn add_refuses_what_it_cant_use_and_changes_nothing() {
     }
 }
 
+/// A former id is a name like any other for an app that wasn't added under it: it adds no second
+/// copy of the one ArtCraft renamed, and a build of the person's own can have it beside that one.
+fn a_former_id_adds_no_second_copy_and_hides_nothing() {
+    let hub = TestHub::new("a_former_id_adds_no_second_copy_and_hides_nothing");
+    let client = use_test_client(&hub);
+    install_pdfcraft(&hub);
+    hub.add_catalog_app("pdfcraft");
+    let before = fs::read(config_file(&hub)).unwrap();
+    let said = hub.run_failing(&["add", "printcraft", "--off"]);
+    assert!(said.contains("`printcraft` is not an app the hub knows."), "{said}");
+    assert_eq!(fs::read(config_file(&hub)).unwrap(), before);
+
+    hub.add_app("printcraft");
+    let (theirs, own) = (listed(&hub, "pdfcraft"), listed(&hub, "printcraft"));
+    assert_eq!((&theirs["name"], &theirs["origin"], &theirs["added"]), (&json!("PdfCraft"), &json!("official"), &json!(true)), "{theirs}");
+    assert_eq!((&own["name"], &own["origin"], &own["engine"][0]), (&json!("printcraft"), &json!("custom"), &json!(arg(hub.engine()))), "{own}");
+    hub.run(&["on", "pdfcraft"]);
+    let on: Vec<String> = servers_in(&client).as_object().unwrap().keys().cloned().collect();
+    assert_eq!(on, ["pdfcraft"]);
+}
+
+/// ArtCraft renamed PrintCraft after it was added. The list shows its new name, so that is what a
+/// person types: every command acts on the app as it was added, and none makes a second one.
+fn an_app_renamed_since_it_was_added_is_reached_by_its_new_name() {
+    let hub = TestHub::new("an_app_renamed_since_it_was_added_is_reached_by_its_new_name");
+    let client = use_test_client(&hub);
+    // So that it has a live server too.
+    hub.tools_have_the_agent_link();
+    install_pdfcraft(&hub);
+    hub.add_catalog_app("pdfcraft");
+    let file = config_file(&hub);
+    let added = fs::read_to_string(&file).unwrap();
+    assert!(added.contains("[apps.pdfcraft]"), "{added}");
+    fs::write(&file, added.replace("[apps.pdfcraft]", "[apps.printcraft]")).unwrap();
+    let on = || -> Vec<String> { servers_in(&client).as_object().unwrap().keys().cloned().collect() };
+    let kept = || -> Vec<String> { settings(&hub)["apps"].as_table().unwrap().keys().cloned().collect() };
+
+    hub.run(&["on", "pdfcraft"]);
+    assert_eq!((on(), kept()), (vec!["printcraft".to_string()], vec!["printcraft".to_string()]));
+    assert_eq!((&listed(&hub, "pdfcraft")["id"], &listed(&hub, "pdfcraft")["name"]), (&json!("printcraft"), &json!("PdfCraft")));
+
+    let folder = hub.user.join("Papers");
+    fs::create_dir_all(&folder).unwrap();
+    hub.run(&["root", "pdfcraft", arg(&folder)]);
+    let port = hub.move_app("pdfcraft");
+    let app = app_settings(&hub, "printcraft");
+    assert_eq!((app["roots"][0].as_str(), app["port"].as_integer()), (Some(arg(&folder)), Some(i64::from(port))));
+    let ready = |status: &Value| status["app"] == "printcraft" && status["engine"]["state"] == "ready";
+    let before = hub.wait_for_server(port, "the server on its new port", ready);
+    hub.run(&["restart", "pdfcraft"]);
+    assert_ne!(hub.wait_for_server(port, "the server again", ready)["pid"], before["pid"]);
+    // Adding it again changes the one there is.
+    hub.run(&["add", "pdfcraft", "--name", "Papers", "--off"]);
+    assert_eq!((kept(), app_settings(&hub, "printcraft")["name"].as_str()), (vec!["printcraft".to_string()], Some("Papers")));
+
+    hub.move_app("pdfcraft-live");
+    hub.run(&["on", "pdfcraft-live"]);
+    assert_eq!(on(), ["printcraft", "printcraft-live"]);
+    hub.run(&["remove", "pdfcraft-live"]);
+    assert_eq!((on(), app_settings(&hub, "printcraft").get("live")), (vec!["printcraft".to_string()], None));
+
+    hub.run(&["off", "pdfcraft"]);
+    assert!(on().is_empty() && !port_in_use(port), "{:?}", on());
+    hub.run(&["on", "pdfcraft"]);
+    hub.run(&["remove", "pdfcraft"]);
+    assert!(on().is_empty() && !port_in_use(port), "{:?}", on());
+    assert!(!fs::read_to_string(&file).unwrap().contains("printcraft"), "it is still in the settings");
+}
+
 /// A custom app's program given relative to where the command runs is kept as a full path, which
 /// is what lets the server start it from its own folder. Adding the app again keeps its port.
 fn a_custom_app_keeps_its_program_as_a_full_path_and_its_port() {
@@ -794,7 +900,6 @@ fn on_without_a_client_says_how_to_enable_one() {
 /// folder. Without --yes and nobody at a terminal to ask, it does nothing.
 fn uninstall_takes_out_what_the_hub_put_there_and_nothing_else() {
     let test = "uninstall_takes_out_what_the_hub_put_there_and_nothing_else";
-    skip_if_the_real_app_is_in_the_way();
     let hub = TestHub::new(test);
     let client = use_test_client(&hub);
     let port = hub.add_app("fake");
@@ -830,7 +935,6 @@ fn uninstall_takes_out_what_the_hub_put_there_and_nothing_else() {
 /// live server, is taken out of every client, and the settings file is kept, saying so.
 fn uninstall_with_settings_that_cant_be_read_still_cleans_the_clients() {
     let test = "uninstall_with_settings_that_cant_be_read_still_cleans_the_clients";
-    skip_if_the_real_app_is_in_the_way();
     let hub = TestHub::new(test);
     // Cursor has the hub's PhotoCraft and PhotoCraft Live, and a server of its own.
     let cursor = hub.user.join(".cursor").join("mcp.json");
@@ -854,6 +958,27 @@ fn uninstall_with_settings_that_cant_be_read_still_cleans_the_clients() {
     assert!(said.contains("Uninstalled, except for what is listed above."), "{said}");
     for name in ["logs", "backup", "token", "config.toml.lock"] {
         assert!(!hub.home.join(name).exists(), "{name} is still there");
+    }
+}
+
+/// Only its tool's help says that an app can be driven in its window. With the app uninstalled there
+/// is no help to read, and its live server, once turned on, must still be known by its name.
+fn the_live_server_of_an_app_uninstalled_since_can_still_be_taken_out() {
+    for (n, take_out) in [&["off", "fake-live"][..], &["remove", "fake"], &["uninstall", "--yes"]].into_iter().enumerate() {
+        let hub = TestHub::new(&format!("live_of_an_app_uninstalled_since_{n}"));
+        let client = use_test_client(&hub);
+        hub.tools_have_the_agent_link();
+        let tool = hub.user.join("fake-cli").with_extension(std::env::consts::EXE_EXTENSION);
+        place_engine(&hub, &tool);
+        // Like LightCraft, whose profile has no live server.
+        hub.add_app_with_tool("fake", &tool, "lightcraft");
+        hub.run(&["on", "fake-live"]);
+        assert_eq!(servers_in(&client)["fake-live"]["args"], json!(["connect", "fake-live"]));
+
+        fs::remove_file(&tool).expect("no engine runs before the app is needed");
+        assert_eq!(listed(&hub, "fake-live")["installed"], false);
+        let said = hub.run(take_out);
+        assert_eq!(servers_in(&client), json!({}), "{take_out:?}: {said}");
     }
 }
 
@@ -928,8 +1053,7 @@ fn apps_in_a_folder_named_for_them_are_found_and_run_from_there() {
     let gridcraft = listed(&hub, "gridcraft");
     assert_eq!(gridcraft["engine"][0], json!(arg(&program)), "{gridcraft}");
     assert_eq!(gridcraft["state"], "New", "{gridcraft}");
-    let pdfcraft = listed(&hub, "pdfcraft");
-    assert_ne!(pdfcraft["engine"][0], json!(arg(&deep)), "{pdfcraft}");
+    assert_eq!(listed(&hub, "pdfcraft")["installed"], false);
 
     // It runs from there.
     hub.add_catalog_app("gridcraft");
@@ -954,7 +1078,7 @@ fn apps_in_a_folder_named_for_them_are_found_and_run_from_there() {
     hub.run(&["off", "gridcraft"]);
     let said = hub.run(&["app-folders", "remove", arg(&portable)]);
     assert!(said.contains("no longer looked in for apps"), "{said}");
-    assert_ne!(listed(&hub, "gridcraft")["engine"][0], json!(arg(&program)));
+    assert_eq!(listed(&hub, "gridcraft")["installed"], false);
     assert!(settings(&hub).get("app_folders").is_none());
     let said = hub.run_failing(&["app-folders", "remove", arg(&portable)]);
     assert!(said.contains("doesn't look for apps in"), "{said}");

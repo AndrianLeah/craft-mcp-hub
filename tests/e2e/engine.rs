@@ -17,7 +17,8 @@
 //! until it is ended (this test program again, with `SLEEP_VAR` set), as an engine may start
 //! helpers, and writes it down as `{"child": pid, "of": its own pid}`. With one named `deaf`, it
 //! doesn't exit when its input closes, as an engine that hangs wouldn't. With one named `mute`, it
-//! never answers `initialize`, as an engine that hangs at start.
+//! never answers `initialize`, as an engine that hangs at start. With one named `silent-help`, it
+//! doesn't answer `--help` either, as a tool an antivirus holds up right after an update.
 //!
 //! One more tool, not listed: `ask` puts a request to its client (`method`, with `params`) and
 //! answers with the client's answer, as an engine asks for a model's answer (sampling), a question
@@ -97,6 +98,9 @@ pub fn run(record: PathBuf) -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|arg| arg == "--help") {
         hold_help();
+        if record.with_extension("silent-help").exists() {
+            sleep_forever();
+        }
         let link = if record.with_extension("agent-link").exists() { AGENT_LINK_HELP } else { "" };
         print!("{HELP}{link}");
         return ExitCode::SUCCESS;

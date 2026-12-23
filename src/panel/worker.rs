@@ -40,11 +40,12 @@ pub(super) fn refresh(shared: &Mutex<Shared>) {
     if registered.unreadable() {
         return;
     }
-    let rows: Vec<Row> = hub
-        .apps()
+    let apps = hub.apps();
+    let states = hub::states(&apps, &registered);
+    let rows: Vec<Row> = apps
         .into_iter()
-        .map(|app| {
-            let state = hub::state(&app, &registered);
+        .zip(states)
+        .map(|(app, state)| {
             let free_port = (state.kind == StateKind::PortBusy).then(|| hub::free_port(&hub.config, None));
             let live_set_up = hub.config.apps.get(&app.id).is_some_and(|saved| saved.live.is_some());
             let can_go_live = app.known_to_go_live().unwrap_or(false);
@@ -304,6 +305,7 @@ pub(super) fn run(job: Job, shared: &Mutex<Shared>, ctx: &egui::Context) {
             busy(None, tr!("Looking for the apps…"), "", None);
             // The launcher's newest list first, in case an app joined it; offline, the one there is.
             let _ = catalog::update();
+            discover::forget_all();
             refresh(shared);
             let found = lock(shared).rows.iter().filter(|r| model::present(r)).count();
             let note = match found {
@@ -388,31 +390,20 @@ pub(super) fn run(job: Job, shared: &Mutex<Shared>, ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ffi::OsStr;
+    use crate::testing::Folder;
 
-    /// Runs `check` in a test program of its own with a hub folder of its own, where no AI client
-    /// is enabled and Claude Code's settings are elsewhere: what the jobs do stays in that folder,
-    /// and this computer's hub, AI clients and servers are left alone.
+    /// Runs `check` in a test program of its own on a hub of its own, where no AI client is enabled:
+    /// this computer's hub, apps, AI clients and servers are left alone.
     fn in_a_scratch_hub(test: &str, check: impl FnOnce()) {
         let path = format!("worker::tests::{test}");
         if crate::ui_tests::running_alone(&path) {
             check();
             return;
         }
-        let home = std::env::temp_dir().join(format!("crafthub-worker-test-{}-{test}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
-        std::fs::create_dir_all(&home).unwrap();
-        std::fs::write(home.join("config.toml"), "clients = []\n").unwrap();
-        let (claude, no_claude) = (home.join("claude"), home.join("no-claude"));
-        let env: [(&str, &OsStr); 5] = [
-            ("CRAFTHUB_HOME", home.as_os_str()),
-            ("CLAUDE_CONFIG_DIR", claude.as_os_str()),
-            ("CRAFTHUB_CLAUDE", no_claude.as_os_str()),
-            ("CRAFTHUB_NO_UPDATE_CHECK", OsStr::new("1")),
-            ("CRAFTHUB_LANG", OsStr::new("en")),
-        ];
-        crate::ui_tests::alone_with(&path, &env, || {});
-        let _ = std::fs::remove_dir_all(&home);
+        let scratch = Folder::new(test);
+        std::fs::create_dir(scratch.join("hub")).unwrap();
+        std::fs::write(scratch.join("hub").join("config.toml"), "clients = []\n").unwrap();
+        crate::ui_tests::alone_in(&path, Some(&scratch), || {});
     }
 
     /// Runs `job` as the panel's worker does, on `shared`.

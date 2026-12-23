@@ -2,6 +2,7 @@
 //! run the way a person or an AI client runs it, and waiting with a deadline rather than for a
 //! fixed time.
 
+use crate::common::isolate;
 use crate::engine;
 use crafthub::sync::lock;
 use serde_json::{json, Value};
@@ -283,36 +284,18 @@ impl TestHub {
     /// `crafthub`, with everything it reads from the environment pointed at the test's folders.
     /// The servers it starts, and their engines, inherit the same.
     fn command(&self) -> Command {
-        let user = &self.user;
         let mut command = Command::new(self.program());
-        command
+        isolate(&mut command, &self.home, &self.user)
             .current_dir(&self.dir)
-            .env("CRAFTHUB_HOME", &self.home)
-            .env("HOME", user)
-            .env("USERPROFILE", user)
-            .env("APPDATA", user.join("AppData").join("Roaming"))
-            .env("LOCALAPPDATA", user.join("AppData").join("Local"))
-            .env("XDG_CONFIG_HOME", user.join(".config"))
-            .env("XDG_DATA_HOME", user.join(".local").join("share"))
-            .env("XDG_CACHE_HOME", user.join(".cache"))
-            .env("CLAUDE_CONFIG_DIR", user.join(".claude"))
-            .env("CODEX_HOME", user.join(".codex"))
-            .env("GEMINI_CLI_HOME", user)
-            .env("COPILOT_HOME", user.join(".copilot"))
-            .env_remove("FLATPAK_XDG_CONFIG_HOME")
-            .env("CRAFTHUB_NO_UPDATE_CHECK", "1")
-            .env_remove("CRAFTHUB_CLAUDE")
-            .env_remove("CRAFTHUB_INSTALL_DIR")
             .env(engine::RECORD_VAR, &self.record)
             .env_remove(engine::OUTLIVES_APP_VAR)
             .stdin(Stdio::null());
         if self.outlives_app.load(Ordering::Relaxed) {
             command.env(engine::OUTLIVES_APP_VAR, "1");
         }
-        match *lock(&self.start_deadline_ms) {
-            Some(ms) => command.env("CRAFTHUB_START_DEADLINE_MS", ms.to_string()),
-            None => command.env_remove("CRAFTHUB_START_DEADLINE_MS"),
-        };
+        if let Some(ms) = *lock(&self.start_deadline_ms) {
+            command.env("CRAFTHUB_START_DEADLINE_MS", ms.to_string());
+        }
         command
     }
 
@@ -347,6 +330,18 @@ impl TestHub {
     /// tool does once it works in the app's open window by itself.
     pub fn tools_have_the_agent_link(&self) {
         fs::write(self.record.with_extension("agent-link"), "").expect("the stand-in engine can be given the agent link");
+    }
+
+    /// Has the stand-in tool hang when it is asked for its help from now on, and what the hub knows
+    /// of its help be a day old, so that it is asked again.
+    pub fn tools_hang_on_their_help(&self) {
+        fs::write(self.record.with_extension("silent-help"), "").expect("the stand-in engine can be told not to answer");
+        let file = self.home.join("tool-help.json");
+        let mut known: Value = serde_json::from_str(&fs::read_to_string(&file).expect("its help was read before")).expect("the hub keeps JSON");
+        for answer in known.as_object_mut().expect("an answer for each tool").values_mut() {
+            answer["checked"] = json!(answer["checked"].as_u64().expect("when it was read") - 25 * 60 * 60);
+        }
+        fs::write(&file, known.to_string()).expect("what the hub knows can be made older");
     }
 
     /// Adds the stand-in engine as an app started like FigCraft whose tool has the agent link, with
@@ -462,6 +457,15 @@ impl TestHub {
     pub fn add_app_at(&self, id: &str, port: u16) {
         self.run(&["add", id, "--cli", arg(self.engine()), "--port", &port.to_string(), "--off"]);
         lock(&self.ports).push(port);
+    }
+
+    /// Adds the stand-in engine's copy at `tool` as an app started like a known one, and gives its
+    /// live server a free port too. Nothing is turned on.
+    pub fn add_app_with_tool(&self, id: &str, tool: &Path, like: &str) {
+        let port = self.on_free_port(|port| ["add", id, "--cli", arg(tool), "--like", like, "--port", port, "--off"].map(String::from).to_vec());
+        let live = format!("{id}-live");
+        let live_port = self.on_free_port(|port| ["port", live.as_str(), port].map(String::from).to_vec());
+        lock(&self.ports).extend([port, live_port]);
     }
 
     /// Has the servers started from now on stop their engine after this many minutes with no

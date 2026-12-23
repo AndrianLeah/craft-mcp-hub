@@ -51,7 +51,7 @@ control panel / crafthub ──────────────────�
 
 The install commands are in the [README](README.md#install).
 
-The script takes the build for your system from the [latest release](https://github.com/AndrianLeah/craft-mcp-hub/releases/latest), checks it against the release's checksum, and needs no administrator rights. Both scripts are short enough to read first: [`install.ps1`](install.ps1), [`install.sh`](install.sh).
+The script takes the build for your system from the [latest release](https://github.com/AndrianLeah/craft-mcp-hub/releases/latest), checks it against the release's checksum, and needs no administrator rights. If an update can't be completed, the programs of the previous version stay. `CRAFTHUB_INSTALL_DIR` puts the programs in another folder, which the script notes in `~/.crafthub/install-dir`. Both scripts are short enough to read first: [`install.ps1`](install.ps1), [`install.sh`](install.sh).
 
 | System | Programs (`crafthub`, `crafthub-panel`) | Control panel |
 | --- | --- | --- |
@@ -167,7 +167,7 @@ crafthub clients off vscode   # take the hub's servers out of it again
   crafthub app-folders add "D:\Portable\ArtCraft"
   ```
 
-  It looks for each app's command-line tool (`photocraft-cli.exe`) in that folder and in the folders inside it, three levels down, skipping hidden folders and stopping after 5,000 folders, so even a whole drive is fine. These folders come first: an app there is used rather than an installed copy. They are kept in `app_folders` in `~/.crafthub/config.toml`; `crafthub app-folders` lists them with the apps in each, and `crafthub app-folders remove <folder>` takes one away.
+  It looks for each app's command-line tool (`photocraft-cli.exe`) in that folder and in the folders inside it, three levels down, skipping hidden folders and stopping after 5,000 folders, so even a whole drive is fine. While the panel is open it looks through them again every five minutes, when an app found there has gone, and when you click *Look again*. These folders come first: an app there is used rather than an installed copy. They are kept in `app_folders` in `~/.crafthub/config.toml`; `crafthub app-folders` lists them with the apps in each, and `crafthub app-folders remove <folder>` takes one away.
 - **An app the launcher doesn't list yet:** the hub has its own short list, [`assets/extra-apps.toml`](assets/extra-apps.toml) (for now [ShapeCraft](https://github.com/jackharvest/shapecraft)). An entry steps aside by itself once its app joins the launcher; a pull request adding one is welcome.
 - **A fork or your own build**, as long as its command-line tool has an `mcp` command. In the panel: **Add a custom app…** in its **···** menu, then drop the tool on the window. Or:
 
@@ -338,7 +338,7 @@ Settings, the access token and logs are in `~/.crafthub` (`%USERPROFILE%\.crafth
   gh attestation verify crafthub-windows-x86_64.zip --repo AndrianLeah/craft-mcp-hub
   ```
 
-- **The app catalog is signed.** It says what each app's program is called and where its releases are. The hub uses a copy (the launcher's own, or one `crafthub catalog --update` fetched) only when its Ed25519 signature matches the key the launcher pins, [`assets/launcher-catalog-public-key.pem`](assets/launcher-catalog-public-key.pem). Otherwise it falls back to the next copy, down to the snapshot built into the hub, and `crafthub catalog` says which copy is used and why. Nothing the catalog names runs until you turn that app on.
+- **The app catalog is signed.** It says what each app's program is called and where its releases are. The hub uses a copy (the launcher's own, or the one it fetched itself, whichever is newer) only when its Ed25519 signature matches the key the launcher pins, [`assets/launcher-catalog-public-key.pem`](assets/launcher-catalog-public-key.pem). Otherwise it falls back to the other copy, then to the snapshot built into the hub, and `crafthub catalog` says which copy is used and why. Nothing the catalog names runs until you turn that app on.
 
 Known limits:
 
@@ -353,14 +353,14 @@ Known limits:
 | System | State |
 | --- | --- |
 | Windows | Tested with the installed apps |
-| macOS | Finds the apps the ArtCraft launcher installed, and fetches their command-line tools (`crafthub tools`) |
+| macOS | Finds the apps the ArtCraft launcher installed, and fetches their command-line tools (`crafthub tools`); not yet tried with real installs |
 | Linux | Finds installed apps, Flatpak included; not yet tried with real installs |
 
 The hub itself is tested end to end on Windows, macOS and Linux in CI, against a stand-in engine. On macOS and Linux, the output of `crafthub list` and `crafthub doctor <app>` is exactly what is needed to fix app locations in [`src/discover.rs`](src/discover.rs); apps whose start-up arguments haven't been verified are marked in [`assets/profiles.toml`](assets/profiles.toml).
 
 ## Build from source
 
-With [Rust](https://rustup.rs) installed:
+With [Rust](https://rustup.rs) 1.89 or later installed:
 
 ```sh
 git clone https://github.com/AndrianLeah/craft-mcp-hub

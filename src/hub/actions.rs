@@ -3,6 +3,12 @@
 
 use super::*;
 
+/// The app that a command or the panel names. ArtCraft may have renamed it since it was added, and
+/// then it has two names: what is done to it goes by the one it has here, `app.id`.
+pub(super) fn known(id: &str) -> Result<App, String> {
+    Hub::load().app(id).ok_or_else(|| unknown(id))
+}
+
 pub(super) fn unknown(id: &str) -> String {
     format!("`{id}` is not an app the hub knows. `crafthub list` shows them; a custom build is added with `crafthub add {id} --cli <path>`.")
 }
@@ -41,16 +47,64 @@ pub fn add(id: &str, options: AddOptions) -> Result<App, String> {
         return Err(format!("`{id}` can't be an app id: names ending in {LIVE_SUFFIX} are for the apps' live servers (`crafthub on <app>{LIVE_SUFFIX}`)."));
     }
     let hub = Hub::load();
-    let listed = hub.catalog.get(id).cloned();
+    let id = hub.own_id(id);
+    let added = prepare(&hub, id, &options)?;
+
+    config::update(|config| {
+        // The app's settings as they are now, with only what was worked out here changed: a
+        // download or a slow tool above may have taken minutes, and the panel or another command
+        // may have changed its folders meanwhile.
+        let mut saved = config.apps.get(id).or(hub.config.apps.get(id)).cloned().unwrap_or_default();
+        if let Some(cli) = added.cli {
+            saved.cli = cli;
+        }
+        saved.custom = added.custom;
+        saved.name = options.name.or(saved.name);
+        saved.desktop = added.desktop.or(saved.desktop);
+        saved.start = added.start.unwrap_or(saved.start);
+        saved.settings = if options.settings.is_empty() { saved.settings.or(added.settings) } else { Some(options.settings) };
+        saved.port = match options.port.or((saved.port != 0).then_some(saved.port)) {
+            Some(port) => {
+                if let Some(conflict) = port_conflict(config, id, port) {
+                    return Err(conflict.into());
+                }
+                port
+            }
+            None => free_port(config, added.usual_port),
+        };
+        config.apps.insert(id.to_string(), saved);
+        Ok(())
+    })?;
+    known(id)
+}
+
+/// What was worked out about an app about to be added, or changed.
+pub(super) struct Prepared {
+    /// Its tool, when it is another one from now on.
+    pub(super) cli: Option<Vec<String>>,
+    pub(super) custom: bool,
+    pub(super) desktop: Option<String>,
+    /// How to start it, unless the hub's own profile says.
+    pub(super) start: Option<Start>,
+    /// Its settings folders, for one that has none yet.
+    pub(super) settings: Option<Vec<String>>,
+    /// The port it has when nothing else has it.
+    pub(super) usual_port: Option<u16>,
+}
+
+/// Finds the app's tool, fetching it where the hub does, and works out how to start it.
+pub(super) fn prepare(hub: &Hub, id: &str, options: &AddOptions) -> Result<Prepared, String> {
+    let listed = hub.listed(id);
     let read = hub.config.apps.get(id).cloned().unwrap_or_default();
-    let mut profile = profiles::builtin(id).cloned().unwrap_or_default();
+    let builtin = hub.builtin(id);
+    let usual_port = builtin.and_then(|profile| profile.port);
 
     let given = match &options.cli {
         Some(path) if !Path::new(path).is_file() => return Err(format!("There is no file at {path}.")),
         // Kept as a full path: the server starts it from another folder.
         given => given.as_deref().map(|path| vec![absolute(path)]),
     };
-    let cli = match (&given, &listed) {
+    let cli = match (&given, listed) {
         (Some(cli), _) => cli.clone(),
         (None, _) if !read.cli.is_empty() => read.cli.clone(),
         (None, Some(listed)) => ensure_cli(listed)?,
@@ -67,16 +121,14 @@ pub fn add(id: &str, options: AddOptions) -> Result<App, String> {
     // (--like) or the way its own help suggests.
     let mut start = None;
     let mut settings = None;
-    if started_as_saved(id, custom) {
-        let default_port = profile.port;
-        profile = match &options.like {
-            Some(like) => profiles::builtin(like).filter(|p| !p.probe).ok_or_else(|| format!("`{like}` has no verified profile to copy."))?.clone(),
+    if started_as_saved(builtin, custom) {
+        let profile = match &options.like {
+            Some(like) => hub.builtin(like).filter(|p| !p.probe).ok_or_else(|| format!("`{like}` has no verified profile to copy."))?.clone(),
             None => profiles::probe(&cli)?,
         };
-        profile.port = default_port;
         start = Some(Start::of(&profile));
         if profile.library {
-            let name = options.name.clone().or_else(|| read.name.clone()).or_else(|| listed.map(|listed| listed.name));
+            let name = options.name.clone().or(read.name).or_else(|| listed.map(|listed| listed.name.clone()));
             settings = Some(vec![name.unwrap_or_else(|| id.to_string())]);
         }
     } else if options.like.is_some() {
@@ -84,33 +136,7 @@ pub fn add(id: &str, options: AddOptions) -> Result<App, String> {
             "The hub knows how to start {id}, so it can't be started like another app. A build of your own is added under an id of its own: `crafthub add my-{id} --cli <path> --like {id}`."
         ));
     }
-
-    config::update(|config| {
-        // The app's settings as they are now, with only what was worked out here changed: a
-        // download or a slow tool above may have taken minutes, and the panel or another command
-        // may have changed its folders meanwhile.
-        let mut saved = config.apps.get(id).cloned().unwrap_or(read);
-        if let Some(given) = given {
-            saved.cli = given;
-        }
-        saved.custom = custom;
-        saved.name = options.name.or(saved.name);
-        saved.desktop = desktop.or(saved.desktop);
-        saved.start = start.unwrap_or(saved.start);
-        saved.settings = if options.settings.is_empty() { saved.settings.or(settings) } else { Some(options.settings) };
-        saved.port = match options.port.or((saved.port != 0).then_some(saved.port)) {
-            Some(port) => {
-                if let Some(conflict) = port_conflict(config, id, port) {
-                    return Err(conflict.into());
-                }
-                port
-            }
-            None => free_port(config, if custom { None } else { profile.port }),
-        };
-        config.apps.insert(id.to_string(), saved);
-        Ok(())
-    })?;
-    Hub::load().app(id).ok_or_else(|| unknown(id))
+    Ok(Prepared { cli: given, custom, desktop, start, settings, usual_port: usual_port.filter(|_| !custom) })
 }
 
 /// The app's command-line tool: the one installed, else (macOS) the one the hub fetches for it.
@@ -131,7 +157,7 @@ pub(super) fn ensure_cli(listed: &CatalogApp) -> Result<Vec<String>, String> {
 /// stops the server running the old one. A failure keeps the tool there is.
 pub(super) fn refresh_fetched(app: &App) {
     let hub = Hub::load();
-    let Some(listed) = hub.catalog.get(&app.id) else { return };
+    let Some(listed) = hub.listed(&app.id) else { return };
     if fetch::outdated(listed) && fetch::fetch_cli(listed).is_ok() && app.port != 0 {
         control::shutdown(&app.id, app.port);
     }
@@ -145,14 +171,14 @@ pub type Fetched = (String, Result<String, String>);
 pub fn fetch_tools(only: Option<&str>) -> Result<Vec<Fetched>, String> {
     let hub = Hub::load();
     let apps: Vec<&CatalogApp> = match only {
-        Some(id) => vec![hub.catalog.get(id).ok_or_else(|| unknown(id))?],
+        Some(id) => vec![hub.listed(id).ok_or_else(|| unknown(id))?],
         None => hub.catalog.apps.iter().filter(|a| discover::mac_bundle(a).is_some()).collect(),
     };
     Ok(apps
         .into_iter()
         .filter_map(|listed| {
             let found = discover::find_cli(listed, &hub.config.app_folders);
-            let fetched_here = found.as_ref().and_then(|cli| cli.first()).is_some_and(|p| Path::new(p).starts_with(paths::tools_dir()));
+            let fetched_here = found.as_deref().is_some_and(fetch::is_ours);
             let outcome = if found.is_some() && !(fetched_here && fetch::outdated(listed)) {
                 only?;
                 Ok(format!("already installed ({})", found.unwrap_or_default().join(" ")))
@@ -169,13 +195,13 @@ pub fn fetch_tools(only: Option<&str>) -> Result<Vec<Fetched>, String> {
 /// there was nothing to do (including an app whose tool the hub didn't fetch).
 pub fn update_tool(id: &str) -> Result<bool, String> {
     let hub = Hub::load();
-    let Some(listed) = hub.catalog.get(id) else { return Ok(false) };
+    let Some(listed) = hub.listed(id) else { return Ok(false) };
     // A tool the user chose by path is theirs to update.
     if hub.config.apps.get(id).is_some_and(|saved| !saved.cli.is_empty()) {
         return Ok(false);
     }
     let found = discover::find_cli(listed, &hub.config.app_folders);
-    let fetched_here = found.as_ref().and_then(|cli| cli.first()).is_some_and(|p| Path::new(p).starts_with(paths::tools_dir()));
+    let fetched_here = found.as_deref().is_some_and(fetch::is_ours);
     let needed = match &found {
         None => discover::cli_fetchable(listed),
         Some(_) => fetched_here && fetch::outdated(listed),
@@ -215,24 +241,23 @@ pub(super) fn start_server(app: &App) -> Result<(), String> {
 /// app's live server the app is added too (not turned on), and the live server given its ports.
 pub fn turn_on(id: &str) -> Result<(), String> {
     config::ensure_writable()?;
-    let app = Hub::load().app(id).ok_or_else(|| unknown(id))?;
+    let app = known(id)?;
     let app = match &app.live {
         Some(live) => {
-            let base = live.base.clone();
-            set_up(&base)?;
-            set_up_live(&base, None, None)?
+            set_up(&live.base)?;
+            set_up_live(&live.base, None, None)?
         }
-        None => set_up(id)?,
+        None => set_up(&app.id)?,
     };
     let config = Config::load();
-    if let Some(conflict) = port_conflict(&config, id, app.port) {
+    if let Some(conflict) = port_conflict(&config, &app.id, app.port) {
         return Err(conflict.into());
     }
     let enabled = clients::enabled(&config);
     if enabled.is_empty() {
         return Err(no_client_hint());
     }
-    let failures: Vec<String> = enabled.iter().filter_map(|client| client.register(&[id]).err().map(|why| format!("{}: {why}", client.name))).collect();
+    let failures: Vec<String> = enabled.iter().filter_map(|client| client.register(&[&app.id]).err().map(|why| format!("{}: {why}", client.name))).collect();
     if failures.len() == enabled.len() {
         return Err(failures.join("\n"));
     }
@@ -250,11 +275,11 @@ pub fn turn_on(id: &str) -> Result<(), String> {
 /// Makes sure an app can be started: its tool is there (fetched first, where the hub fetches it)
 /// and it has been added. Returns it.
 pub(super) fn set_up(id: &str) -> Result<App, String> {
-    let mut app = Hub::load().app(id).ok_or_else(|| unknown(id))?;
+    let mut app = known(id)?;
     if !app.installed() && app.fetchable {
         let hub = Hub::load();
-        ensure_cli(hub.catalog.get(id).ok_or_else(|| unknown(id))?)?;
-        app = Hub::load().app(id).ok_or_else(|| unknown(id))?;
+        ensure_cli(hub.listed(id).ok_or_else(|| unknown(id))?)?;
+        app = known(id)?;
     } else if app.installed() {
         refresh_fetched(&app);
     }
@@ -280,12 +305,12 @@ pub fn no_client_hint() -> String {
 
 /// Turns an app off: removes it from every client and stops its server.
 pub fn turn_off(id: &str) -> Result<(), String> {
-    let app = Hub::load().app(id).ok_or_else(|| unknown(id))?;
+    let app = known(id)?;
     // Every client the hub knows, not only the enabled ones: nothing of ours is left behind.
     let failures: Vec<String> =
-        clients::all().iter().filter_map(|client| client.unregister(&[id]).err().map(|why| format!("{}: {why}", client.name))).collect();
+        clients::all().iter().filter_map(|client| client.unregister(&[&app.id]).err().map(|why| format!("{}: {why}", client.name))).collect();
     if app.port != 0 {
-        control::shutdown(id, app.port);
+        control::shutdown(&app.id, app.port);
     }
     if failures.is_empty() {
         Ok(())
@@ -415,8 +440,8 @@ pub(super) fn unknown_client(id: &str) -> String {
 
 /// Restarts the app's server, which also closes any library it has open.
 pub fn restart(id: &str) -> Result<(), String> {
-    let app = Hub::load().app(id).ok_or_else(|| unknown(id))?;
-    control::shutdown(id, app.port);
+    let app = known(id)?;
+    control::shutdown(&app.id, app.port);
     start_server(&app)
 }
 
@@ -434,7 +459,8 @@ pub(super) fn edit(id: &str, change: impl FnOnce(&mut AppConfig)) -> Result<(), 
 /// Moves an app's server to another port. Client sessions follow: they look the port up each time.
 pub fn set_port(id: &str, port: u16) -> Result<(), String> {
     config::ensure_writable()?;
-    let app = Hub::load().app(id).ok_or_else(|| unknown(id))?;
+    let app = known(id)?;
+    let id = app.id.as_str();
     if app.port == port && app.configured {
         return Ok(());
     }
@@ -477,7 +503,8 @@ pub fn set_roots(id: &str, dirs: &[String], save: Option<&str>) -> Result<(), St
     let dirs: Vec<String> = dirs.iter().map(|dir| absolute(dir)).collect();
     let save = save.map(absolute);
     let (dirs, save) = (dirs.as_slice(), save.as_deref());
-    let app = Hub::load().app(id).ok_or_else(|| unknown(id))?;
+    let app = known(id)?;
+    let id = app.id.as_str();
     if !app.confinable() {
         return Err(format!("The {} engine can't be restricted to a folder: its command-line tool has no option for it.", app.name));
     }
@@ -524,12 +551,13 @@ pub fn remove(id: &str) -> Result<(), String> {
     config::ensure_writable()?;
     // A client whose file can't be read doesn't keep the app in the hub: it is said afterwards.
     let mut left = Vec::new();
-    if let Some(base) = live_base(id) {
+    let app = known(id)?;
+    let id = app.id.as_str();
+    if let Some(live) = &app.live {
         left.extend(turn_off(id).err());
-        edit(&base, |saved| saved.live = None)?;
+        edit(&live.base, |saved| saved.live = None)?;
         return removed_but(id, &left);
     }
-    Hub::load().app(id).ok_or_else(|| unknown(id))?;
     if Hub::load().app(&live_id(id)).is_some_and(|live| live.configured) {
         left.extend(turn_off(&live_id(id)).err());
     }
@@ -556,7 +584,7 @@ pub(super) fn removed_but(id: &str, left: &[String]) -> Result<(), String> {
 /// A full MCP round trip through the app's server. A registered app whose server is waiting for
 /// a session is started first, so the check says whether it really comes up.
 pub fn check(id: &str) -> Result<CheckOk, CheckError> {
-    let app = Hub::load().app(id).ok_or_else(|| unknown(id))?;
+    let app = known(id)?;
     match control::check(&app.id, app.port) {
         Err(CheckError::NotRunning { .. }) if app.installed() && app.configured => {
             start_server(&app)?;
@@ -567,7 +595,7 @@ pub fn check(id: &str) -> Result<CheckOk, CheckError> {
 }
 
 pub fn close_library(id: &str) -> Result<(), String> {
-    let app = Hub::load().app(id).ok_or_else(|| unknown(id))?;
+    let app = known(id)?;
     control::close_library(&app.id, app.port)
 }
 

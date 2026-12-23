@@ -5,7 +5,7 @@ use crafthub::clients::Snapshot;
 use crafthub::config::{self, Config};
 use crafthub::control::{self, Occupant};
 use crafthub::hub::{self, AddOptions, App, Hub, Origin, StateKind};
-use crafthub::{catalog, clients, doctor, guide, linuxapp, macapp, paths, shim, uninstall, update_check};
+use crafthub::{catalog, clients, doctor, guide, linuxapp, macapp, paths, shim, token, uninstall, update_check};
 use serde_json::json;
 use std::process::ExitCode;
 
@@ -237,7 +237,14 @@ fn main() -> ExitCode {
         Command::Uninstall { yes } => uninstall_hub(yes),
         Command::UpdateCheck => update_check_now(),
         Command::InstallApp { link } => install_app(link.as_deref()),
-        Command::Connect { id } => return ExitCode::from(shim::run(&id) as u8),
+        Command::Connect { id } => {
+            // Without the token no server would take the session, and say why.
+            if let Err(why) = token::load() {
+                eprintln!("crafthub {id}: {why}");
+                return ExitCode::FAILURE;
+            }
+            return ExitCode::from(shim::run(&id) as u8);
+        }
         Command::Serve { id } => return ExitCode::from(hub::serve(&id) as u8),
     };
     if ok {
@@ -371,13 +378,16 @@ fn list(only: Option<&str>, as_json: bool) -> bool {
     if let Some(why) = &hub.config.unreadable {
         eprintln!("Warning: {why}. Until it is fixed the hub shows no settings, and saves none.");
     }
-    let apps: Vec<App> = hub.apps().into_iter().filter(|a| only.is_none_or(|id| a.id == id)).collect();
+    // By its name in ArtCraft's list too, when that has changed since it was added.
+    let only = only.map(|id| hub.app(id).map_or_else(|| id.to_string(), |app| app.id));
+    let apps: Vec<App> = hub.apps().into_iter().filter(|app| only.as_ref().is_none_or(|id| app.id == *id)).collect();
     if apps.is_empty() {
         eprintln!("No such app. `crafthub list` shows every app the hub knows.");
         return false;
     }
     let registered = Snapshot::take(&hub.config);
-    let rows: Vec<(App, hub::AppState)> = apps.into_iter().map(|app| (app.clone(), hub::state(&app, &registered))).collect();
+    let states = hub::states(&apps, &registered);
+    let rows: Vec<(App, hub::AppState)> = apps.into_iter().zip(states).collect();
     if as_json {
         let items: Vec<_> = rows
             .iter()

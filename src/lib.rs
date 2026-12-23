@@ -11,11 +11,13 @@ pub mod config;
 pub mod control;
 pub mod discover;
 pub mod doctor;
+pub mod download;
 pub mod fetch;
 pub mod files;
 pub mod guide;
 pub mod hub;
 pub mod linuxapp;
+pub mod lock;
 pub mod logger;
 pub mod macapp;
 pub mod orphans;
@@ -29,6 +31,9 @@ pub mod server;
 pub mod shim;
 pub mod status;
 pub mod sync;
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod testing;
 pub mod timefmt;
 pub mod token;
 pub mod uninstall;

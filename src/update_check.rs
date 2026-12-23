@@ -5,7 +5,8 @@
 //! about this computer is sent beyond the request itself. The answer is kept in
 //! `~/.crafthub/update-check.json`. `CRAFTHUB_NO_UPDATE_CHECK=1` turns the check off.
 
-use crate::{files, paths, proc, timefmt, VERSION};
+use crate::download::{self, plain_version};
+use crate::{files, paths, timefmt, VERSION};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::fs;
@@ -50,11 +51,6 @@ pub fn compare(a: &str, b: &str) -> Ordering {
     x.cmp(&y).then(y_pre.cmp(&x_pre))
 }
 
-/// A version as it may appear in a URL: digits, letters, `.`, `-`.
-fn plain(version: &str) -> bool {
-    !version.is_empty() && version.len() < 40 && version.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
-}
-
 /// The version the `releases/latest` redirect points to, from the response's headers.
 fn latest_from_headers(headers: &str) -> Option<String> {
     let location = headers.lines().find_map(|line| {
@@ -63,17 +59,12 @@ fn latest_from_headers(headers: &str) -> Option<String> {
     })?;
     let tag = location.rsplit_once("/tag/")?.1;
     let version = tag.trim_end_matches('/').trim_start_matches('v').to_string();
-    plain(&version).then_some(version)
+    plain_version(&version).then_some(version)
 }
 
 fn ask_github() -> Result<String, String> {
-    let curl = paths::find_in_path("curl").ok_or("curl was not found on this computer")?;
-    let url = format!("{RELEASES_URL}/latest");
-    let out = proc::run(&curl, &["-sSI", "--proto", "=https", "--max-time", "10", &url]);
-    if !out.ok {
-        return Err(format!("could not reach GitHub: {}", out.text));
-    }
-    latest_from_headers(&out.stdout).ok_or_else(|| "GitHub's answer did not name a release".to_string())
+    let headers = download::headers(&format!("{RELEASES_URL}/latest")).map_err(|why| format!("could not reach GitHub: {why}"))?;
+    latest_from_headers(&headers).ok_or_else(|| "GitHub's answer did not name a release".to_string())
 }
 
 fn newer_than_this(latest: &str) -> Option<Newer> {
@@ -90,7 +81,7 @@ pub fn newer(now: bool) -> Result<Option<Newer>, String> {
     if disabled() {
         return Ok(None);
     }
-    let fresh = read_cache().filter(|c| !now && timefmt::now_secs().saturating_sub(c.at) < CHECK_EVERY_SECS && plain(&c.latest));
+    let fresh = read_cache().filter(|c| !now && timefmt::now_secs().saturating_sub(c.at) < CHECK_EVERY_SECS && plain_version(&c.latest));
     let latest = match fresh {
         Some(checked) => checked.latest,
         None => {
@@ -111,7 +102,7 @@ pub fn known_newer() -> Option<Newer> {
     if disabled() {
         return None;
     }
-    read_cache().filter(|c| plain(&c.latest)).and_then(|c| newer_than_this(&c.latest))
+    read_cache().filter(|c| plain_version(&c.latest)).and_then(|c| newer_than_this(&c.latest))
 }
 
 /// How to update on this system: the install command again.

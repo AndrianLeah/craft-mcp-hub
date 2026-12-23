@@ -14,7 +14,7 @@ use crafthub::config::Config;
 use crafthub::doctor::{self, Check, Fix, Mark, Topic};
 use crafthub::hub::{self, valid_id, AddOptions, App, AppState, Hub, Origin, PortConflict, StateKind};
 use crafthub::update_check::{self, Newer};
-use crafthub::{catalog, clients, paths, profiles, uninstall};
+use crafthub::{catalog, clients, discover, paths, profiles, uninstall};
 use eframe::egui::{self, pos2, vec2, Align, Color32, CornerRadius, FontId, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -745,3 +745,7 @@ mod ui_tests;
 #[cfg(test)]
 #[path = "../panel/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../../tests/common/mod.rs"]
+mod testing;

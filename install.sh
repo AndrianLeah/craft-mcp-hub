@@ -22,11 +22,15 @@ case "$(uname -m)" in
   arm64 | aarch64) arch=aarch64 ;;
   *) echo "Unsupported processor: $(uname -m). Build from source: https://github.com/$REPO#build-from-source" >&2; exit 1 ;;
 esac
+# On Apple silicon, a terminal opened with Rosetta says x86_64 too.
+if [ "$os" = macos ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null)" = 1 ]; then
+  arch=aarch64
+fi
 
 asset="crafthub-$os-$arch.tar.gz"
 base="https://github.com/$REPO/releases/latest/download"
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'rm -rf "$tmp" "$BIN_DIR/.crafthub.new" "$BIN_DIR/.crafthub-panel.new"' EXIT
 
 echo "Downloading $asset..."
 for file in "$asset" "$asset.sha256"; do
@@ -58,13 +62,27 @@ if [ -x "$BIN_DIR/crafthub" ]; then
   updating=yes
 fi
 mkdir -p "$BIN_DIR"
+# Copied beside the ones there first: a full disk stops it here, with those still in place.
 for bin in crafthub crafthub-panel; do
   if [ -f "$tmp/$bin" ]; then
-    # Removed first: on macOS it may be a link into the app, which must not be written through.
-    rm -f "$BIN_DIR/$bin"
-    install -m 755 "$tmp/$bin" "$BIN_DIR/$bin"
+    install -m 755 "$tmp/$bin" "$BIN_DIR/.$bin.new"
   fi
 done
+for bin in crafthub crafthub-panel; do
+  if [ -f "$BIN_DIR/.$bin.new" ]; then
+    # On macOS the one there may be a link into the app: this replaces the link, and doesn't write
+    # through it.
+    mv -f "$BIN_DIR/.$bin.new" "$BIN_DIR/$bin"
+  fi
+done
+
+# Uninstalling looks for the programs in the usual folder: another one is noted for it.
+if [ -n "${CRAFTHUB_INSTALL_DIR:-}" ]; then
+  hub="${CRAFTHUB_HOME:-$HOME/.crafthub}"
+  # As the hub makes it: for this user only.
+  (umask 077 && mkdir -p "$hub")
+  (cd "$BIN_DIR" && pwd) > "$hub/install-dir"
+fi
 
 app=no
 if [ "$os" = macos ]; then

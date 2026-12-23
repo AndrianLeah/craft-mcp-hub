@@ -1,24 +1,26 @@
 //! The ArtCraft app catalog: which apps exist and what their programs are called on each system.
 //!
 //! It comes from the ArtCraft launcher's own catalog, so the hub knows a new app as soon as the
-//! launcher does: the copy the launcher keeps on this computer, else the one `crafthub catalog
-//! --update` downloaded, else the snapshot built into this program. The apps the hub lists although
-//! the launcher doesn't have them yet (`assets/extra-apps.toml`) are added after it.
+//! launcher does: the copy the launcher keeps on this computer or the one `crafthub catalog
+//! --update` downloaded, whichever is newer, else the snapshot built into this program. The apps the
+//! hub lists although the launcher doesn't have them yet (`assets/extra-apps.toml`) are added after it.
 //!
 //! ArtCraft signs the catalog, and a copy is used only when its signature checks out against the
 //! key the launcher pins, checked as the launcher checks it. A copy that fails, or has none, is
 //! passed over for the next one. The snapshot ships with the hub and the extra apps are the hub's
 //! own, so neither has a signature.
 
-use crate::{files, paths, proc, sync};
+use crate::config::LIVE_SUFFIX;
+use crate::hub::valid_id;
+use crate::{download, files, paths, sync};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::Deserialize;
-use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
 
 const CATALOG_URL: &str = "https://getartcraft.com/launcher-catalog.toml";
 const SIGNATURE_URL: &str = "https://getartcraft.com/launcher-catalog.toml.sig";
@@ -34,43 +36,74 @@ const MAX_CATALOG_BYTES: usize = 1 << 20;
 const MAX_SIGNATURE_BYTES: usize = 128;
 const NO_SIGNATURE: &str = "it has no signature";
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default)]
 pub struct CatalogApp {
     pub id: String,
-    #[serde(default)]
     pub name: String,
     /// The desktop app's program name; the command-line tool is `<binary>-cli`.
-    #[serde(default)]
     pub binary: String,
-    #[serde(default)]
     pub tagline: String,
     /// `official` or `community`.
-    #[serde(default)]
     pub kind: String,
-    #[serde(default)]
     pub publisher: String,
-    #[serde(default)]
     pub mac_bundle_name: String,
-    #[serde(default)]
     pub flatpak_id: String,
     /// The app's GitHub repository (`owner/name`), whose releases carry its command-line tool.
-    #[serde(default)]
     pub repo: String,
     /// The Apple team that signs the app's macOS programs.
-    #[serde(default)]
     pub mac_team: String,
-    #[serde(default)]
     pub color: Option<[u8; 3]>,
-    #[serde(default)]
     pub former_ids: Vec<String>,
-    #[serde(default)]
     pub former_names: Vec<String>,
+}
+
+/// Whether the text can only name a file or a folder where it is looked for, and lead nowhere else.
+fn path_part(text: &str) -> bool {
+    !text.contains(['/', '\\', ':']) && text != ".."
+}
+
+impl CatalogApp {
+    /// An app as the catalog has it, if its id is one the hub can use. Any other value it can't use
+    /// counts as missing, so that one doesn't take the app away: a value of another type, or, where
+    /// it becomes part of the path of a program, one that could lead out of the apps' folders.
+    fn read(entry: &toml::Table) -> Option<CatalogApp> {
+        let text = |key: &str| entry.get(key).and_then(toml::Value::as_str).unwrap_or_default().to_string();
+        let name = |key: &str| Some(text(key)).filter(|name| path_part(name)).unwrap_or_default();
+        let names = |key: &str| -> Vec<String> {
+            let listed = entry.get(key).and_then(toml::Value::as_array).into_iter().flatten().filter_map(toml::Value::as_str);
+            listed.filter(|name| path_part(name)).map(str::to_string).collect()
+        };
+        let id = text("id");
+        (valid_id(&id) && !id.ends_with(LIVE_SUFFIX)).then(|| CatalogApp {
+            id,
+            name: name("name"),
+            binary: name("binary"),
+            tagline: text("tagline"),
+            kind: text("kind"),
+            publisher: text("publisher"),
+            mac_bundle_name: name("mac_bundle_name"),
+            flatpak_id: name("flatpak_id"),
+            repo: text("repo"),
+            mac_team: text("mac_team"),
+            color: entry.get("color").and_then(|color| color.clone().try_into().ok()),
+            former_ids: names("former_ids"),
+            former_names: names("former_names"),
+        })
+    }
 }
 
 #[derive(Deserialize)]
 struct CatalogFile {
     #[serde(default)]
+    apps: Vec<toml::Table>,
+}
+
+/// What a copy of the catalog lists.
+#[derive(Debug, Clone, Default)]
+struct Listed {
     apps: Vec<CatalogApp>,
+    /// The ids the hub can't use, whose apps are left out.
+    left_out: Vec<String>,
 }
 
 pub struct Catalog {
@@ -79,33 +112,27 @@ pub struct Catalog {
     pub source: String,
     /// Whether it is a copy whose signature checked out, rather than the built-in snapshot.
     pub signed: bool,
-    /// The copies passed over for it, each a sentence that says why.
+    /// The copies passed over for it and the apps left out of it, each a sentence that says why.
     pub skipped: Vec<String>,
 }
 
 impl Catalog {
+    /// The app with this id, or that had it before ArtCraft renamed it.
     pub fn get(&self, id: &str) -> Option<&CatalogApp> {
-        self.apps.iter().find(|a| a.id == id)
+        self.apps.iter().find(|app| app.id == id).or_else(|| self.apps.iter().find(|app| app.former_ids.iter().any(|former| former == id)))
     }
 }
 
-/// An entry the hub can use safely: an id that is a plain name (and not a live server's), and a
-/// program name that is a file name, not a path.
-fn usable(app: &CatalogApp) -> bool {
-    let plain = |text: &str| text.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
-    !app.id.is_empty()
-        && app.id.len() <= 40
-        && plain(&app.id)
-        && !app.id.starts_with('-')
-        && !crate::config::ServerId::parse(&app.id).live
-        && !app.binary.contains(['/', '\\'])
-        && app.binary != ".."
-}
-
-fn parse(toml_text: &str) -> Option<Vec<CatalogApp>> {
+fn parse(toml_text: &str) -> Option<Listed> {
     let file: CatalogFile = toml::from_str(toml_text).ok()?;
-    let apps: Vec<CatalogApp> = file.apps.into_iter().filter(usable).collect();
-    (!apps.is_empty()).then_some(apps)
+    let mut listed = Listed::default();
+    for entry in &file.apps {
+        match CatalogApp::read(entry) {
+            Some(app) => listed.apps.push(app),
+            None => listed.left_out.push(entry.get("id").map_or_else(|| "none".to_string(), |id| id.to_string())),
+        }
+    }
+    (!listed.apps.is_empty()).then_some(listed)
 }
 
 /// The launcher's key. The PEM file holds it as a SubjectPublicKeyInfo: a fixed header that says
@@ -121,8 +148,8 @@ fn pinned_key() -> &'static VerifyingKey {
     })
 }
 
-/// What a copy of the catalog gave: its apps, or why it can't be used.
-type Checked = Result<Vec<CatalogApp>, String>;
+/// What a copy of the catalog gave: what it lists, or why it can't be used.
+type Checked = Result<Listed, String>;
 
 /// The apps in a signed catalog, if its signature checks out. As the launcher checks it: the
 /// signature is an Ed25519 signature over the catalog's exact bytes, in base64 with any whitespace
@@ -171,9 +198,9 @@ fn launcher_copies() -> Vec<PathBuf> {
 fn from_launcher_copy(file: &Path, key: &VerifyingKey) -> Checked {
     // JSON escaping can turn one byte of the catalog into six.
     let json = read_text(file, MAX_CATALOG_BYTES * 6 + MAX_SIGNATURE_BYTES * 6 + 1024)?;
-    let saved: Value = serde_json::from_str(&json).map_err(|_| "it is not the launcher's catalog file")?;
-    let catalog = saved.get("catalog").and_then(Value::as_str).ok_or("it holds no catalog")?;
-    verified(catalog, saved.get("signature").and_then(Value::as_str).unwrap_or_default(), key)
+    let saved: serde_json::Value = serde_json::from_str(&json).map_err(|_| "it is not the launcher's catalog file")?;
+    let text = |key: &str| saved.get(key).and_then(serde_json::Value::as_str);
+    verified(text("catalog").ok_or("it holds no catalog")?, text("signature").unwrap_or_default(), key)
 }
 
 /// The downloaded copy's signature, kept next to it.
@@ -223,42 +250,49 @@ fn checked(file: &Path, signature: Option<&Path>, key: &VerifyingKey, check: imp
 
 fn built_in() -> &'static [CatalogApp] {
     static BUILT_IN: OnceLock<Vec<CatalogApp>> = OnceLock::new();
-    BUILT_IN.get_or_init(|| parse(SNAPSHOT).unwrap_or_default())
+    BUILT_IN.get_or_init(|| parse(SNAPSHOT).unwrap_or_default().apps)
 }
 
 pub fn load() -> Catalog {
     with_extra_apps(load_signed(&launcher_copies(), &paths::catalog_cache(), pinned_key()))
 }
 
-/// The first copy of the launcher's catalog whose signature checks out against `key`, else the
-/// built-in snapshot; with the copies passed over and why. Copies that aren't there aren't mentioned.
+/// The newest copy of the launcher's catalog whose signature checks out against `key`, else the
+/// built-in snapshot; with the copies that failed and why. Copies that aren't there aren't mentioned.
 fn load_signed(launcher_copies: &[PathBuf], downloaded: &Path, key: &VerifyingKey) -> Catalog {
+    let launchers = launcher_copies.iter().map(|file| ("The ArtCraft launcher's copy", file.as_path(), None));
+    let copies = launchers.chain([("The copy downloaded from getartcraft.com", downloaded, Some(signature_file(downloaded)))]);
     let mut skipped = Vec::new();
-    for file in launcher_copies {
-        match checked(file, None, key, || from_launcher_copy(file, key)) {
-            Some(Ok(apps)) => {
-                let source = format!("the ArtCraft launcher's copy ({}), signature verified", file.display());
-                return Catalog { apps, source, signed: true, skipped };
+    let mut newest: Option<(SystemTime, String, Listed)> = None;
+    for (what, file, signature) in copies {
+        let outcome = checked(file, signature.as_deref(), key, || match &signature {
+            Some(_) => from_download(file, key),
+            None => from_launcher_copy(file, key),
+        });
+        let copy = format!("{what} ({})", file.display());
+        match outcome {
+            Some(Ok(listed)) => {
+                let written = paths::file_stamp(file).map_or(SystemTime::UNIX_EPOCH, |(written, _)| written);
+                if newest.as_ref().is_none_or(|(at, ..)| written > *at) {
+                    newest = Some((written, copy, listed));
+                }
             }
-            Some(Err(why)) => skipped.push(format!("The ArtCraft launcher's copy ({}) was not used: {why}.", file.display())),
+            Some(Err(why)) => skipped.push(format!("{copy} was not used: {why}.")),
             None => {}
         }
     }
-    match checked(downloaded, Some(&signature_file(downloaded)), key, || from_download(downloaded, key)) {
-        Some(Ok(apps)) => {
-            let source = format!("the copy downloaded from getartcraft.com ({}), signature verified", downloaded.display());
-            return Catalog { apps, source, signed: true, skipped };
-        }
-        Some(Err(why)) => skipped.push(format!("The downloaded copy ({}) was not used: {why}.", downloaded.display())),
-        None => {}
-    }
-    Catalog { apps: built_in().to_vec(), source: "the snapshot built into the hub".to_string(), signed: false, skipped }
+    let Some((_, copy, listed)) = newest else {
+        return Catalog { apps: built_in().to_vec(), source: "the snapshot built into the hub".to_string(), signed: false, skipped };
+    };
+    skipped.extend(listed.left_out.iter().map(|id| format!("An app in it is left out: this version of the hub can't use its id ({id}).")));
+    let source = format!("{}{}, signature verified", copy[..1].to_lowercase(), &copy[1..]);
+    Catalog { apps: listed.apps, source, signed: true, skipped }
 }
 
 /// The apps the hub lists although the launcher's catalog doesn't have them yet.
 fn extra_apps() -> &'static [CatalogApp] {
     static EXTRA_APPS: OnceLock<Vec<CatalogApp>> = OnceLock::new();
-    EXTRA_APPS.get_or_init(|| parse(EXTRA).unwrap_or_default())
+    EXTRA_APPS.get_or_init(|| parse(EXTRA).unwrap_or_default().apps)
 }
 
 /// Adds the extra apps the catalog doesn't have. One it has, under its id or a former id, is the
@@ -278,40 +312,35 @@ fn with_extra_apps(mut catalog: Catalog) -> Catalog {
     catalog
 }
 
-/// Downloads a file with the system's `curl`, as text.
-fn download(curl: &Path, url: &str, max: usize) -> Result<String, String> {
-    let out = proc::run(curl, &["-fsSL", "--max-time", "30", "--max-filesize", &max.to_string(), url]);
-    if !out.ok {
-        return Err(format!("could not download {url}: {}", out.text));
-    }
-    Ok(out.stdout)
-}
-
 /// Downloads the current catalog and its signature, and keeps them once the signature checks out.
-/// Returns how many apps it lists.
+/// It is the newest copy then, so the one in use. Returns how many apps it lists.
 pub fn update() -> Result<usize, String> {
-    let curl = paths::find_in_path("curl").ok_or("curl was not found on this computer")?;
-    let catalog = download(&curl, CATALOG_URL, MAX_CATALOG_BYTES)?;
-    let signature = download(&curl, SIGNATURE_URL, MAX_SIGNATURE_BYTES)?;
-    let apps = verified(&catalog, &signature, pinned_key()).map_err(|why| format!("The catalog from {CATALOG_URL} was not kept: {why}."))?;
+    let catalog = download::text(CATALOG_URL, MAX_CATALOG_BYTES)?;
+    let signature = download::text(SIGNATURE_URL, MAX_SIGNATURE_BYTES)?;
+    let listed = verified(&catalog, &signature, pinned_key()).map_err(|why| format!("The catalog from {CATALOG_URL} was not kept: {why}."))?;
     let file = paths::catalog_cache();
     files::write_atomic(&signature_file(&file), signature.as_bytes()).map_err(|e| e.to_string())?;
     files::write_atomic(&file, catalog.as_bytes()).map_err(|e| e.to_string())?;
-    Ok(apps.len())
+    Ok(listed.apps.len())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Folder;
     use ed25519_dalek::{Signer, SigningKey};
 
+    /// One entry the hub can't use, or one value in it, doesn't take the others away.
     #[test]
-    fn entries_the_hub_cant_use_safely_are_left_out() {
-        let catalog = r#"
+    fn only_what_the_hub_cant_use_is_left_out() {
+        let catalog = r##"
 [[apps]]
 id = "photocraft"
 name = "PhotoCraft"
 binary = "photocraft"
+color = "#2f7bf5"
+former_ids = "imagecraft"
+tagline = 7
 
 [[apps]]
 id = "figcraft-live"
@@ -322,13 +351,26 @@ id = "Evil"
 name = "Capitals"
 
 [[apps]]
+name = "No id"
+
+[[apps]]
 id = "sneaky"
-name = "A path for a program"
+name = "C:\\Users\\Public"
 binary = "../../bin/sh"
-"#;
-        let apps = parse(catalog).expect("one entry is usable");
-        let ids: Vec<&str> = apps.iter().map(|app| app.id.as_str()).collect();
-        assert_eq!(ids, ["photocraft"]);
+mac_bundle_name = "../Sneaky"
+flatpak_id = ".."
+former_ids = ["../../Users/Public/x", "fine"]
+former_names = ["D:Sneaky", "Fine"]
+"##;
+        let listed = parse(catalog).expect("two entries are usable");
+        let ids: Vec<&str> = listed.apps.iter().map(|app| app.id.as_str()).collect();
+        assert_eq!(ids, ["photocraft", "sneaky"]);
+        assert_eq!(listed.left_out, ["\"figcraft-live\"", "\"Evil\"", "none"]);
+        let [photocraft, sneaky] = listed.apps.as_slice() else { panic!("two") };
+        assert_eq!((photocraft.name.as_str(), photocraft.color, photocraft.tagline.as_str()), ("PhotoCraft", None, ""));
+        // What becomes part of a path names a file, never a way elsewhere.
+        assert!([&sneaky.name, &sneaky.binary, &sneaky.mac_bundle_name, &sneaky.flatpak_id].iter().all(|value| value.is_empty()), "{sneaky:?}");
+        assert_eq!((sneaky.former_ids.as_slice(), sneaky.former_names.as_slice()), (&["fine".to_string()][..], &["Fine".to_string()][..]));
     }
 
     /// A key for the tests: the launcher's private key is ArtCraft's alone.
@@ -349,32 +391,10 @@ binary = "../../bin/sh"
         saved.to_string()
     }
 
-    /// An empty folder of the test's own, deleted when the test is done with it.
-    struct Folder(PathBuf);
-
-    impl std::ops::Deref for Folder {
-        type Target = Path;
-        fn deref(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for Folder {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn folder(name: &str) -> Folder {
-        let dir = std::env::temp_dir().join(format!("crafthub-catalog-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        Folder(dir)
-    }
-
     #[test]
     fn snapshot_lists_the_suite() {
-        let apps = parse(SNAPSHOT).expect("the built-in snapshot parses");
+        let Listed { apps, left_out } = parse(SNAPSHOT).expect("the built-in snapshot parses");
+        assert!(left_out.is_empty(), "{left_out:?}");
         let photocraft = apps.iter().find(|a| a.id == "photocraft").expect("photocraft is listed");
         assert_eq!(photocraft.binary, "photocraft");
         assert_eq!(photocraft.name, "PhotoCraft");
@@ -393,11 +413,11 @@ binary = "../../bin/sh"
     #[test]
     fn a_catalog_with_a_valid_signature_is_used() {
         let key = test_key();
-        let apps = verified(SNAPSHOT, &sign(&key, SNAPSHOT), &key.verifying_key()).expect("it verifies");
-        assert!(apps.iter().any(|a| a.id == "photocraft"));
+        let listed = verified(SNAPSHOT, &sign(&key, SNAPSHOT), &key.verifying_key()).expect("it verifies");
+        assert!(listed.apps.iter().any(|a| a.id == "photocraft"));
 
         // The same in the launcher's file, whose signature has the website's line end.
-        let dir = folder("valid");
+        let dir = Folder::new("catalog-valid");
         let file = dir.join("launcher-catalog.json");
         fs::write(&file, launcher_copy(SNAPSHOT, Some(&sign(&key, SNAPSHOT)))).unwrap();
         assert!(from_launcher_copy(&file, &key.verifying_key()).is_ok());
@@ -424,7 +444,7 @@ binary = "../../bin/sh"
         assert_eq!(verified(SNAPSHOT, "", &key).unwrap_err(), NO_SIGNATURE);
         assert_eq!(verified(SNAPSHOT, " \n", &key).unwrap_err(), NO_SIGNATURE);
 
-        let dir = folder("unsigned");
+        let dir = Folder::new("catalog-unsigned");
         let file = dir.join("launcher-catalog.json");
         fs::write(&file, launcher_copy(SNAPSHOT, None)).unwrap();
         assert_eq!(from_launcher_copy(&file, &key).unwrap_err(), NO_SIGNATURE);
@@ -457,14 +477,14 @@ binary = "../../bin/sh"
     #[test]
     fn a_copy_that_fails_gives_way_to_the_next_one() {
         let key = test_key();
-        let dir = folder("order");
+        let dir = Folder::new("catalog-order");
         let missing = dir.join("no-launcher").join("launcher-catalog.json");
         let launcher = dir.join("launcher-catalog.json");
         let downloaded = dir.join("catalog.toml");
         let mut theirs = SNAPSHOT.replacen("name = \"PhotoCraft\"", "name = \"PhotoCraft (signed)\"", 1);
         assert_ne!(theirs, SNAPSHOT);
 
-        // The launcher's copy is checked first, and used.
+        // The launcher's copy is used.
         fs::write(&launcher, launcher_copy(&theirs, Some(&sign(&key, &theirs)))).unwrap();
         let catalog = load_signed(&[missing.clone(), launcher.clone()], &downloaded, &key.verifying_key());
         assert!(catalog.source.contains("launcher's copy") && catalog.source.contains("signature verified"), "{}", catalog.source);
@@ -504,14 +524,40 @@ binary = "../../bin/sh"
         assert_eq!(catalog.source, "the snapshot built into the hub");
     }
 
+    /// "Look again" downloads the list: an older copy of the launcher's must not hide what is new in it.
+    #[test]
+    fn of_the_copies_that_check_out_the_newest_is_used() {
+        let key = test_key();
+        let dir = Folder::new("catalog-newest");
+        let (launcher, downloaded) = (dir.join("launcher-catalog.json"), dir.join("catalog.toml"));
+        let new = format!("{SNAPSHOT}\n[[apps]]\nid = \"newcraft\"\n\n[[apps]]\nid = \"New Craft\"\n");
+        fs::write(&launcher, launcher_copy(SNAPSHOT, Some(&sign(&key, SNAPSHOT)))).unwrap();
+        fs::write(&downloaded, &new).unwrap();
+        fs::write(signature_file(&downloaded), sign(&key, &new)).unwrap();
+        let written = |file: &Path, minutes_ago: u64| {
+            let at = SystemTime::now() - std::time::Duration::from_secs(60 * minutes_ago);
+            fs::File::options().write(true).open(file).unwrap().set_modified(at).unwrap();
+        };
+        let load = || load_signed(std::slice::from_ref(&launcher), &downloaded, &key.verifying_key());
+        written(&launcher, 60);
+        written(&downloaded, 5);
+        let catalog = load();
+        assert!(catalog.get("newcraft").is_some() && catalog.source.starts_with("the copy downloaded from getartcraft.com ("), "{}", catalog.source);
+        assert!(catalog.skipped.len() == 1 && catalog.skipped[0].contains("\"New Craft\""), "{:?}", catalog.skipped);
+        // The launcher has refreshed its own since.
+        written(&launcher, 1);
+        let catalog = load();
+        assert!(catalog.get("newcraft").is_none() && catalog.source.starts_with("the ArtCraft launcher's copy ("), "{}", catalog.source);
+        assert!(catalog.skipped.is_empty());
+    }
+
     #[test]
     #[ignore = "downloads the catalog from getartcraft.com"]
     fn the_published_catalog_verifies_with_the_launchers_key() {
-        let curl = paths::find_in_path("curl").expect("curl");
-        let catalog = download(&curl, CATALOG_URL, MAX_CATALOG_BYTES).unwrap();
-        let signature = download(&curl, SIGNATURE_URL, MAX_SIGNATURE_BYTES).unwrap();
-        let apps = verified(&catalog, &signature, pinned_key()).unwrap();
-        assert!(apps.iter().any(|a| a.id == "photocraft"));
+        let catalog = download::text(CATALOG_URL, MAX_CATALOG_BYTES).unwrap();
+        let signature = download::text(SIGNATURE_URL, MAX_SIGNATURE_BYTES).unwrap();
+        let listed = verified(&catalog, &signature, pinned_key()).unwrap();
+        assert!(listed.apps.iter().any(|a| a.id == "photocraft"));
     }
 
     #[test]
@@ -520,7 +566,7 @@ binary = "../../bin/sh"
         assert_eq!((shapecraft.name.as_str(), shapecraft.kind.as_str()), ("ShapeCraft", "community"));
         assert_eq!(shapecraft.mac_bundle_name, "ShapeCraft");
 
-        let catalog = with_extra_apps(Catalog { apps: parse(SNAPSHOT).unwrap(), source: "test".into(), signed: false, skipped: Vec::new() });
+        let catalog = with_extra_apps(Catalog { apps: built_in().to_vec(), source: "test".into(), signed: false, skipped: Vec::new() });
         let last = catalog.apps.last().unwrap();
         assert_eq!(last.id, "shapecraft", "added after the catalog's own apps");
         assert_eq!(catalog.apps.iter().filter(|a| a.id == "shapecraft").count(), 1);
