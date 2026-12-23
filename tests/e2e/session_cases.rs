@@ -27,6 +27,7 @@ pub const ALL: &[Test] = &[
     ("a_server_that_dies_while_the_app_is_on_is_started_again_by_its_session", a_server_that_dies_while_the_app_is_on_is_started_again_by_its_session),
     ("a_session_that_arrives_as_its_server_stops_starts_a_new_one", a_session_that_arrives_as_its_server_stops_starts_a_new_one),
     ("a_check_made_as_the_server_stops_waits_for_the_next_one", a_check_made_as_the_server_stops_waits_for_the_next_one),
+    ("a_server_whose_port_is_another_programs_gives_up_on_it", a_server_whose_port_is_another_programs_gives_up_on_it),
     ("a_server_slow_to_answer_is_still_the_apps_own", a_server_slow_to_answer_is_still_the_apps_own),
     ("a_status_question_left_open_does_not_keep_an_unused_server", a_status_question_left_open_does_not_keep_an_unused_server),
     ("an_unused_server_writes_what_it_has_answered_before_it_stops", an_unused_server_writes_what_it_has_answered_before_it_stops),
@@ -432,6 +433,22 @@ fn a_check_made_as_the_server_stops_waits_for_the_next_one() {
     assert!(said.contains("fake-engine 1.0"), "{said}");
     let _ = stopping.join();
     assert_eq!(server_starts(&hub), 1, "{}", log(&hub, "fake"));
+}
+
+/// Another program took the port in the moment between the look at it and the server's start. The
+/// server doesn't stay to take the port over whenever that program ends, long after whoever asked
+/// for it was told that it couldn't start.
+fn a_server_whose_port_is_another_programs_gives_up_on_it() {
+    let hub = TestHub::new("a_server_whose_port_is_another_programs_gives_up_on_it");
+    let port = hub.add_app("fake");
+    // It takes connections and says nothing, so each look at the port takes seconds.
+    let _other = Program::on(port, |connection| {
+        BufReader::new(connection).lines().count();
+    });
+    let began = Instant::now();
+    hub.run_failing(&["serve", "fake"]);
+    assert!(log(&hub, "fake").contains(&format!("Cannot use port {port}")), "{}", log(&hub, "fake"));
+    assert!(began.elapsed() < Duration::from_secs(40), "it went on trying for {:?}", began.elapsed());
 }
 
 /// On a busy computer the app's own server can take seconds to say that it is there. It is given

@@ -362,18 +362,19 @@ fn block_stop_signals() -> libc::sigset_t {
     }
 }
 
+/// How long a server that starts tries for its port. Not for longer: whoever asked for it is told
+/// that it didn't start, and it mustn't turn up when the port is free again.
+const PORT_TRIES: Duration = Duration::from_secs(3);
+
 /// Runs the server until it is told to shut down. Returns the process exit code.
 pub fn run(spec: ServerSpec) -> i32 {
     let log = Logger::new(&spec.app);
-    // A status check elsewhere may hold the port for an instant, so a busy port gets a few tries.
-    let mut listener = None;
-    let mut last_error = String::new();
-    for _ in 0..20 {
+    // A status check elsewhere may hold the port for an instant, so a busy port gets a few tries:
+    // for a time, as each look at who has it may take seconds.
+    let deadline = Instant::now() + PORT_TRIES;
+    let listener = loop {
         match TcpListener::bind((Ipv4Addr::LOCALHOST, spec.port)) {
-            Ok(bound) => {
-                listener = Some(bound);
-                break;
-            }
+            Ok(bound) => break bound,
             Err(e) => {
                 // Another server of this app has the port: two sessions that started together
                 // started one each. That one serves them both. Waiting on for the port would take
@@ -382,14 +383,13 @@ pub fn run(spec: ServerSpec) -> i32 {
                     log.write(&format!("Not started: the server on port {} (pid {}) already serves {}", spec.port, running.pid, spec.app));
                     return 0;
                 }
-                last_error = e.to_string();
+                if Instant::now() >= deadline {
+                    log.write(&format!("Cannot use port {}: {e}", spec.port));
+                    return 2;
+                }
                 thread::sleep(Duration::from_millis(100));
             }
         }
-    }
-    let Some(listener) = listener else {
-        log.write(&format!("Cannot use port {}: {last_error}", spec.port));
-        return 2;
     };
     log.write(&format!("Server {VERSION} started on 127.0.0.1:{} (pid {})", spec.port, std::process::id()));
     // Held for the thread that waits for them, before any other thread starts: they all inherit it.

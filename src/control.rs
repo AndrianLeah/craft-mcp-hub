@@ -332,6 +332,7 @@ pub fn ensure_server(app: &str, port: u16, wait: Duration) -> Result<Status, Sta
 /// take the port. When it has ended, what it has written in its log, which was `before` long, says why.
 fn wait_for_server(app: &str, port: u16, mut started: proc::Detached, wait: Duration, log: &Path, before: u64) -> Result<Status, StartError> {
     let deadline = Instant::now() + wait;
+    let mut taken = false;
     loop {
         thread::sleep(Duration::from_millis(150));
         // Asked before the port: one that ended as another has the port leaves that one there.
@@ -345,10 +346,15 @@ fn wait_for_server(app: &str, port: u16, mut started: proc::Detached, wait: Dura
             Occupant::Free if ended => {
                 return Err(StartError::Ended { why: logger::last_line(log, before), log: log.to_path_buf() });
             }
-            // A server that still can't answer, this one or the other.
-            Occupant::Free | Occupant::Other(Stranger::Silent) => {}
+            // A server that still can't answer, this one or the other: unless none ever does, and
+            // it was another program that took the port.
+            Occupant::Free => taken = false,
+            Occupant::Other(Stranger::Silent) => taken = ended,
             Occupant::Other(by) => return Err(StartError::PortUsed { port, by }),
         }
+    }
+    if taken {
+        return Err(StartError::PortUsed { port, by: Stranger::Silent });
     }
     Err(StartError::TooSlow { port, seconds: wait.as_secs(), log: log.to_path_buf() })
 }
@@ -636,6 +642,17 @@ mod tests {
         let log = Folder::new("server-quicker").join("fake.log");
         let found = wait_for_server("fake", port, ending(), Duration::from_secs(60), &log, 0);
         assert_eq!(found.map(|status| status.app), Ok("fake".to_string()));
+    }
+
+    /// Another program took the port as the server was starting: that is said, not that the server,
+    /// which has ended, was slow.
+    #[test]
+    fn a_port_taken_as_the_server_starts_is_said_to_be() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let log = Folder::new("server-port-taken").join("fake.log");
+        let found = wait_for_server("fake", port, ending(), Duration::from_secs(2), &log, 0);
+        assert_eq!(found.unwrap_err(), StartError::PortUsed { port, by: Stranger::Silent });
     }
 
     /// A program that ends as it starts.
