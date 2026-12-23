@@ -17,6 +17,7 @@
 - **The list of apps you update is the one used.** With the ArtCraft launcher installed, *Update the list of apps*, *Look again* and `crafthub catalog --update` fetched the current list and then went on using the launcher's older copy, so a new app didn't appear. The newer of the two is used.
 - **An app ArtCraft renames stays the app you set up.** It would have become an uninstalled app beside a new one, with another port and without its folders, and your chats couldn't have started it. And one value the hub can't read in ArtCraft's list no longer makes it fall back to an older list.
 - **An app updated a moment ago keeps working on its own.** When an app's tool was slow to say what it can do, as while an antivirus looks at a new version, the hub took it for an older one for ten minutes, and an engine started then worked in the app's open window instead of apart from it. The hub goes by what the tool said before until it answers.
+- **A live server finds the app's window after an older version crashed.** What the crashed one left could make the hub say that the app doesn't let AI agents in, and ask you to turn on a setting that was on.
 
 ## 1.2.2
 

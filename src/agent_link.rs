@@ -34,7 +34,7 @@ pub fn settings_dirs(name: &str, id: &str) -> Vec<PathBuf> {
 /// The port of the app's window that accepts agents now, if one does: a connection file in one of
 /// `dirs` names it, and something listens there (a window that crashed leaves its file behind).
 pub fn window_port(dirs: &[PathBuf]) -> Option<u16> {
-    dirs.iter().find_map(|dir| published_port(dir)).filter(|port| control::port_in_use(*port))
+    dirs.iter().find_map(|dir| published_port(dir).filter(|port| control::port_in_use(*port)))
 }
 
 fn published_port(dir: &Path) -> Option<u16> {
@@ -75,7 +75,12 @@ mod tests {
         std::fs::write(&file, format!(r#"{{"version":1,"pid":1,"port":{port},"tokenFile":"t","app":"0.21.0"}}"#)).unwrap();
         assert_eq!(window_port(&dirs), Some(port));
 
-        // A window that crashed leaves its file, with nothing listening on the port.
+        // A window that crashed leaves its file, with nothing listening on the port: also in the
+        // folder looked in before the one the app uses now.
+        let crashed = Folder::new("agent-link-crashed");
+        let free = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
+        std::fs::write(crashed.join(CONNECTION_FILE), format!(r#"{{"port":{free}}}"#)).unwrap();
+        assert_eq!(window_port(&[crashed.to_path_buf(), dir.to_path_buf()]), Some(port));
         drop(listener);
         assert_eq!(window_port(&dirs), None);
         // An empty file (a window still writing it) or one that isn't a connection is none.
