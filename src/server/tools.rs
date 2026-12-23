@@ -173,34 +173,8 @@ pub(super) fn own_tools(spec: &ServerSpec) -> Vec<Value> {
 
 #[cfg(test)]
 mod tests {
+    use super::testing::spec;
     use super::*;
-
-    fn spec(library_tools: bool, live: bool) -> ServerSpec {
-        let live = live.then(|| LiveSpec {
-            base: "figcraft".into(),
-            name: "FigCraft".into(),
-            control: 7705,
-            open: Vec::new(),
-            cache: PathBuf::new(),
-            open_timeout: Duration::from_secs(60),
-            window: None,
-        });
-        ServerSpec {
-            app: "figcraft".into(),
-            port: 7805,
-            engine: vec!["figcraft-cli".into()],
-            roots: Vec::new(),
-            library_tools,
-            recent: Vec::new(),
-            update: None,
-            update_timing: Default::default(),
-            idle_stop: None,
-            quiet_stop: None,
-            live,
-            env: Vec::new(),
-            note: None,
-        }
-    }
 
     /// Every tool a session is given is one the server answers, by the same name; the others go to
     /// the engine.

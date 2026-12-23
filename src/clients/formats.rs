@@ -1,7 +1,7 @@
 //! The kinds of settings files the clients keep: JSON, JSON with comments (Zed) and TOML (Codex). A
 //! change touches only the hub's own entries, and keeps the rest as it was.
 
-use crate::files;
+use crate::files::{self, with_line_endings_of};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::fmt;
@@ -214,16 +214,6 @@ trait Entries {
     /// As [`updated`] does.
     fn update(&mut self, app: &str, server: &Value);
     fn remove(&mut self, app: &str);
-}
-
-/// Text with the line endings another has.
-fn with_line_endings_of(like: &str, text: &str) -> String {
-    let text = text.replace("\r\n", "\n");
-    if like.contains("\r\n") {
-        text.replace('\n', "\r\n")
-    } else {
-        text
-    }
 }
 
 // ---------------------------------------------------------------- JSON

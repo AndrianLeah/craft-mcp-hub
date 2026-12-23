@@ -8,7 +8,7 @@ use crafthub::sync::lock;
 use serde_json::{json, Value};
 use std::collections::{HashSet, VecDeque};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -21,6 +21,9 @@ use std::time::{Duration, Instant};
 /// The longest anything may take. A test that is right never comes near it: it is there so that
 /// one that is wrong fails instead of hanging, even on a slow CI machine.
 pub const DEADLINE: Duration = Duration::from_secs(30);
+
+/// The first argument with which this test program is a server that looks for updates.
+pub const SERVE_WITH_UPDATES: &str = "serve-with-updates";
 
 /// Asks `check` again and again until it gives a value. Fails the test at the deadline.
 pub fn wait_for<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
@@ -323,6 +326,11 @@ impl TestHub {
         fs::write(self.record.with_extension("mute"), "").expect("the stand-in engine can be told to hang");
     }
 
+    /// Has the engines started from now on answer `initialize` again.
+    pub fn engines_get_ready(&self) {
+        fs::remove_file(self.record.with_extension("mute")).expect("the stand-in engine can be told to answer");
+    }
+
     /// Has the engines started from now on take this long to answer `initialize`.
     pub fn engines_take_to_start(&self, time: Duration) {
         fs::write(self.record.with_extension("slow"), time.as_millis().to_string()).expect("the stand-in engine can be told to be slow");
@@ -336,6 +344,22 @@ impl TestHub {
     /// Has the engines started from now on stay when their input closes.
     pub fn engines_ignore_closed_input(&self) {
         fs::write(self.record.with_extension("deaf"), "").expect("the stand-in engine can be told to stay");
+    }
+
+    /// Has the engines exit again when their input closes, those running included.
+    pub fn engines_heed_closed_input(&self) {
+        fs::remove_file(self.record.with_extension("deaf")).expect("the stand-in engine can be told to listen");
+    }
+
+    /// Has the engines started from now on take a moment to finish once their input closes, and
+    /// write down that they did.
+    pub fn engines_tidy_up(&self) {
+        fs::write(self.record.with_extension("tidy"), "").expect("the stand-in engine can be told to tidy up");
+    }
+
+    /// Whether the engine with this process id finished in its own time, when its input closed.
+    pub fn tidied_up(&self, engine: u64) -> bool {
+        fs::read_to_string(self.record.with_extension("tidied")).unwrap_or_default().lines().any(|pid| pid == engine.to_string())
     }
 
     /// The program the engine with this process id started (see `engines_start_a_child`), once it
@@ -398,6 +422,12 @@ impl TestHub {
     /// Has the engine refuse to start from now on: it exits at once, saying why.
     pub fn refuse_engine_starts(&self) {
         fs::write(self.record.with_extension("refuse"), "").expect("the stand-in engine can be told not to start");
+    }
+
+    /// Has the engine refuse to start from now on, saying many other things before why.
+    pub fn refuse_engine_starts_at_length(&self) {
+        let lines: String = (1..=400).map(|n| format!("fake-engine: thing {n}\n")).collect();
+        fs::write(self.record.with_extension("refuse"), lines).expect("the stand-in engine can be told not to start");
     }
 
     /// Has the engines started from now on keep running when their desktop app goes away, as
@@ -533,8 +563,10 @@ impl TestHub {
     fn set_top(&self, key: &str, minutes: f64) {
         let file = self.home.join("config.toml");
         let settings = fs::read_to_string(&file).unwrap_or_default();
+        let before = format!("{key} = ");
+        let others: String = settings.split_inclusive('\n').filter(|line| !line.starts_with(&before)).collect();
         // At the top: a setting for every app goes before the apps' tables.
-        fs::write(&file, format!("{key} = {minutes}\n{settings}")).expect("the hub's settings can be written");
+        fs::write(&file, format!("{key} = {minutes}\n{others}")).expect("the hub's settings can be written");
     }
 
     /// Moves the app's server to another free port (`crafthub port`). Returns the new port.
@@ -559,6 +591,30 @@ impl TestHub {
             }
         }
         panic!("five free ports in a row were taken by other programs before crafthub could use them");
+    }
+
+    /// Starts a server for the stand-in engine that looks for a newer version of it all the time
+    /// (see `engine_cases::serve_with_updates`): the hub's own fetches the tools of real apps only,
+    /// and looks every ten minutes. It stops the engine after `quiet` seconds without a request
+    /// (0: never). Returns its port.
+    pub fn serve_with_updates(&self, quiet: u64) -> u16 {
+        let port = free_port();
+        let mut command = Command::new(self.engine());
+        isolate(&mut command, &self.home, &self.user).env(engine::RECORD_VAR, &self.record).args([SERVE_WITH_UPDATES, &port.to_string(), &quiet.to_string()]);
+        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        let mut server = command.spawn().expect("the test program runs as a server");
+        thread::spawn(move || server.wait());
+        lock(&self.ports).push(port);
+        self.wait_for_server(port, "the server and its engine to start", |status| status["engine"]["state"] == "ready");
+        port
+    }
+
+    /// Has a newer version of the stand-in engine's program come out: the next look for one finds
+    /// it, once. Waits until it has.
+    pub fn publish_an_update(&self) {
+        let update = self.record.with_extension("update");
+        fs::write(&update, "").expect("an update can be published");
+        wait_for("the update to be found", || (!update.exists()).then_some(()));
     }
 
     /// Starts `crafthub connect <app>` as an AI client does: a session talking MCP over its stdio.
@@ -835,6 +891,20 @@ impl Raw {
         match self.reader.read_line(&mut line) {
             Ok(0) | Err(_) => None,
             Ok(_) => Some(serde_json::from_str(&line).unwrap_or(Value::String(line))),
+        }
+    }
+
+    /// Every message until the end of the connection, taken in as fast as they come and read then.
+    /// `Err` with how many whole ones there were when it was cut instead of closed.
+    pub fn rest(&mut self) -> Result<Vec<Value>, usize> {
+        let mut said = Vec::new();
+        let ended = self.reader.read_to_end(&mut said);
+        let messages: Vec<Value> = said.split_inclusive(|byte| *byte == b'\n').filter_map(|line| serde_json::from_slice(line).ok()).collect();
+        let whole = ended.is_ok() && said.last().is_none_or(|last| *last == b'\n');
+        if whole {
+            Ok(messages)
+        } else {
+            Err(messages.len())
         }
     }
 

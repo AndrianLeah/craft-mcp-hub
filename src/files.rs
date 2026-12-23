@@ -165,6 +165,16 @@ pub fn make_private(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Text with the line endings another has.
+pub fn with_line_endings_of(like: &str, text: &str) -> String {
+    let text = text.replace("\r\n", "\n");
+    if like.contains("\r\n") {
+        text.replace('\n', "\r\n")
+    } else {
+        text
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

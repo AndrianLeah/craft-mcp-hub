@@ -20,6 +20,8 @@ pub const ALL: &[Test] = &[
     ("a_token_that_cant_be_kept_is_said_and_nothing_waits_for_it", a_token_that_cant_be_kept_is_said_and_nothing_waits_for_it),
     ("bridges_that_start_together_on_a_broken_token_file_all_connect", bridges_that_start_together_on_a_broken_token_file_all_connect),
     ("a_request_cancelled_before_a_restart_gets_no_answer", a_request_cancelled_before_a_restart_gets_no_answer),
+    ("a_request_cancelled_while_it_waits_for_the_engine_never_runs", a_request_cancelled_while_it_waits_for_the_engine_never_runs),
+    ("a_session_that_starts_as_the_server_restarts_gets_the_next_ones_answer", a_session_that_starts_as_the_server_restarts_gets_the_next_ones_answer),
     ("an_engines_answer_to_a_cancelled_request_reaches_nobody", an_engines_answer_to_a_cancelled_request_reaches_nobody),
     ("a_session_open_when_the_app_is_turned_off_doesnt_turn_it_on_again", a_session_open_when_the_app_is_turned_off_doesnt_turn_it_on_again),
     ("a_server_that_dies_while_the_app_is_on_is_started_again_by_its_session", a_server_that_dies_while_the_app_is_on_is_started_again_by_its_session),
@@ -28,6 +30,7 @@ pub const ALL: &[Test] = &[
     ("a_server_slow_to_answer_is_still_the_apps_own", a_server_slow_to_answer_is_still_the_apps_own),
     ("a_status_question_left_open_does_not_keep_an_unused_server", a_status_question_left_open_does_not_keep_an_unused_server),
     ("an_unused_server_writes_what_it_has_answered_before_it_stops", an_unused_server_writes_what_it_has_answered_before_it_stops),
+    ("a_server_told_to_stop_is_heard_out", a_server_told_to_stop_is_heard_out),
     ("a_session_that_leaves_mid_request_leaves_nothing_pending", a_session_that_leaves_mid_request_leaves_nothing_pending),
     ("a_session_that_stops_reading_is_disconnected_and_the_others_carry_on", a_session_that_stops_reading_is_disconnected_and_the_others_carry_on),
     ("lines_that_are_not_json_get_a_parse_error_and_the_connection_goes_on", lines_that_are_not_json_get_a_parse_error_and_the_connection_goes_on),
@@ -44,9 +47,12 @@ fn server_starts(hub: &TestHub) -> usize {
 }
 
 /// Calls echo until the session works again: while its bridge reconnects, a request is told to
-/// come back shortly.
+/// come back shortly, and one that had worked hears that its documents went with the server.
 fn echo_once_back(session: &mut Session, text: &str) -> Value {
-    wait_for("the session to work again", || session.call("tools/call", json!({ "name": "echo", "arguments": { "text": text } })).get("result").cloned())
+    wait_for("the session to work again", || {
+        let answer = session.call("tools/call", json!({ "name": "echo", "arguments": { "text": text } }));
+        answer.get("result").filter(|result| result["isError"] == false).cloned()
+    })
 }
 
 /// A connection of the test's own to a server, which can send what no client would: lines that
@@ -245,6 +251,50 @@ fn a_request_cancelled_before_a_restart_gets_no_answer() {
     assert_eq!(answered, Vec::<Value>::new(), "the cancelled request was answered");
 }
 
+/// A request that arrives while the engine starts waits for it. What else its session says is heard
+/// meanwhile: a ping is answered, and the request it gives up on is never made.
+fn a_request_cancelled_while_it_waits_for_the_engine_never_runs() {
+    let hub = TestHub::new("a_request_cancelled_while_it_waits_for_the_engine_never_runs");
+    let port = hub.add_app("fake");
+    hub.stop_quiet_engines_after(0.05);
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    let mut b = hub.connect("fake");
+    b.initialize("client-b");
+    hub.wait_for_server(port, "the engine to stop", |status| status["engine"]["state"] == "idle" && status["engine"]["pid"] == 0);
+    // Long enough for what follows to happen meanwhile on a slow computer.
+    hub.engines_take_to_start(Duration::from_secs(4));
+
+    // Every session hears an announcement, when it is made.
+    let given_up = a.request("tools/call", json!({ "name": "announce", "arguments": { "text": "never said" } }));
+    let kept = a.request("tools/call", json!({ "name": "announce", "arguments": { "text": "said" } }));
+    assert!(a.call("ping", json!({})).get("result").is_some());
+    assert_eq!(a.unclaimed(), Vec::<Value>::new(), "the ping didn't wait for the engine");
+    cancel(&mut a, &given_up);
+    assert_eq!(content(&a.answer(&kept)["result"])["text"], "said");
+    let announced = b.expect("the announcement", |message| message["method"] == "notifications/message");
+    assert_eq!(announced["params"]["data"], "said", "{announced}");
+    assert!(a.unclaimed().iter().all(|message| message["id"] != given_up), "{:?}", a.unclaimed());
+}
+
+/// An AI client that starts while the server is being restarted, its engine still loading, is
+/// answered by the next server, not told that this one has failed.
+fn a_session_that_starts_as_the_server_restarts_gets_the_next_ones_answer() {
+    let hub = TestHub::new("a_session_that_starts_as_the_server_restarts_gets_the_next_ones_answer");
+    hub.engines_never_get_ready();
+    let port = hub.add_app("fake");
+    let mut a = hub.connect("fake");
+    let initialize = initialize_request(json!("start"), "client-a");
+    a.send(&initialize);
+    hub.wait_for_server(port, "the engine to be starting", |status| status["engine"]["state"] == "starting" && status["engine"]["pid"] != 0);
+    // Until its `initialize` has surely arrived.
+    thread::sleep(Duration::from_millis(500));
+    hub.engines_get_ready();
+    hub.run(&["restart", "fake"]);
+    let answer = a.answer(&json!("start"));
+    assert_eq!(answer["result"]["serverInfo"]["name"], "fake-engine", "{answer}");
+}
+
 /// An engine that answers a request after it was cancelled (it had finished, or ignores
 /// cancellations): the answer goes to nobody, not to the session under the id it gave up on.
 fn an_engines_answer_to_a_cancelled_request_reaches_nobody() {
@@ -357,6 +407,8 @@ fn a_session_that_arrives_as_its_server_stops_starts_a_new_one() {
     hub.stop_idle_engines_after(0.02);
     hub.run(&["on", "fake"]);
     wait_for("the unused server to stop", || (hub.status(port).is_none() && !port_in_use(port)).then_some(()));
+    // The one the session starts waits for it, however long it takes to connect.
+    hub.stop_idle_engines_after(10.0);
 
     let stopping = a_server_on_its_way_out(port);
     let mut a = hub.connect("fake");
@@ -469,6 +521,37 @@ fn an_unused_server_writes_what_it_has_answered_before_it_stops() {
     let answered = ids.iter().take_while(|id| asking.answer(id).is_some_and(|answer| answer["result"]["app"] == "fake")).count();
     assert_eq!(answered, ids.len(), "the server stopped with answers still to write: {}", log(&hub, "fake"));
     wait_for("the unused server to stop", || (!port_in_use(port)).then_some(()));
+}
+
+/// What a server had answered when it was told to stop, by a restart or by a click in the panel,
+/// still arrives: a client that is reading it isn't cut off in the middle.
+fn a_server_told_to_stop_is_heard_out() {
+    let hub = TestHub::new("a_server_told_to_stop_is_heard_out");
+    let port = hub.add_app("fake");
+    let mut other = hub.connect("fake");
+    other.initialize("client-b");
+    let mut asking = hub.hub_connection(port).expect("the server takes connections");
+    asking.send(&initialize_request(json!("start"), "client-a"));
+    asking.answer(&json!("start")).expect("the server answers");
+    // As above: most of it waits in the server until who asked reads.
+    let ids: Vec<Value> = (0..24).map(|n| json!(format!("{n} {}", "x".repeat(1 << 20)))).collect();
+    for id in &ids {
+        asking.send(&json!({ "jsonrpc": "2.0", "id": id, "method": "hub/status" }));
+    }
+    // Every session hears this: by then the server has answered what was asked before it.
+    let announce = json!({ "name": "announce", "arguments": { "text": "all answered" } });
+    asking.send(&json!({ "jsonrpc": "2.0", "id": "last", "method": "tools/call", "params": announce }));
+    other.expect("the announcement", |message| message["method"] == "notifications/message");
+    let mut stopping = hub.hub_connection(port).expect("the server takes connections");
+    stopping.send(&json!({ "jsonrpc": "2.0", "id": "stop", "method": "hub/shutdown" }));
+    assert_eq!(stopping.answer(&json!("stop")).expect("the server answers")["result"]["stopping"], true);
+    drop(stopping);
+    thread::sleep(Duration::from_millis(600));
+    let said = asking.rest().unwrap_or_else(|whole| panic!("cut off after {whole} messages: {}", log(&hub, "fake")));
+    let answered: Vec<&Value> = said.iter().filter(|message| message["result"]["app"] == "fake").map(|answer| &answer["id"]).collect();
+    assert_eq!(answered, ids.iter().collect::<Vec<_>>());
+    drop(asking);
+    wait_for("the server to stop", || (!port_in_use(port)).then_some(()));
 }
 
 // ------------------------------------------------------------ sessions that misbehave
@@ -654,8 +737,9 @@ fn a_hello_past_the_limit_is_refused_even_with_the_right_token() {
     assert_eq!(content(&a.tool("echo", json!({ "text": "unharmed" })))["text"], "unharmed");
 }
 
-/// A connection that never presents the token (a program that connects and waits) is refused
-/// after a few seconds, so it doesn't hold the server's resources for good.
+/// A connection that never presents the token (a program that connects and waits, or that sends a
+/// byte now and then) is refused after a few seconds, so it doesn't hold the server's resources for
+/// good.
 fn a_connection_that_never_shows_the_token_is_let_go() {
     let hub = TestHub::new("a_connection_that_never_shows_the_token_is_let_go");
     let port = hub.add_app("fake");
@@ -664,11 +748,24 @@ fn a_connection_that_never_shows_the_token_is_let_go() {
     let server = hub.status(port).expect("the server answers")["pid"].clone();
 
     let mut silent = Wire::open(port);
+    let mut trickling = Wire::open(port);
     let opened = Instant::now();
+    let mut writer = trickling.stream.try_clone().unwrap();
+    let trickle = thread::spawn(move || {
+        while opened.elapsed() < DEADLINE && writer.write_all(b"x").is_ok() {
+            thread::sleep(Duration::from_millis(500));
+        }
+    });
     assert_eq!(silent.read(), Some(json!({ "hub": "denied" })));
     assert_eq!(silent.read(), None);
+    // The refusal, unless a reset for the last byte arrived first.
+    if let Some(said) = trickling.read() {
+        assert_eq!(said, json!({ "hub": "denied" }));
+        assert_eq!(trickling.read(), None);
+    }
     // 5 seconds, with room for a slow machine.
     assert!(opened.elapsed() < Duration::from_secs(20), "let go after {:?}", opened.elapsed());
+    trickle.join().expect("the writer ends");
 
     assert_eq!(hub.status(port).expect("the server answers")["pid"], server);
     assert_eq!(content(&a.tool("echo", json!({ "text": "unharmed" })))["text"], "unharmed");

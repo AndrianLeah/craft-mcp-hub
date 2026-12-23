@@ -46,7 +46,8 @@ const GONE_FOR: Duration = Duration::from_secs(20);
 
 /// How much longer than a server waits for an engine the bridge waits for that server. It hears how
 /// that went, then, instead of going on without, while the server does what it was asked after all.
-const TO_HEAR_SO: Duration = Duration::from_secs(5);
+/// The server waits for the engine to start, and up to 5 seconds more for one that didn't to end.
+const TO_HEAR_SO: Duration = Duration::from_secs(10);
 
 /// What says that an app is on. A client set up by hand is one the hub knows nothing of: then the
 /// app being registered nowhere doesn't mean that it was turned off.

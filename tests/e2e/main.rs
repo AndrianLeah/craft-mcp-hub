@@ -16,6 +16,7 @@ mod claude;
 mod common;
 mod doctor_cases;
 mod engine;
+mod engine_cases;
 mod scenarios;
 mod session_cases;
 mod settings_cases;
@@ -28,13 +29,16 @@ use std::thread;
 use std::time::Instant;
 
 fn main() -> ExitCode {
+    if let Some((port, quiet)) = engine_cases::asked_to_serve() {
+        return engine_cases::serve_with_updates(port, quiet);
+    }
     if std::env::var_os(engine::SLEEP_VAR).is_some() {
         engine::sleep_forever();
     }
     if let Some(record) = std::env::var_os(engine::RECORD_VAR) {
         return engine::run(record.into());
     }
-    let all: Vec<scenarios::Test> = [scenarios::ALL, settings_cases::ALL, session_cases::ALL, bridge_cases::ALL, doctor_cases::ALL].concat();
+    let all: Vec<scenarios::Test> = [scenarios::ALL, settings_cases::ALL, session_cases::ALL, engine_cases::ALL, bridge_cases::ALL, doctor_cases::ALL].concat();
     let outcome = run_tests(&all);
     support::clean_up();
     outcome

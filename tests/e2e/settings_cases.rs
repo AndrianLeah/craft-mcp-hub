@@ -8,10 +8,11 @@ use crate::scenarios::Test;
 use crate::support::{arg, free_port, library_at, listed, log, port_in_use, servers_in, text, use_test_client, wait_for, wait_gone, Process, Program, TestHub};
 use serde_json::{json, Value};
 use std::fs;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -1049,7 +1050,7 @@ fn ports_already_given_or_taken_are_refused() {
     let a = hub.add_app("a").to_string();
     hub.add_app("b");
     let engine = arg(hub.engine());
-    let silent = silent();
+    let (silent, waited_for_good) = silent();
     let held = silent.port.to_string();
     let file = config_file(&hub);
     let before = fs::read(&file).unwrap();
@@ -1062,14 +1063,11 @@ fn ports_already_given_or_taken_are_refused() {
         (&["add", "c", "--cli", engine, "--port", &held, "--off"], format!("Port {held} is already used by ")),
     ];
     for (args, why) in refusals {
-        let began = Instant::now();
         let said = hub.run_failing(args);
-        let took = began.elapsed();
         assert!(said.contains(&why), "`crafthub {}`: {said}", args.join(" "));
         assert_eq!(fs::read(&file).unwrap(), before, "`crafthub {}` changed the settings", args.join(" "));
-        // The hub gives a program on the port a few seconds to say what it is. Waiting until the
-        // program lets go means it would have waited forever for one that never does.
-        assert!(took < Duration::from_secs(10), "`crafthub {}` took {took:?}: it waited for an answer that never comes", args.join(" "));
+        // The hub gives a program on the port a few seconds to say what it is.
+        assert!(!waited_for_good.load(Ordering::SeqCst), "`crafthub {}` waited for an answer that never comes", args.join(" "));
     }
 }
 
@@ -1113,14 +1111,18 @@ fn a_server_on_an_apps_port_is_asked_only_if_it_is_the_apps() {
     assert_eq!(restarted, ["a"], "{said}");
 }
 
-/// A program that never answers: it takes each connection and holds it for a while, saying nothing,
-/// then lets it go. So a hub that waits for its answer with no deadline is let go too, and the test
-/// sees how long it waited instead of hanging.
-fn silent() -> Program {
-    Program::anywhere(|connection| {
-        thread::sleep(Duration::from_secs(15));
-        drop(connection);
-    })
+/// A program that never answers: it takes each connection and holds it, saying nothing, until who
+/// connected lets go, or for a while. So a hub that waits for its answer with no deadline is let go
+/// too, and the test sees that it was, instead of hanging.
+fn silent() -> (Program, Arc<AtomicBool>) {
+    let waited_for_good = Arc::new(AtomicBool::new(false));
+    let waited = waited_for_good.clone();
+    let program = Program::anywhere(move |mut connection| {
+        connection.set_read_timeout(Some(Duration::from_secs(15))).expect("a connection that waits for a while");
+        let gave_up = std::io::copy(&mut connection, &mut std::io::sink()).is_err_and(|e| matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut));
+        waited.fetch_or(gave_up, Ordering::SeqCst);
+    });
+    (program, waited_for_good)
 }
 
 /// A program that isn't the hub's has an app's port and never answers: each is waited for 3 seconds.

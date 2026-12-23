@@ -270,11 +270,7 @@ impl Config {
             Ok(text) if !text.trim().is_empty() => {
                 let new = edited(files::without_bom(&text), before, self, &whole).unwrap_or(whole);
                 // Written back with the line endings it had: the TOML library ends every line with \n.
-                if text.contains("\r\n") {
-                    new.replace("\r\n", "\n").replace('\n', "\r\n")
-                } else {
-                    new
-                }
+                files::with_line_endings_of(&text, &new)
             }
             _ => whole,
         };

@@ -6,9 +6,9 @@ use crate::support::{kill_hard, use_test_client, wait_for, Program, Session, Tes
 use serde_json::{json, Value};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::net::Shutdown;
+use std::net::{Ipv4Addr, Shutdown, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -21,6 +21,8 @@ pub const ALL: &[Test] = &[
     ("a_session_ends_a_connection_that_its_server_has_ended", a_session_ends_a_connection_that_its_server_has_ended),
     ("a_server_that_dies_is_started_again_for_a_client_set_up_by_hand", a_server_that_dies_is_started_again_for_a_client_set_up_by_hand),
     ("a_chat_hears_that_its_tools_may_have_changed_with_a_new_server", a_chat_hears_that_its_tools_may_have_changed_with_a_new_server),
+    ("a_connection_lost_to_a_server_that_goes_on_costs_a_session_nothing", a_connection_lost_to_a_server_that_goes_on_costs_a_session_nothing),
+    ("what_was_open_on_the_shared_engine_is_said_to_be_gone_after_a_restart_too", what_was_open_on_the_shared_engine_is_said_to_be_gone_after_a_restart_too),
 ];
 
 /// What the app's bridges wrote in their log.
@@ -229,4 +231,89 @@ fn a_chat_hears_that_its_tools_may_have_changed_with_a_new_server() {
     echo_once_back(&mut a);
     let others = a.unclaimed().into_iter().filter(|message| message["method"].as_str().is_some_and(|method| method.ends_with("/list_changed"))).count();
     assert_eq!(others, 0, "it was told once, and of nothing else");
+}
+
+/// What stands between an app's bridges and its server, and can cut their connections: they are
+/// lost, and the server goes on.
+struct Between {
+    program: Program,
+    ends: Arc<Mutex<Vec<TcpStream>>>,
+}
+
+impl Between {
+    fn before(server: u16) -> Between {
+        let ends = Arc::new(Mutex::new(Vec::new()));
+        let kept = ends.clone();
+        let program = Program::anywhere(move |bridge| {
+            let server = TcpStream::connect((Ipv4Addr::LOCALHOST, server)).expect("the server takes connections");
+            let copy = |stream: &TcpStream| stream.try_clone().expect("a copy of the connection");
+            kept.lock().unwrap().extend([copy(&bridge), copy(&server)]);
+            let (mut from_bridge, mut to_server) = (copy(&bridge), copy(&server));
+            let up = thread::spawn(move || {
+                let _ = std::io::copy(&mut from_bridge, &mut to_server);
+                let _ = to_server.shutdown(Shutdown::Both);
+            });
+            let _ = std::io::copy(&mut &server, &mut &bridge);
+            let _ = bridge.shutdown(Shutdown::Both);
+            let _ = up.join();
+        });
+        Between { program, ends }
+    }
+
+    fn cut(&self) {
+        for end in self.ends.lock().unwrap().drain(..) {
+            let _ = end.shutdown(Shutdown::Both);
+        }
+    }
+}
+
+/// A server that disconnects a session which has stopped reading, say: its documents are all there.
+fn a_connection_lost_to_a_server_that_goes_on_costs_a_session_nothing() {
+    let hub = TestHub::new("a_connection_lost_to_a_server_that_goes_on_costs_a_session_nothing");
+    let port = hub.add_app("fake");
+    let mut other = hub.connect("fake");
+    other.initialize("client-b");
+    // The server runs: from now on the app's port leads to it through what can cut the connections.
+    let between = Between::before(port);
+    let settings = hub.home.join("config.toml");
+    let text = fs::read_to_string(&settings).unwrap();
+    fs::write(&settings, text.replace(&format!("port = {port}"), &format!("port = {}", between.program.port))).unwrap();
+
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    let pid = |result: &Value| result["structuredContent"]["pid"].clone();
+    let shared = pid(&a.tool("echo", json!({ "text": "shared" })));
+    between.cut();
+    let back = echo_once_back(&mut a);
+    assert_eq!((back["isError"] == true, pid(&back)), (false, shared.clone()), "{back}");
+
+    a.tool("workspace_open", json!({}));
+    let apart = pid(&a.tool("echo", json!({ "text": "apart" })));
+    assert_ne!(apart, shared);
+    between.cut();
+    let back = echo_once_back(&mut a);
+    assert_eq!((back["isError"] == true, pid(&back)), (false, apart), "{back}");
+    a.tool("workspace_leave", json!({}));
+    let back = a.tool("echo", json!({ "text": "shared" }));
+    assert_eq!((back["isError"] == true, pid(&back)), (false, shared), "{back}");
+    assert_eq!(a.notifications("notifications/tools/list_changed"), Vec::<Value>::new());
+}
+
+/// As it is of a private workspace: the documents were in the engine that went with the server.
+fn what_was_open_on_the_shared_engine_is_said_to_be_gone_after_a_restart_too() {
+    let hub = TestHub::new("what_was_open_on_the_shared_engine_is_said_to_be_gone_after_a_restart_too");
+    hub.add_app("fake");
+    let (mut a, mut b) = (hub.connect("fake"), hub.connect("fake"));
+    a.initialize("client-a");
+    b.initialize("client-b");
+    a.tool("echo", json!({ "text": "work" }));
+    hub.run(&["restart", "fake"]);
+    let told = echo_once_back(&mut a);
+    assert_eq!(told["isError"], true, "{told}");
+    assert!(told["content"][0]["text"].as_str().is_some_and(|text| text.contains("Send the call again")), "{told}");
+    let again = a.tool("echo", json!({ "text": "again" }));
+    assert_eq!(again["structuredContent"]["text"], "again", "it is told once");
+    // The other one had only connected: it hears of the one at work, and of nothing lost.
+    let other = echo_once_back(&mut b);
+    assert!(other["content"][0]["text"].as_str().is_some_and(|text| text.starts_with("Another AI session (client-a) is working")), "{other}");
 }

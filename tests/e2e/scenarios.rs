@@ -31,6 +31,8 @@ pub const ALL: &[Test] = &[
     ("a_live_server_opens_the_app_only_for_work", a_live_server_opens_the_app_only_for_work),
     ("a_live_engine_started_without_a_window_starts_again_in_it", a_live_engine_started_without_a_window_starts_again_in_it),
     ("a_live_server_asks_the_person_to_let_agents_in", a_live_server_asks_the_person_to_let_agents_in),
+    ("the_person_is_asked_once_for_all_the_calls_that_wait", the_person_is_asked_once_for_all_the_calls_that_wait),
+    ("a_client_that_cant_ask_the_person_hears_what_to_turn_on", a_client_that_cant_ask_the_person_hears_what_to_turn_on),
     ("turning_an_app_off_stops_its_server", turning_an_app_off_stops_its_server),
     ("zed_settings_keep_their_comments", zed_settings_keep_their_comments),
     ("a_server_nothing_uses_stops_and_the_next_session_starts_it", a_server_nothing_uses_stops_and_the_next_session_starts_it),
@@ -523,7 +525,11 @@ fn an_engine_that_exits_between_requests_waits_for_the_next_one() {
     thread::sleep(Duration::from_secs(3));
     assert_eq!(hub.engine_starts().len(), 1, "nothing started it again");
 
-    // The next request starts it, and is answered by it.
+    // The next request starts it. The session's documents went with the engine that exited: it
+    // hears so once, then the new engine answers it.
+    let told = a.tool("echo", json!({ "text": "where was I?" }));
+    assert_eq!(told["isError"], true, "{told}");
+    assert_eq!(text(&told), "The fake engine exited on its own: documents that were open in it are gone. Send the call again to go on.");
     let after = content(&a.tool("echo", json!({ "text": "after" })))["pid"].clone();
     assert_ne!(before, after);
     assert_eq!(hub.engine_starts().len(), 2);
@@ -549,8 +555,10 @@ fn the_bridge_reconnects_when_the_server_restarts() {
     assert_ne!(after["pid"], before["pid"]);
     assert_eq!(after["sessionNames"], json!(["client-a 1.0"]));
     // Until the bridge has its new connection in hand, a request is told to come back shortly.
-    let result =
-        wait_for("the session to work again", || a.call("tools/call", json!({ "name": "echo", "arguments": { "text": "again" } })).get("result").cloned());
+    let result = wait_for("the session to work again", || {
+        let answer = a.call("tools/call", json!({ "name": "echo", "arguments": { "text": "again" } }));
+        answer.get("result").filter(|result| result["isError"] == false).cloned()
+    });
     assert_eq!(content(&result)["text"], "again");
     assert_eq!(hub.engine_starts().len(), 2);
     // The client sent one initialize; it never sees the bridge's own.
@@ -621,6 +629,8 @@ fn library_open_restarts_the_engine_on_the_library() {
     assert_eq!(hub.engine_starts().len(), 3);
     assert!(!hub.engine_args().contains(&"--library".to_string()), "{:?}", hub.engine_args());
     assert_eq!(hub.status(port).expect("the server answers")["library"], Value::Null);
+    // Whoever had opened it hears so first.
+    assert_eq!(a.tool("echo", json!({ "text": "still there?" }))["isError"], true);
     assert_eq!(content(&a.tool("echo", json!({ "text": "and now?" })))["library"], Value::Null);
 }
 
@@ -753,6 +763,68 @@ fn a_live_server_asks_the_person_to_let_agents_in() {
     let why = answer["error"]["message"].as_str().unwrap_or_default();
     assert!(why.contains("didn't let AI agents") && why.contains("Preferences › AI agents"), "{answer}");
     assert_eq!(hub.app_starts().len(), 1);
+}
+
+/// Calls sent together while the window keeps agents out wait for one answer, or for the window to
+/// let agents in, whichever comes first. Only the session that was asked can answer.
+fn the_person_is_asked_once_for_all_the_calls_that_wait() {
+    let hub = TestHub::new("the_person_is_asked_once_for_all_the_calls_that_wait");
+    let live_port = hub.add_window_app("fake");
+    hub.let_agents_in(true);
+    let mut a = hub.connect("fake-live");
+    a.initialize_with("client-a", json!({ "elicitation": {} }));
+    let mut b = hub.connect("fake-live");
+    b.initialize("client-b");
+    a.tool("echo", json!({ "text": "open" }));
+    hub.let_agents_in(false);
+    hub.wait_for_server(live_port, "the window to stop accepting agents", |status| status["live"]["appOpen"] == false);
+
+    let is_question = |message: &Value| message["method"] == "elicitation/create";
+    let first = a.request("tools/call", json!({ "name": "echo", "arguments": { "text": "first" } }));
+    let second = a.request("tools/call", json!({ "name": "echo", "arguments": { "text": "second" } }));
+    let asked = a.expect("the question to the person", is_question);
+    // What needs no app goes on meanwhile.
+    assert!(a.call("tools/list", json!({})).get("result").is_some());
+    // Another session's answer isn't the person's.
+    b.send(&json!({ "jsonrpc": "2.0", "id": asked["id"], "result": { "action": "decline" } }));
+    b.call("ping", json!({}));
+
+    // Turned on, and the question still open: the calls go on, and it is withdrawn.
+    hub.let_agents_in(true);
+    assert_eq!(content(&a.answer(&first)["result"])["window"], true);
+    assert_eq!(content(&a.answer(&second)["result"])["window"], true);
+    let withdrawn = |asked: &Value| {
+        let id = asked["id"].clone();
+        move |message: &Value| message["method"] == "notifications/cancelled" && message["params"]["requestId"] == id
+    };
+    a.expect("the question to be withdrawn", withdrawn(&asked));
+    assert!(!a.unclaimed().iter().any(is_question), "asked once");
+
+    // The person stops the only call that waits: nothing is left to ask for, nor to do later.
+    hub.let_agents_in(false);
+    hub.wait_for_server(live_port, "the window to stop accepting agents", |status| status["live"]["appOpen"] == false);
+    let call = a.request("tools/call", json!({ "name": "echo", "arguments": { "text": "given up" } }));
+    let asked = a.expect("the question to the person", is_question);
+    a.send(&json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": call } }));
+    a.expect("the question to be withdrawn", withdrawn(&asked));
+    hub.let_agents_in(true);
+    a.send(&json!({ "jsonrpc": "2.0", "id": asked["id"], "result": { "action": "accept", "content": {} } }));
+    a.tool("echo", json!({ "text": "after" }));
+    assert!(!a.unclaimed().iter().any(|message| message["id"] == call), "{:?}", a.unclaimed());
+}
+
+fn a_client_that_cant_ask_the_person_hears_what_to_turn_on() {
+    let hub = TestHub::new("a_client_that_cant_ask_the_person_hears_what_to_turn_on");
+    let live_port = hub.add_window_app("fake");
+    hub.let_agents_in(true);
+    let mut a = hub.connect("fake-live");
+    // As some clients say that they can't.
+    a.initialize_with("client-a", json!({ "elicitation": null }));
+    a.tool("echo", json!({ "text": "open" }));
+    hub.let_agents_in(false);
+    hub.wait_for_server(live_port, "the window to stop accepting agents", |status| status["live"]["appOpen"] == false);
+    let answer = a.call("tools/call", json!({ "name": "echo", "arguments": { "text": "hello" } }));
+    assert!(answer["error"]["message"].as_str().is_some_and(|why| why.contains("Preferences › AI agents")), "{answer}");
 }
 
 fn a_live_engine_started_without_a_window_starts_again_in_it() {
@@ -1185,14 +1257,14 @@ fn a_quiet_session_does_not_keep_the_engine_running() {
     let shown = listed(&hub, "fake");
     assert_eq!(shown["detail"], "idle: starts on the next request", "{shown}");
 
-    // The session's next tool call is told, once, that its documents are gone; the one after
-    // starts a new engine.
+    // The session's next tool call is told, once, that its documents are gone; the one after goes
+    // to the new engine.
     let told = a.tool("echo", json!({ "text": "where was I?" }));
     assert_eq!(told["isError"], true, "{told}");
     assert_eq!(
         text(&told),
         "The fake engine was stopped after 1 second with no request, to free its memory and let the app be updated: documents that were open in it are \
-         gone. Send the call again to start a new one."
+         gone. Send the call again to go on."
     );
     let again = content(&a.tool("echo", json!({ "text": "again" })))["pid"].clone();
     assert_ne!(again, first);

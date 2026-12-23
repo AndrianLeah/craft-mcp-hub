@@ -29,7 +29,7 @@ impl Logger {
         &self.path
     }
 
-    fn in_folder(dir: &Path, name: &str) -> Logger {
+    pub(crate) fn in_folder(dir: &Path, name: &str) -> Logger {
         Logger { path: dir.join(format!("{name}.log")), old: dir.join(format!("{name}.old.log")), writing: Mutex::new(()) }
     }
 

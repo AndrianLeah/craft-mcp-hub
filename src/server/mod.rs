@@ -23,40 +23,55 @@
 //! sessions can join by name. Everything the session sends goes to its workspace's engine, and what
 //! an engine announces reaches only its workspace's sessions. A private workspace with no session
 //! for a while ends, with its engine. A live server drives one window, so it has none.
+//!
+//! Locks are taken in this order, never the other way round, and none but the gates is held while the
+//! disk or another program is waited for:
+//! - `private`, then `clients`, then a client's `workspace`;
+//! - `private`, or `library_gate` and then `switch_gate`, or `app_gate`, then an `engine`;
+//! - an `engine`, then `clients` or a client's `on_hold`, then the workspace's others (`pending`,
+//!   `asked`, `child`, `engine_in`, `wake`).
 
 use crate::control::{self, Occupant};
 use crate::logger::Logger;
 use crate::paths::{inside, same_path, same_place, trim_path};
-use crate::protocol::{self, ask_id, initialized, list_id, listed, HubMethod, ENGINE_INIT_ID, INITIALIZED, MCP_VERSION, MCP_VERSIONS, ONCE, SHARED};
+use crate::protocol::{self, initialized, list_id, listed, HubMethod, ENGINE_INIT_ID, INITIALIZED, MCP_VERSION, MCP_VERSIONS, ONCE, SHARED};
 use crate::protocol::{ENGINE_START_DEADLINE, START_TIMEOUT};
 use crate::route;
 use crate::rpc::{self, clip, read_line};
 use crate::status::{ChatStatus, EngineState, EngineStatus, LiveStatus, ProgramStatus, Status, WorkspaceStatus, NO_PROGRAM};
 use crate::sync::lock;
-
-mod engine;
-mod idle;
 use crate::{files, orphans, proc, timefmt, token, VERSION};
+use client::*;
+use engine::*;
 use idle::*;
-mod tools;
+use live::*;
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::io::{BufReader, Read, Write};
+use sessions::is_work;
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::io::{BufReader, ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Sender, SyncSender, TrySendError};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 use tools::*;
-mod live;
-use live::*;
+
+mod client;
+mod engine;
+mod idle;
 mod library;
+mod live;
 mod private;
+mod report;
 mod routing;
 mod sessions;
+#[cfg(test)]
+mod testing;
+mod tools;
+mod updates;
 
 pub struct ServerSpec {
     pub app: String,
@@ -132,6 +147,12 @@ impl LiveSpec {
             None => control::port_in_use(self.control),
         }
     }
+
+    /// Whether the app's program is running, letting its tool in or not.
+    fn is_running(&self) -> bool {
+        let program = self.open.first().and_then(|program| Path::new(program).file_name());
+        program.is_some_and(|program| proc::is_running(&program.to_string_lossy()))
+    }
 }
 
 /// When a server looks for a newer engine program.
@@ -158,9 +179,6 @@ const HELLO_LIMIT: u64 = 4096;
 /// use it to be told (see `busy_notice`), and to be shown as working in the panel.
 pub const BUSY_WINDOW: Duration = Duration::from_secs(2 * 60);
 
-/// How many lines may wait for a session that doesn't read them before it is disconnected.
-const SESSION_QUEUE: usize = 1024;
-
 /// The file that keeps the number of the app's last private workspace, across its servers.
 fn workspace_counter(app: &str) -> PathBuf {
     crate::paths::run_dir().join(format!("{app}.workspace"))
@@ -182,6 +200,13 @@ const EXIT_GRACE: Duration = Duration::from_secs(5);
 /// signal): shorter, as someone is waiting.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 
+/// How long the last lines of an engine that has exited are waited for: they end with it, unless a
+/// program it started, and that outlives it, still holds its output.
+const LAST_LINES: Duration = Duration::from_secs(1);
+
+/// How long a server that is stopping waits for its sessions to take what they are being sent.
+const LAST_WORDS: Duration = Duration::from_secs(2);
+
 /// How long a private workspace may have no session before it ends, when engines are never stopped
 /// for being idle.
 const PRIVATE_IDLE: Duration = Duration::from_secs(10 * 60);
@@ -193,10 +218,11 @@ struct Engine {
     state: EngineState,
     pid: u32,
     started_at: u64,
-    /// Counts engine starts, so a restart can tell the new engine from the old one.
+    /// Which start this is, of all the server's engines (0 before the first): it tells the new engine
+    /// from the one before, also in a private workspace that has ended and is open again.
     generation: u64,
-    /// The starts that woke an engine stopped for being idle: not restarts.
-    wakeups: u64,
+    /// The starts but the first and those by a request, after a rest.
+    restarts: u64,
     /// When a session last said or heard something, or left.
     last_activity: Instant,
     /// The engine's answer to `initialize`, replayed to every session.
@@ -205,67 +231,11 @@ struct Engine {
     stderr_tail: VecDeque<String>,
     /// The library the engine has open; `None` is an empty, temporary session.
     library: Option<String>,
-}
-
-/// A line on its way to a session.
-struct Line {
-    text: Vec<u8>,
-    /// A server that has stopped would never write it.
-    _keeps_the_server: InUse,
-}
-
-struct Client {
-    id: u64,
-    /// Lines for this session, written by its own thread so a slow session can't stall the others.
-    out: SyncSender<Line>,
-    /// The server's (see `Server::uses`).
-    uses: Arc<AtomicUsize>,
-    /// Its connection, to end it when it stops reading.
-    conn: TcpStream,
-    /// It stopped reading, and was disconnected for it.
-    overflowed: AtomicBool,
-    name: Mutex<String>,
-    initialized: AtomicBool,
-    /// What the session's AI client said it can do, in its `initialize`.
-    capabilities: Mutex<Map<String, Value>>,
-    /// Cleared, under the lock of each workspace's `asked`, when the session goes away.
-    connected: AtomicBool,
-    /// The name of the workspace whose engine the session uses: [`SHARED`] until it opens a
-    /// private one. Changed only with `Server::private` held.
-    workspace: Mutex<String>,
-    /// What the session's next tool call is told instead of being run: after the server
-    /// restarted, that its workspace came back empty.
-    owed: Mutex<Option<String>>,
-    /// When it last asked the engine to do something (a tool call, reading a resource, a
-    /// prompt); never yet, or let go with app_release, is `None`. Connecting and listing don't
-    /// count: an AI client may connect to every app it knows and never use most of them.
-    last_work: Mutex<Option<Instant>>,
-    /// It has been told that another session is working in its workspace: only once.
-    told_busy: AtomicBool,
-}
-
-impl Client {
-    /// Whether its AI client can put a question to the person (MCP elicitation).
-    fn can_ask_person(&self) -> bool {
-        lock(&self.capabilities).contains_key("elicitation")
-    }
-
-    fn send(&self, line: &str) {
-        let mut text = Vec::with_capacity(line.len() + 1);
-        text.extend_from_slice(line.as_bytes());
-        text.push(b'\n');
-        // A session that has stopped reading would hold everything sent its way in memory: it is
-        // disconnected instead (its bridge reconnects if its client is still there).
-        if let Err(TrySendError::Full(_)) = self.out.try_send(Line { text, _keeps_the_server: InUse::of(&self.uses) }) {
-            if !self.overflowed.swap(true, Ordering::SeqCst) {
-                let _ = self.conn.shutdown(Shutdown::Both);
-            }
-        }
-    }
-
-    fn send_value(&self, value: &Value) {
-        self.send(&value.to_string());
-    }
+    /// What comes next, once the engine is being stopped on purpose.
+    ending: Option<Ending>,
+    /// What became of the engine before this one, for the sessions that worked in it: see
+    /// [`Client::take_loss`].
+    gone: String,
 }
 
 struct Pending {
@@ -274,6 +244,8 @@ struct Pending {
     progress_token: Option<Value>,
     /// A first page of tools, to which the hub's own tools are added.
     add_tools: bool,
+    /// See [`is_work`].
+    work: bool,
 }
 
 /// A request of the engine's, put to a session.
@@ -283,17 +255,33 @@ struct Asked {
     engine_id: Value,
 }
 
+/// A question of the server's own, put to a session.
+struct OwnAsk {
+    /// The session's id.
+    client: u64,
+    answer: Sender<Map<String, Value>>,
+}
+
 /// What the server and its workspaces all use.
 struct Common {
     spec: ServerSpec,
     log: Logger,
+    /// This server among those the app has had. A session's bridge keeps it, and says after losing
+    /// its connection which server had the session's documents. A live server has none: they are in
+    /// the open app.
+    instance: Option<String>,
     clients: Mutex<Vec<Arc<Client>>>,
-    /// The ids the sessions are asked the engines' requests under, never the same in two
-    /// workspaces, so a session's answer finds the one that asked.
+    /// The ids the sessions are asked the engines' requests and the server's own questions under,
+    /// never the same in two workspaces, so a session's answer finds the one that asked.
     next_asked: AtomicU64,
+    /// The last `Engine::generation`.
+    starts: AtomicU64,
     stopping: AtomicBool,
     /// A live server's: what its engine answered last time.
     cache: Mutex<Cache>,
+    /// Private workspaces taken out of the open ones, until their engines have exited: each has its
+    /// library until then.
+    retiring: Mutex<Vec<Arc<Workspace>>>,
 }
 
 /// An engine, and what is under way with it: the requests sent to it and those it put to sessions.
@@ -316,14 +304,13 @@ struct Workspace {
     next_id: AtomicU64,
     /// The engine's requests waiting on a session's answer, by the id the session was given.
     asked: Mutex<HashMap<u64, Asked>>,
-    switching: AtomicBool,
-    /// The engine is being stopped for being idle, so its exit is not a failure.
-    idling: AtomicBool,
     /// A live server's engine with the agent link was started while no window accepted agents:
     /// some tools then work without a window for their whole run, so it is started again once one
     /// does.
     without_window: AtomicBool,
+    /// Held by whoever stops or restarts the engine, so that they take turns.
     switch_gate: Mutex<()>,
+    /// Whether an engine at rest is to start.
     wake: Mutex<bool>,
     wake_changed: Condvar,
 }
@@ -337,7 +324,10 @@ struct Server {
     private: Mutex<BTreeMap<String, Arc<Workspace>>>,
     /// Private workspaces that ended, with when (seconds since the epoch), the latest last.
     ended: Mutex<VecDeque<(String, u64)>>,
-    next_workspace: AtomicU64,
+    /// The number of the last new private workspace.
+    last_workspace: AtomicU64,
+    /// Held while that is written to disk, so that an earlier one can't be written over a later one.
+    counter_gate: Mutex<()>,
     /// Held while a library is opened, so two workspaces can't open the same one at once.
     library_gate: Mutex<()>,
     requests: AtomicU64,
@@ -352,8 +342,7 @@ struct Server {
     /// Held while a live server opens the desktop app, so that it is opened once.
     app_gate: Mutex<()>,
     /// The server's own questions to sessions waiting on their answer, by the id they were sent under.
-    own_asks: Mutex<HashMap<String, mpsc::Sender<Map<String, Value>>>>,
-    next_ask: AtomicU64,
+    own_asks: Mutex<HashMap<u64, OwnAsk>>,
 }
 
 /// Blocks the signals that ask a server to stop, in this thread and every thread it starts after,
@@ -416,19 +405,23 @@ pub fn run(spec: ServerSpec) -> i32 {
     // A live server's engine waits for a request that needs it (see `engine_loop`).
     let first_state = if spec.live.is_some() { EngineState::Idle } else { EngineState::Starting };
     let common = Arc::new(Common {
+        instance: spec.live.is_none().then(new_instance),
         spec,
         log,
         clients: Mutex::new(Vec::new()),
         next_asked: AtomicU64::new(first_asked_id()),
+        starts: AtomicU64::new(0),
         stopping: AtomicBool::new(false),
         cache: Mutex::new(cache),
+        retiring: Mutex::new(Vec::new()),
     });
     let server = Arc::new(Server {
         common: common.clone(),
         shared: Arc::new(Workspace::new(common.clone(), SHARED, first_state)),
         private: Mutex::new(BTreeMap::new()),
         ended: Mutex::new(VecDeque::new()),
-        next_workspace: AtomicU64::new(last_workspace(&common.spec.app)),
+        last_workspace: AtomicU64::new(last_workspace(&common.spec.app)),
+        counter_gate: Mutex::new(()),
         library_gate: Mutex::new(()),
         requests: AtomicU64::new(0),
         activity: Mutex::new(Activity::new()),
@@ -437,7 +430,6 @@ pub fn run(spec: ServerSpec) -> i32 {
         started_at: timefmt::now_secs(),
         app_gate: Mutex::new(()),
         own_asks: Mutex::new(HashMap::new()),
-        next_ask: AtomicU64::new(0),
     });
 
     #[cfg(unix)]
@@ -483,10 +475,8 @@ pub fn run(spec: ServerSpec) -> i32 {
 }
 
 impl Workspace {
-    // ------------------------------------------------------------ engine
-
     fn new(common: Arc<Common>, name: &str, first_state: EngineState) -> Workspace {
-        Workspace {
+        let workspace = Workspace {
             common,
             name: name.to_string(),
             retired: AtomicBool::new(false),
@@ -495,12 +485,14 @@ impl Workspace {
                 pid: 0,
                 started_at: 0,
                 generation: 0,
-                wakeups: 0,
+                restarts: 0,
                 last_activity: Instant::now(),
                 init: None,
                 last_error: String::new(),
                 stderr_tail: VecDeque::new(),
                 library: None,
+                ending: None,
+                gone: String::new(),
             }),
             engine_changed: Condvar::new(),
             child: Mutex::new(None),
@@ -509,17 +501,65 @@ impl Workspace {
             pending: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(0),
             asked: Mutex::new(HashMap::new()),
-            switching: AtomicBool::new(false),
-            idling: AtomicBool::new(false),
             without_window: AtomicBool::new(false),
             switch_gate: Mutex::new(()),
             wake: Mutex::new(false),
             wake_changed: Condvar::new(),
-        }
+        };
+        // For a session back in a private one that had ended, and that another has opened again.
+        lock(&workspace.engine).gone = workspace.gone("was started again");
+        workspace
     }
 
     fn is_private(&self) -> bool {
         self.name != SHARED
+    }
+
+    /// Where a session of this workspace is, for its bridge to keep: with this server's instance
+    /// when it has something here that would go with the server. (It moved to a private one to
+    /// have.) The start of the engine it has it on follows after a dot: that may go before.
+    fn place(&self, client: &Client) -> Value {
+        match (&self.common.instance, client.start_in(&self.name)) {
+            (Some(ours), Some(start)) => json!({ "name": self.name, "instance": format!("{ours}.{start}") }),
+            (Some(ours), None) if self.is_private() => json!({ "name": self.name, "instance": ours }),
+            _ => json!({ "name": self.name }),
+        }
+    }
+
+    /// Tells the bridge of a session that is here where it is.
+    fn tell_place(&self, client: &Client) {
+        // Held, so that it can't be told of a move before this.
+        let at = lock(&client.workspace);
+        if *at == self.name {
+            client.send_value(&json!({ "jsonrpc": "2.0", "method": HubMethod::Workspace.as_str(), "params": self.place(client) }));
+        }
+    }
+
+    /// The session has something to lose here now, or no longer: its place says so.
+    fn standing_changed(&self, client: &Client) {
+        if self.common.instance.is_some() {
+            self.tell_place(client);
+        }
+    }
+
+    /// The session has something here from now on, on this start of the engine: see
+    /// [`Client::works_in`].
+    fn stands_on(&self, client: &Client, generation: u64) {
+        if client.works_in(&self.name, generation) {
+            self.standing_changed(client);
+        }
+    }
+
+    /// What the session did here is done with: see [`Client::let_go`].
+    fn let_go(&self, client: &Client) {
+        if client.let_go(&self.name) {
+            self.standing_changed(client);
+        }
+    }
+
+    /// What sessions that worked in its engine are told once it is gone, given what happened to it.
+    fn gone(&self, what_happened: &str) -> String {
+        format!("The {} engine {what_happened}: documents that were open in it are gone. Send the call again to go on.", self.common.spec.app)
     }
 
     /// Writes to the server's log; a private workspace's lines start with its name.
@@ -540,8 +580,6 @@ impl Workspace {
     fn members(&self) -> Vec<Arc<Client>> {
         lock(&self.common.clients).iter().filter(|c| c.initialized.load(Ordering::Relaxed) && self.serves(c)).cloned().collect()
     }
-
-    // ------------------------------------------------------------ idle engines
 
     /// The server is stopping, or this private workspace has ended.
     fn ended(&self) -> bool {
@@ -566,56 +604,15 @@ impl Workspace {
         lock(&self.engine).last_activity = Instant::now();
     }
 
-    /// Its engine as a running program, for the status: the memory it holds, and the programs it
-    /// started (the console host Windows gives a program is no program of its).
-    fn processes(&self) -> (u64, Vec<ProgramStatus>) {
-        // The ids under the lock, what they are after it: asking the system takes a moment.
-        let Some((pid, started)) = lock(&self.child).as_ref().map(|engine| (engine.id(), engine.started())) else {
-            return (0, Vec::new());
-        };
-        let memory = proc::running(pid).map_or(0, |engine| engine.memory);
-        let programs = started
-            .into_iter()
-            .filter_map(proc::running)
-            .filter(|program| !program.name.eq_ignore_ascii_case("conhost.exe"))
-            .map(|program| ProgramStatus { pid: program.pid, name: program.name, memory: program.memory, started_at: program.started_at })
-            .collect();
-        (memory, programs)
-    }
-
-    /// The sessions using its engine, for the status: each one's client, whether it has a request
-    /// under way in it, and how long since it last asked for work.
-    fn chats(&self) -> Vec<ChatStatus> {
-        let busy: std::collections::HashSet<u64> = lock(&self.pending).values().map(|pending| pending.client.id).collect();
-        self.members()
-            .iter()
-            .map(|c| ChatStatus { client: lock(&c.name).clone(), working: busy.contains(&c.id), idle_for: lock(&c.last_work).map(|at| at.elapsed().as_secs()) })
-            .collect()
-    }
-
-    /// What the status says about a private one.
-    fn status(&self) -> WorkspaceStatus {
-        let sessions = self.sessions();
-        let chats = self.chats();
-        let (memory, programs) = self.processes();
-        let engine = lock(&self.engine);
-        WorkspaceStatus {
-            name: self.name.clone(),
-            state: engine.state,
-            pid: engine.pid,
-            started_at: engine.started_at,
-            sessions,
-            library: engine.library.clone(),
-            chats,
-            memory,
-            programs,
-        }
+    /// The sessions with a request under way in this engine, by their ids.
+    fn busy_sessions(&self) -> HashSet<u64> {
+        lock(&self.pending).values().map(|pending| pending.client.id).collect()
     }
 
     /// The other sessions using this engine that are working in it: with a request under way, or
     /// one sent within `within` (`None`: any time since they connected). Their client names.
     fn others_working(&self, client: &Client, within: Option<Duration>) -> Vec<String> {
-        let busy: std::collections::HashSet<u64> = lock(&self.pending).values().map(|pending| pending.client.id).collect();
+        let busy = self.busy_sessions();
         self.members()
             .into_iter()
             .filter(|other| other.id != client.id)
@@ -623,10 +620,6 @@ impl Workspace {
             .map(|other| lock(&other.name).split_whitespace().next().unwrap_or("another client").to_string())
             .collect()
     }
-
-    // ------------------------------------------------------------ live servers
-
-    // ------------------------------------------------------------ libraries
 }
 
 impl ServerSpec {
@@ -638,30 +631,33 @@ impl ServerSpec {
 }
 
 impl Server {
-    // ------------------------------------------------------------ sessions
+    /// Ends the server: its engines first, then its process, once whoever is connected has what it
+    /// was sent. (The system drops what a program had still to send when it ends.)
+    fn stop(&self) -> ! {
+        self.stop_engines(SHUTDOWN_GRACE);
+        for client in lock(&self.common.clients).iter() {
+            client.say_no_more();
+        }
+        // They leave when they find the end of what they are sent.
+        let deadline = Instant::now() + LAST_WORDS;
+        while !lock(&self.common.clients).is_empty() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        std::process::exit(0);
+    }
 
     /// Stops every engine for good, with everything each started: asked to exit (their input
     /// closed), then ended after `grace`. The server is stopping.
     fn stop_engines(&self, grace: Duration) {
         self.common.stopping.store(true, Ordering::Relaxed);
-        let workspaces = self.workspaces();
-        for workspace in &workspaces {
-            lock(&workspace.engine).state = EngineState::Stopped;
-            *lock(&workspace.engine_in) = None;
-            workspace.engine_changed.notify_all();
-        }
-        let deadline = Instant::now() + grace;
-        while workspaces.iter().any(|workspace| lock(&workspace.child).is_some()) && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(20));
-        }
-        for workspace in &workspaces {
-            workspace.kill_engine();
-        }
-        // Until each tree has ended: an engine loop may be ending one right now.
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while workspaces.iter().any(|workspace| lock(&workspace.child).is_some()) && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(20));
-        }
+        // All at once: they have the same time to exit.
+        let mut all = self.workspaces();
+        all.extend(lock(&self.common.retiring).iter().cloned());
+        thread::scope(|scope| {
+            for workspace in all {
+                scope.spawn(move || workspace.finish_stop(workspace.begin_end(), grace));
+            }
+        });
     }
 
     /// Waits for SIGTERM, SIGINT or SIGHUP (the system logging out, `kill`, a terminal closing),
@@ -674,8 +670,7 @@ impl Server {
             libc::sigwait(&signals, &mut signal);
         }
         self.common.log.write(&format!("Signal {signal}: stopping the engines, then the server"));
-        self.stop_engines(SHUTDOWN_GRACE);
-        std::process::exit(0);
+        self.stop();
     }
 
     /// The shared workspace, then the private ones.
@@ -709,8 +704,7 @@ impl Server {
             thread::sleep(tick);
             if self.unused_for(limit) {
                 self.common.log.write(&format!("Nothing has used this server for {}: it stops. The next AI session starts it again.", timefmt::span(limit)));
-                self.stop_engines(SHUTDOWN_GRACE);
-                std::process::exit(0);
+                self.stop();
             }
         }
     }
@@ -720,56 +714,26 @@ impl Server {
             return false;
         }
         let shared = &self.shared;
-        if shared.in_flight() > 0 || shared.switching.load(Ordering::Relaxed) {
+        if shared.in_flight() > 0 {
             return false;
         }
         let engine = lock(&shared.engine);
         engine.state != EngineState::Starting && engine.last_activity.elapsed() >= limit
     }
+}
 
-    // ------------------------------------------------------------ live servers
-
-    // ------------------------------------------------------------ updates
-
-    /// Keeps the engine's program up to date: fetches a newer one in the background while the engine
-    /// keeps running, then restarts the engine on it once no session is connected. The engine keeps
-    /// the library it had open.
-    fn update_loop(self: Arc<Self>) {
-        let Some(update) = self.common.spec.update.clone() else { return };
-        let timing = self.common.spec.update_timing;
-        thread::sleep(timing.grace);
-        let mut waiting = false;
-        while !self.common.stopping.load(Ordering::Relaxed) {
-            if !waiting {
-                match update() {
-                    Ok(true) => {
-                        self.common.log.write("A newer version of the engine's program was installed; the engine restarts on it once no session is connected");
-                        waiting = true;
-                    }
-                    Ok(false) => {}
-                    Err(why) => self.common.log.write(&format!("Could not update the engine's program (the current one keeps working): {why}")),
-                }
-            }
-            if waiting {
-                let busy = self.shared.in_flight() > 0 || self.shared.switching.load(Ordering::Relaxed);
-                if self.shared.sessions() == 0 && !busy {
-                    let _one_at_a_time = lock(&self.shared.switch_gate);
-                    if lock(&self.shared.engine).state == EngineState::Idle {
-                        // Nothing to restart: whatever starts it next starts the updated program.
-                        self.common.log.write("The engine is stopped while idle: the next request starts it on the updated program");
-                    } else {
-                        self.common.log.write("Restarting the engine on the updated program");
-                        match self.shared.restart_engine() {
-                            Ok(()) => self.common.log.write("The engine runs the updated program"),
-                            Err(why) => self.common.log.write(&format!("The engine did not restart on the updated program: {why}")),
-                        }
-                    }
-                    waiting = false;
-                }
-            }
-            thread::sleep(if waiting { timing.idle_check } else { timing.every });
-        }
+/// Something new each time the server starts.
+fn once() -> u32 {
+    let mut bytes = [0u8; 4];
+    if getrandom::fill(&mut bytes).is_err() {
+        bytes = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().subsec_nanos().to_le_bytes();
     }
+    u32::from_le_bytes(bytes)
+}
+
+/// See `Common::instance`.
+fn new_instance() -> String {
+    format!("{:08x}-{}", once(), std::process::id())
 }
 
 /// Where the ids the sessions are asked under start: somewhere new each time the server starts, so
@@ -777,11 +741,7 @@ impl Server {
 /// one by itself) can't pass for the answer to another request. Below 2^53, so a JavaScript client
 /// reads every id exactly.
 fn first_asked_id() -> u64 {
-    let mut bytes = [0u8; 4];
-    if getrandom::fill(&mut bytes).is_err() {
-        bytes = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().subsec_nanos().to_le_bytes();
-    }
-    u64::from(u32::from_le_bytes(bytes)) << 20
+    u64::from(once()) << 20
 }
 
 /// One of the server's uses, for as long as it is held.
