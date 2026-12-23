@@ -30,6 +30,17 @@ fn install_dir() -> PathBuf {
     noted.filter(|dir| dir.is_absolute()).or_else(|| told().filter(|dir| !dir.as_os_str().is_empty())).unwrap_or_else(usual)
 }
 
+/// The folders to look for the programs in. On Windows also the usual one, inside the hub's own
+/// folder: a later install without a folder of one's choice puts them there, and the note stays.
+fn install_dirs() -> Vec<PathBuf> {
+    let mut dirs = vec![install_dir()];
+    let usual = paths::bin_dir();
+    if cfg!(windows) && !paths::same_path(&dirs[0].to_string_lossy(), &usual.to_string_lossy()) {
+        dirs.push(usual);
+    }
+    dirs
+}
+
 /// The installed programs in this folder, as files or as links into the macOS app.
 fn programs_in(dir: &Path) -> Vec<PathBuf> {
     let file = |name: &str| dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
@@ -63,7 +74,7 @@ enum Step {
     DeleteMenuEntry,
     DeleteShortcut(PathBuf),
     DeleteProgram(PathBuf),
-    /// The programs in this folder stay: the one doing this is among them, and Windows doesn't
+    /// The programs in this folder stay: the one doing this may be among them, and Windows doesn't
     /// delete a running program.
     LeavePrograms(PathBuf),
     /// Everything the hub keeps in this folder, then the folder if nothing else is in it.
@@ -90,12 +101,13 @@ fn steps(apps: &[App]) -> Vec<Step> {
     if !linuxapp::installed_files().is_empty() {
         steps.push(Step::DeleteMenuEntry);
     }
-    let dir = install_dir();
-    let programs = programs_in(&dir);
-    if cfg!(not(windows)) {
-        steps.extend(programs.into_iter().map(Step::DeleteProgram));
-    } else if !programs.is_empty() {
-        steps.push(Step::LeavePrograms(dir));
+    for dir in install_dirs() {
+        let programs = programs_in(&dir);
+        if cfg!(not(windows)) {
+            steps.extend(programs.into_iter().map(Step::DeleteProgram));
+        } else if !programs.is_empty() {
+            steps.push(Step::LeavePrograms(dir));
+        }
     }
     steps.extend(start_menu_shortcut().map(Step::DeleteShortcut));
     let home = paths::hub_home();
@@ -176,7 +188,7 @@ pub fn summary(apps: &[App]) -> Summary {
     Summary { apps: ids.len(), clients, programs: any(Stage::Programs), data: any(Stage::Data) }
 }
 
-/// The part of uninstalling under way, for [`run_with`] to say. In the order they are done.
+/// The part of uninstalling under way, for [`run`] to say. In the order they are done.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Stage {
     /// Turning the apps off and taking them out of the clients.
@@ -270,7 +282,7 @@ fn delete_hub_files(home: &Path, keep_settings: bool) -> (String, Result<(), Str
 pub struct Uninstalled {
     /// Each thing done, with its part, or why it could not be.
     pub done: Vec<(Stage, String, Result<(), String>)>,
-    /// What is left to do by hand.
+    /// What is left to do by hand, a line for each thing.
     pub left_over: Option<String>,
 }
 
@@ -279,7 +291,8 @@ pub struct Uninstalled {
 pub fn run(mut progress: impl FnMut(Stage)) -> Uninstalled {
     let steps = steps(&Hub::load().apps());
     // Worked out before the note of where the programs are is deleted with the rest.
-    let left_over = steps.iter().find_map(Step::left_over);
+    let left_over: Vec<String> = steps.iter().filter_map(Step::left_over).collect();
+    let left_over = (!left_over.is_empty()).then(|| left_over.join("\n"));
     let mut done = Vec::new();
     for stage in [Stage::Apps, Stage::Programs, Stage::Data] {
         progress(stage);

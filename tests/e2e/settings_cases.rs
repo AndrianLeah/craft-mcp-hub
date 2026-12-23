@@ -1174,6 +1174,17 @@ fn uninstall_finds_the_programs_in_the_folder_they_were_installed_in() {
         let shared = said(Some(&mine));
         assert!(shared.contains(&format!("Delete {} and {} once", programs[0].display(), programs[1].display())), "{shared}");
         assert!(shared.contains(&format!("take {} out of your PATH if nothing else there needs it", tools.display())), "{shared}");
+        // Installed again since, in the usual folder: the note of the first one stays.
+        let bin = hub.home.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(bin.join("crafthub.exe"), "a program").unwrap();
+        let both = said(None);
+        for folder in [&tools, &bin] {
+            assert!(both.contains(&format!("Leave the programs in {} for you to delete", folder.display())), "{both}");
+        }
+        assert!(both.contains(&format!("take {} out of your PATH if nothing else there needs it", tools.display())), "{both}");
+        assert!(both.contains(&format!("Delete {} once this window is closed, and take it out of your PATH", bin.display())), "{both}");
+        fs::remove_dir_all(&hub.home).unwrap();
     } else {
         let mine = tools.join("mine");
         let gone = said(Some(&mine));
