@@ -456,6 +456,9 @@ fn a_path_from_the_home_folder_is_understood() {
     assert_eq!(settings(&hub)["app_folders"], toml::Value::from(vec![arg(&apps)]));
     hub.run(&["app-folders", "remove", "~/My apps/"]);
     assert_eq!(settings(&hub).get("app_folders"), None);
+    hub.run(&["clients", "add", "cline", "--file", "~/Design/mcp.json"]);
+    let cline = settings(&hub)["custom_clients"]["cline"]["file"].as_str().map(PathBuf::from);
+    assert_eq!(cline, Some(Path::new(design).join("mcp.json")));
 }
 
 /// The person opened the app with the control port the hub would choose, before turning its live

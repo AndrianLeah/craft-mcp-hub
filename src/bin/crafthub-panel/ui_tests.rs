@@ -1155,8 +1155,14 @@ fn a_form_that_is_refused_comes_back_as_it_was_filled_in() {
             let fails = |panel: &mut Driver, job: &Job| {
                 let mut shared = lock(&panel.panel.shared);
                 shared.over(job);
-                let failure =
-                    Failure { title: "It couldn't be done".into(), text: "There is no such folder.".into(), app: None, fix: None, job: Some(job.clone()) };
+                let failure = Failure {
+                    title: "It couldn't be done".into(),
+                    text: "There is no such folder.".into(),
+                    in_part: false,
+                    app: None,
+                    fix: None,
+                    job: Some(job.clone()),
+                };
                 shared.failed("It couldn't be done.".into(), failure);
                 drop(shared);
                 panel.settle();
@@ -1179,12 +1185,15 @@ fn a_form_that_is_refused_comes_back_as_it_was_filled_in() {
     let job = panel.jobs.try_recv().expect("the job");
     {
         let mut shared = lock(&panel.panel.shared);
-        let mut row = shared.rows[0].clone();
-        (row.app.id, row.app.name) = ("chromaforge".into(), "Chromaforge".into());
-        shared.rows.push(row);
         shared.over(&job);
-        let failure =
-            Failure { title: "Its port is taken".into(), text: "Another program has it.".into(), app: Some("chromaforge".into()), fix: None, job: Some(job) };
+        let failure = Failure {
+            title: "Its port is taken".into(),
+            text: "Another program has it.".into(),
+            in_part: true,
+            app: Some("chromaforge".into()),
+            fix: None,
+            job: Some(job),
+        };
         shared.failed("Its port is taken.".into(), failure);
     }
     panel.settle();

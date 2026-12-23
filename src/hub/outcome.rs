@@ -22,8 +22,13 @@ pub enum Done {
     TurnedOff,
     /// The hub has forgotten it, but some clients may still have it.
     Removed { id: String },
-    /// The setting is changed, but a server didn't start again with it.
+    /// The setting is changed, but not everything goes by it yet: a server didn't start again with it,
+    /// or a client didn't take it.
     Changed,
+    /// The client is given the apps from now on, but it couldn't be given those that are on.
+    ClientOn,
+    /// The client is given no more apps, but it may still have some.
+    ClientOff,
 }
 
 /// One thing that didn't work.
@@ -31,6 +36,8 @@ pub enum Done {
 pub enum Problem {
     /// The hub knows no app by this id.
     Unknown(String),
+    /// The hub knows no AI client by this id.
+    UnknownClient(String),
     /// Something else is meant to have been added first: the app, or the live server, of this id.
     NotAdded {
         id: String,
@@ -61,6 +68,8 @@ pub enum Problem {
     },
     /// The server didn't start, or isn't the one that answers.
     NoServer(String),
+    /// The server that runs didn't answer as it should.
+    Check(CheckError),
     NoFile(String),
     NoFolder(String),
     /// The engine can't be kept to folders.
@@ -98,6 +107,7 @@ impl fmt::Display for Problem {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             Problem::Unknown(id) => f.write_str(&unknown(id)),
+            Problem::UnknownClient(id) => f.write_str(&unknown_client(id)),
             Problem::NotAdded { id, live: true } => write!(f, "{id} has not been set up yet: `crafthub on {id}`."),
             Problem::NotAdded { id, live: false } => write!(f, "{id} has not been added yet: `crafthub add {id}`."),
             Problem::NotInstalled { app } => write!(f, "{app} is not installed."),
@@ -116,6 +126,7 @@ impl fmt::Display for Problem {
             Problem::Clients(clients) => f.write_str(&clients.iter().map(|(client, why)| format!("{client}: {why}")).collect::<Vec<_>>().join("\n")),
             Problem::EngineFailed { app, why } => write!(f, "The server is up, but the {app} engine does not start: {why}"),
             Problem::NoServer(why) | Problem::Other(why) => f.write_str(why),
+            Problem::Check(why) => why.fmt(f),
             Problem::NoFile(path) => write!(f, "There is no file at {path}."),
             Problem::NoFolder(path) => write!(f, "There is no folder at {path}."),
             Problem::AnyFile { app } => write!(f, "The {app} engine can't be restricted to a folder: its command-line tool has no option for it."),
@@ -142,7 +153,7 @@ impl fmt::Display for ActionError {
         match &self.done {
             Some(Done::TurnedOn { app }) => writeln!(f, "{app} is on, but could not be registered everywhere.")?,
             Some(Done::Removed { id }) => writeln!(f, "{id} is removed from the hub, but it may still be in these clients:")?,
-            Some(Done::TurnedOff | Done::Changed) | None => {}
+            Some(Done::TurnedOff | Done::Changed | Done::ClientOn | Done::ClientOff) | None => {}
         }
         for (index, problem) in self.problems.iter().enumerate() {
             if index > 0 {
@@ -197,10 +208,9 @@ impl From<ActionError> for String {
     }
 }
 
-/// The server didn't start, so there was nothing to check.
-impl From<ActionError> for CheckError {
-    fn from(error: ActionError) -> CheckError {
-        CheckError::Failed(error.to_string())
+impl From<CheckError> for ActionError {
+    fn from(why: CheckError) -> ActionError {
+        Problem::Check(why).into()
     }
 }
 

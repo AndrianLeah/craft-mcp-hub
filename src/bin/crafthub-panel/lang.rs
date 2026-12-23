@@ -634,6 +634,15 @@ mod tests {
         assert!(missing.is_empty(), "assets/lang/it.toml has no translation for:\n{}", missing.join("\n"));
     }
 
+    /// The person is at a window that does it: no text sends them to a terminal for it.
+    #[test]
+    fn the_panel_names_no_command_to_type() {
+        // What to paste into a chat, for an assistant that isn't in the panel's list to set itself up.
+        let to_an_assistant = "Run `crafthub guide` and set Craft MCP Hub up for yourself.";
+        let commands: Vec<String> = panel_texts().into_iter().filter(|text| text.contains("`crafthub") && text != to_an_assistant).collect();
+        assert!(commands.is_empty(), "the panel's text says to type a command:\n{}", commands.join("\n"));
+    }
+
     /// One name for each thing the person knows: an assistant (not an AI client) and a chat (not
     /// a session), in the panel's English and in every Italian line. Words in braces are filled
     /// in, and stay.

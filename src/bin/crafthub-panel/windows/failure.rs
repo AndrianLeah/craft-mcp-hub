@@ -2,7 +2,6 @@
 
 use crate::app::Panel;
 use crate::jobs::Job;
-use crate::lang;
 use crate::model::Badge;
 use crate::shared::Failure;
 use crate::theme::th;
@@ -14,10 +13,11 @@ impl Panel {
     /// What went wrong, with the fix as the main button when there is one.
     pub fn failure_window(&mut self, ctx: &egui::Context, failure: &Failure, busy: bool) {
         let (mut close, mut fix, mut diagnose) = (false, false, false);
-        let head = Head { badge: Some(Badge::Problem), title: &failure.title, about: "", closable: true };
+        // What is on all the same isn't red: what is left of it needs the person.
+        let badge = if failure.in_part { Badge::Notice } else { Badge::Problem };
+        let head = Head { badge: Some(badge), title: &failure.title, about: "", closable: true };
         let closed = modal(ctx, "failure", FAILURE_WIDTH, &head, |ui| {
-            // Why comes from the hub, in English: translated as shown.
-            ui.add(egui::Label::new(RichText::new(lang::any(&failure.text)).color(th().text)).wrap());
+            ui.add(egui::Label::new(RichText::new(&failure.text).color(th().text)).wrap());
             let label = tr!("Diagnose");
             let link = failure.app.as_ref().map(|_| FootNote::Link { text: &label, enabled: true, clicked: &mut diagnose });
             let close = FootButton::new(tr!("Close"), Look::Raised, &mut close);

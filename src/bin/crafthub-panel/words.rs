@@ -5,10 +5,10 @@
 //! as it is.
 
 use crate::text::sentence;
-use crafthub::config::{PortOwner, ServerId};
+use crafthub::config::{PortOwner, ServerId, LIVE_SUFFIX};
 use crafthub::control::{CheckError, Stranger};
 use crafthub::doctor::{Found, Topic};
-use crafthub::hub::{AppState, Files, PortConflict, StateTip};
+use crafthub::hub::{live_id, ActionError, AppState, Done, Files, PortConflict, Problem, StateTip};
 use crafthub::linuxapp;
 use crafthub::uninstall::{LeftOver, Step, Undone};
 use std::time::Duration;
@@ -158,8 +158,10 @@ pub fn check_error(why: &CheckError) -> String {
     }
 }
 
-/// A failed check in a few words, for the card. The whole answer goes in its tooltip.
-pub fn check_in_short(why: &CheckError, took: Duration) -> String {
+/// Why a check couldn't be made or passed, in a few words, for the card. The whole answer goes in
+/// its tooltip.
+pub fn check_in_short(error: &ActionError, took: Duration) -> String {
+    let [Problem::Check(why)] = error.problems.as_slice() else { return problems(error) };
     match why {
         CheckError::NoAnswer { .. } | CheckError::Unreachable { .. } => tr!("no answer in {seconds} s", seconds = took.as_secs().max(1)),
         CheckError::NotRunning { .. } => tr!("not running"),
@@ -179,6 +181,83 @@ pub fn port_conflict(conflict: &PortConflict) -> String {
             tr!("Port {port} is already given to the desktop app of {live} (its control port).", port = port, live = live)
         }
         PortConflict::Used { port, by } => tr!("Port {port} is already used {by}.", port = port, by = used_by(by)),
+    }
+}
+
+/// What an action did, though not all of it worked. `name` is its app's or its assistant's.
+pub fn in_part(done: &Done, name: &str) -> String {
+    match done {
+        Done::TurnedOn { .. } => tr!("{name} is on, but could not be registered everywhere.", name = name),
+        Done::TurnedOff => tr!("{name} is off, but some assistants may still have it.", name = name),
+        Done::Removed { .. } => tr!("{name} is out of the hub, but some assistants may still have it.", name = name),
+        Done::Changed => tr!("The change to {name} is kept, but it couldn't restart.", name = name),
+        Done::ClientOn => tr!("{client} is on, but your apps couldn't be added to it.", client = name),
+        Done::ClientOff => tr!("{client} is off, but it may still have your apps.", client = name),
+    }
+}
+
+/// What didn't work of an action, each on a line of its own.
+pub fn problems(error: &ActionError) -> String {
+    let mut lines = Vec::new();
+    for (index, one) in error.problems.iter().enumerate() {
+        if index > 0 && error.done.is_none() && matches!(one, Problem::Clients(_)) {
+            lines.push(tr!("It could not be registered everywhere either."));
+        }
+        lines.push(problem(one));
+    }
+    lines.join(
+        "
+",
+    )
+}
+
+fn problem(problem: &Problem) -> String {
+    match problem {
+        Problem::Unknown(id) => tr!("`{id}` is not an app the hub knows.", id = id),
+        Problem::UnknownClient(id) => tr!("`{id}` is not an AI assistant the hub knows.", id = id),
+        Problem::NotAdded { id, live: false } => tr!("{id} has not been added yet: turn it on to add it.", id = id),
+        Problem::NotAdded { id, live: true } => tr!("{id} has not been set up yet: turn it on to set it up.", id = id),
+        Problem::NotInstalled { app } => tr!("{name} is not installed.", name = app),
+        Problem::BadId(id) => tr!("`{id}` can't be an app id: use lowercase letters, digits and dashes.", id = id),
+        Problem::LiveId(id) => {
+            tr!("`{id}` can't be an app id: names ending in {suffix} are for the apps' live servers.", id = id, suffix = LIVE_SUFFIX)
+        }
+        Problem::OwnProfile { id } => tr!(
+            "The hub knows how to start {id}, so it can't be started like another app. A build of your own is added under an id of its own, such as my-{id}.",
+            id = id
+        ),
+        Problem::NoPort { id } => tr!("{id} has no port: give it one in Details.", id = id),
+        Problem::Port(conflict) => port_conflict(conflict),
+        Problem::NoClient => tr!("No AI assistant is on, so there is nowhere to add the app: add an assistant in the Overview first."),
+        Problem::Clients(clients) => clients.iter().map(|(client, why)| format!("{client}: {why}")).collect::<Vec<_>>().join("
+"),
+        Problem::EngineFailed { app, why } => tr!("The server is up, but the {name} engine does not start: {why}", name = app, why = why),
+        Problem::NoServer(why) | Problem::Other(why) => why.clone(),
+        Problem::Check(why) => check_error(why),
+        Problem::NoFile(path) => tr!("There is no file at {path}.", path = path),
+        Problem::NoFolder(path) => tr!("There is no folder at {path}.", path = path),
+        Problem::AnyFile { app } => {
+            tr!("The {name} engine can't be restricted to a folder: its command-line tool has no option for it.", name = app)
+        }
+        Problem::OneFolder { app } => {
+            tr!("The {name} engine takes one folder only. Give it a folder that holds everything it should reach.", name = app)
+        }
+        Problem::SavesAnywhere { app } => {
+            tr!("The {name} engine saves wherever it may use files: it has no folder of its own to save into.", name = app)
+        }
+        Problem::SavesElsewhere { app, folders } => {
+            tr!("The {name} engine saves into one of the folders it may use: give one of {folders}.", name = app, folders = folders.join(", "))
+        }
+        Problem::NoLive { app, id } => tr!(
+            "{name}'s command-line tool can't drive the open app: its `mcp` command has no option to attach to it. Its windowless engine (`{id}`) is all there is.",
+            name = app,
+            id = id
+        ),
+        Problem::NoControl { app, id } => tr!(
+            "{name} has no control port: its tool finds the app's open window by itself, while the window lets AI agents use it. Turning {live} on is all it needs.",
+            name = app,
+            live = live_id(id)
+        ),
     }
 }
 
@@ -228,7 +307,7 @@ fn uninstall_step(step: &Step) -> Option<String> {
 /// Why a step of uninstalling couldn't be done.
 pub fn undone(why: &Undone) -> String {
     match why {
-        Undone::TurnOff(error) => sentence(&error.to_string()),
+        Undone::TurnOff(error) => sentence(&problems(error)),
         Undone::Delete { path, why } => tr!("Could not delete {path}: {why}", path = path.display(), why = why),
         Undone::KeepSettings(why) => tr!("{why}: it may name custom apps still in an AI assistant", why = why),
         Undone::Other(why) => sentence(why),
@@ -389,12 +468,51 @@ mod tests {
         said
     }
 
+    /// Every way an action can fail, but what another program says of it.
+    fn problems_there_are() -> Vec<Problem> {
+        let (id, app) = (|| owned("photocraft"), || owned("PhotoCraft"));
+        let mut problems = vec![
+            Problem::Unknown(id()),
+            Problem::UnknownClient(owned("codexx")),
+            Problem::NotAdded { id: id(), live: false },
+            Problem::NotAdded { id: id(), live: true },
+            Problem::NotInstalled { app: app() },
+            Problem::BadId(owned("X Y")),
+            Problem::LiveId(owned("x-live")),
+            Problem::OwnProfile { id: id() },
+            Problem::NoPort { id: id() },
+            Problem::NoClient,
+            Problem::EngineFailed { app: app(), why: owned("no licence") },
+            Problem::NoFile(owned("D:/x")),
+            Problem::NoFolder(owned("D:/x")),
+            Problem::AnyFile { app: app() },
+            Problem::OneFolder { app: app() },
+            Problem::SavesAnywhere { app: app() },
+            Problem::SavesElsewhere { app: app(), folders: vec![owned("D:/x"), owned("D:/y")] },
+            Problem::NoLive { app: app(), id: id() },
+            Problem::NoControl { app: app(), id: id() },
+            Problem::Port(PortConflict::Reserved(80)),
+            Problem::Port(PortConflict::Given { port: 7801, to: PortOwner::Server(ServerId { app: id(), live: true }) }),
+            Problem::Port(PortConflict::Given { port: 7801, to: PortOwner::Desktop(id()) }),
+        ];
+        problems.extend(everyone().map(|by| Problem::Port(PortConflict::Used { port: 7801, by })));
+        problems.extend(check_errors().into_iter().map(Problem::Check));
+        problems
+    }
+
+    fn done_in_part() -> [Done; 6] {
+        let app = || owned("PhotoCraft");
+        [Done::TurnedOn { app: app() }, Done::TurnedOff, Done::Removed { id: app() }, Done::Changed, Done::ClientOn, Done::ClientOff]
+    }
+
     /// Everything the panel says for the hub's own types.
     fn everything() -> Vec<String> {
         let mut said: Vec<String> = tips().iter().map(state_tip).collect();
         said.extend(founds().iter().map(found));
-        said.extend(check_errors().iter().flat_map(|why| [check_error(why), check_in_short(why, Duration::from_secs(10))]));
+        said.extend(check_errors().iter().flat_map(|why| [check_error(why), check_in_short(&why.clone().into(), Duration::from_secs(10))]));
         said.extend(uninstalling());
+        said.extend(problems_there_are().iter().map(problem));
+        said.extend(done_in_part().iter().map(|done| in_part(done, "PhotoCraft")));
         said
     }
 
@@ -427,6 +545,16 @@ mod tests {
         assert_eq!(found(&Found::Tool(owned("photocraft-cli 0.23.1"))), "photocraft-cli 0.23.1");
         assert_eq!(check_error(&CheckError::Failed(owned("no licence"))), "no licence");
         assert_eq!(undone(&Undone::Other(owned("the disk is full"))), "The disk is full");
+        let clients = || Problem::Clients(vec![("Codex", owned("it is read-only")), ("Cursor", owned("it is gone"))]);
+        assert_eq!(problem(&clients()), "Codex: it is read-only\nCursor: it is gone");
+        assert_eq!(problem(&Problem::NoServer(owned("the server ended"))), "the server ended");
+        assert_eq!(problem(&Problem::Other(owned("no network"))), "no network");
+        let engine = || Problem::EngineFailed { app: owned("PhotoCraft"), why: owned("no licence") };
+        assert_eq!(
+            problems(&ActionError { done: None, problems: vec![engine(), clients()] }),
+            "The server is up, but the PhotoCraft engine does not start: no licence\nIt could not be registered everywhere either.\nCodex: it is read-only\nCursor: it is gone"
+        );
+        assert_eq!(check_in_short(&engine().into(), Duration::ZERO), problem(&engine()), "a server that didn't start for the check");
     }
 
     #[test]

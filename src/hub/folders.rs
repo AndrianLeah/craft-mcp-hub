@@ -13,7 +13,7 @@ pub fn apps_in(folders: &[String]) -> Vec<String> {
 /// Sets the folders the hub also looks in for apps (portable apps, apps installed somewhere
 /// unusual), kept as full paths. A folder that isn't there any more can stay or go, but a new one
 /// must be there. Returns the names of the apps found in them.
-pub fn set_app_folders(folders: &[String]) -> Result<Vec<String>, String> {
+pub fn set_app_folders(folders: &[String]) -> Result<Vec<String>, ActionError> {
     config::ensure_writable()?;
     let saved = Config::load().app_folders;
     let mut kept: Vec<String> = Vec::new();
@@ -38,11 +38,11 @@ fn holds(folders: &[String], folder: &str) -> bool {
     folders.iter().any(|other| paths::same_path(other, folder))
 }
 
-fn must_be_there(folder: &str) -> Result<(), String> {
+fn must_be_there(folder: &str) -> Result<(), Problem> {
     if Path::new(folder).is_dir() {
         Ok(())
     } else {
-        Err(format!("There is no folder at {folder}."))
+        Err(Problem::NoFolder(folder.to_string()))
     }
 }
 
@@ -55,7 +55,7 @@ fn change_app_folders(change: impl FnOnce(&mut Vec<String>) -> Result<(), String
 }
 
 /// Adds a folder the hub also looks in for apps. Returns the names of the apps found in it.
-pub fn add_app_folder(folder: &str) -> Result<Vec<String>, String> {
+pub fn add_app_folder(folder: &str) -> Result<Vec<String>, ActionError> {
     let full = paths::full(folder);
     must_be_there(&full)?;
     change_app_folders(|folders| {

@@ -6,15 +6,17 @@
 
 use crate::app::{Panel, Tab};
 use crate::forms::{CustomForm, RootEdit};
+use crate::jobs::Job;
 use crate::shared::{Busy, CheckResult, ClientRow, DiagnosisView, Failure, Link, Note, Removal, Row, Shared, Uninstalling};
 use crate::text::{from_home, home_as_tilde};
 use crate::widgets::Menu;
 use crate::windows::Window;
-use crate::{lang, model, words};
+use crate::worker::Wrong;
+use crate::{model, words};
 use crafthub::config::{AppConfig, Config, LiveConfig};
 use crafthub::control::{CheckError, Status, Stranger};
 use crafthub::doctor::{Check, Fix, Found, Mark, Topic};
-use crafthub::hub::{self, AppState, Hub, StateKind, StateTip};
+use crafthub::hub::{self, AppState, Hub, PortConflict, Problem, StateKind, StateTip};
 use crafthub::profiles::Start;
 use crafthub::sync::lock;
 use crafthub::uninstall;
@@ -568,7 +570,7 @@ pub fn shared(scene: Scene) -> Shared {
         .iter()
         .filter_map(|made| {
             let ok = made.check?;
-            let failed = CheckError::NoAnswer { to: String::new() };
+            let failed = CheckError::NoAnswer { to: String::new() }.into();
             let short = if ok { tr!("{tools} tools, {ms} ms", tools = 24, ms = 180) } else { words::check_in_short(&failed, Duration::from_secs(10)) };
             Some((made.id.to_string(), CheckResult { ok, short: short.clone(), text: short, at: Instant::now() }))
         })
@@ -632,16 +634,9 @@ pub fn shared(scene: Scene) -> Shared {
         busy,
         checks,
         diagnosis: diagnosis(scene),
-        failure: (scene == Scene::Error).then(|| Failure {
-            title: tr!("{name} couldn't turn on.", name = "PhotoCraft").trim_end_matches('.').to_string(),
-            text: tr!(
-                "{why}, so its server can't start there. Port {free} is free.",
-                why = lang::any("Port 7801 is already used by another program"),
-                free = 7811
-            ),
-            app: Some("photocraft".to_string()),
-            fix: Some((tr!("Use port {port} and turn on", port = 7811), 7811)),
-            job: None,
+        failure: (scene == Scene::Error).then(|| {
+            let port_taken = Problem::Port(PortConflict::Used { port: 7801, by: Stranger::Program });
+            Wrong::One(port_taken.into()).told(&Job::TurnOn("photocraft".to_string()), "PhotoCraft", || 7811).1
         }),
         removal: removal(scene),
         uninstalling: uninstalling(scene),
@@ -821,8 +816,9 @@ pub fn arrange(panel: &mut Panel, ctx: &egui::Context, scene: Scene) {
         Scene::CustomChosen | Scene::CustomRefused => {
             if scene == Scene::CustomRefused {
                 panel.refused = Some(Failure {
-                    title: tr!("{name} couldn't be added.", name = "chromaforge").trim_end_matches('.').to_string(),
+                    title: tr!("{name} couldn't be added.", name = "Chromaforge").trim_end_matches('.').to_string(),
                     text: "`C:\\Tools\\Chromaforge\\chromaforge-cli.exe` has no `mcp` command, so the hub can't run it.".to_string(),
+                    in_part: false,
                     app: None,
                     fix: None,
                     job: None,

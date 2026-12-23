@@ -363,19 +363,20 @@ fn own_server(app: &str, port: u16) -> Result<(), CheckError> {
 }
 
 /// Closes the library the app's engine has open. Fine when no server is running.
-pub fn close_library(app: &str, port: u16) -> Result<(), String> {
+pub fn close_library(app: &str, port: u16) -> Result<(), CheckError> {
     match own_server(app, port) {
         Ok(()) => {}
         Err(CheckError::NotRunning { .. }) => return Ok(()),
-        Err(why) => return Err(why.to_string()),
+        Err(why) => return Err(why),
     }
-    let mut conn = Conn::open(port, Duration::from_secs(1)).ok_or("the server does not answer")?;
-    let answer = conn.call("hub-close", HubMethod::CloseLibrary.as_str(), None, Duration::from_secs(100)).ok_or("no answer from the server")?;
-    let result = answer.get("result").ok_or("the server refused the request")?;
+    let failed = |why: &str| CheckError::Failed(why.to_string());
+    let mut conn = Conn::open(port, Duration::from_secs(1)).ok_or_else(|| failed("the server does not answer"))?;
+    let answer = conn.call("hub-close", HubMethod::CloseLibrary.as_str(), None, Duration::from_secs(100)).ok_or_else(|| failed("no answer from the server"))?;
+    let result = answer.get("result").ok_or_else(|| failed("the server refused the request"))?;
     if result.get("ok").and_then(Value::as_bool) == Some(true) {
         Ok(())
     } else {
-        Err(result.get("error").and_then(Value::as_str).unwrap_or("the library could not be closed").to_string())
+        Err(failed(result.get("error").and_then(Value::as_str).unwrap_or("the library could not be closed")))
     }
 }
 

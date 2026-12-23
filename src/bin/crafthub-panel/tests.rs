@@ -276,14 +276,15 @@ fn names_read_as_a_sentence() {
 #[test]
 fn a_failed_check_is_said_in_a_few_words() {
     use crafthub::control::{CheckError, Stranger};
-    assert_eq!(words::check_in_short(&CheckError::NoAnswer { to: "initialize".into() }, Duration::from_millis(10_200)), "no answer in 10 s");
-    assert_eq!(words::check_in_short(&CheckError::Unreachable { port: 7802 }, Duration::from_millis(300)), "no answer in 1 s");
-    assert_eq!(words::check_in_short(&CheckError::NotRunning { port: 7801 }, Duration::ZERO), "not running");
-    assert_eq!(words::check_in_short(&CheckError::PortUsed { port: 7801, by: Stranger::App("wordcraft".into()) }, Duration::ZERO), "port 7801 is taken");
-    assert_eq!(words::check_in_short(&CheckError::TokenRefused, Duration::ZERO), "refused the hub's token");
+    let short = |why: CheckError, took: Duration| words::check_in_short(&why.into(), took);
+    assert_eq!(short(CheckError::NoAnswer { to: "initialize".into() }, Duration::from_millis(10_200)), "no answer in 10 s");
+    assert_eq!(short(CheckError::Unreachable { port: 7802 }, Duration::from_millis(300)), "no answer in 1 s");
+    assert_eq!(short(CheckError::NotRunning { port: 7801 }, Duration::ZERO), "not running");
+    assert_eq!(short(CheckError::PortUsed { port: 7801, by: Stranger::App("wordcraft".into()) }, Duration::ZERO), "port 7801 is taken");
+    assert_eq!(short(CheckError::TokenRefused, Duration::ZERO), "refused the hub's token");
     // What the engine says is said as it is, whatever words are in it.
     for said in ["Unknown tool", "The engine refused to initialize: no licence", "The engine exited (code 1): connection refused, no answer"] {
-        assert_eq!(words::check_in_short(&CheckError::Failed(said.into()), Duration::ZERO), said);
+        assert_eq!(short(CheckError::Failed(said.into()), Duration::ZERO), said);
     }
 }
 

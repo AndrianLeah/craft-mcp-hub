@@ -55,11 +55,13 @@ pub struct Failure {
     pub title: String,
     /// Why, and what is free when the fix is another port.
     pub text: String,
+    /// The job was done all the same, and only part of it didn't work: what is left needs the person.
+    pub in_part: bool,
     /// The app it is about, for Diagnose.
     pub app: Option<String>,
     /// The fix, as the window's main button: its words, and the port it moves the app to.
     pub fix: Option<(String, u16)>,
-    /// The job that couldn't be done.
+    /// The job that couldn't be done, or not all of it.
     pub job: Option<Job>,
 }
 
@@ -216,7 +218,7 @@ impl Shared {
         self.note = Some(Note { at: Instant::now(), ..note });
     }
 
-    /// A job couldn't be done: a note says so, and the window that says why opens.
+    /// A job couldn't be done, or not all of it: a note says so, and the window that says why opens.
     pub fn failed(&mut self, said: String, failure: Failure) {
         self.say(Note::problem(said, &tr!("See why"), Link::Error));
         self.last_failure = Some(failure.clone());
@@ -233,9 +235,11 @@ impl Shared {
         Some(Busy { text: status, doing: row, app, step: (apps.len() > 1).then_some((1, apps.len())) })
     }
 
-    /// The name of what a job is about, its app or its assistant; empty for the others.
+    /// The name of what a job is about, its app or its assistant; empty for the others. An app to
+    /// add goes by the name typed for it.
     pub fn subject(&self, job: &Job) -> String {
         match job {
+            Job::AddCustom { id, options } => options.name.as_ref().unwrap_or(id).clone(),
             Job::SetClient(id, _) => self.clients.iter().find(|client| client.id == *id).map_or(*id, |client| client.name).to_string(),
             job => job.about().map(|id| self.name(id)).unwrap_or_default(),
         }
