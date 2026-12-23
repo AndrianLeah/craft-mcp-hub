@@ -36,7 +36,7 @@ export CLAUDE_CONFIG_DIR=/tmp/claude-test    # where Claude Code keeps its setti
 crafthub add figcraft --port 17805
 ```
 
-To work on the control panel's look, `CRAFTHUB_PANEL_DEMO=main crafthub-panel` fills it with made-up apps instead of yours, and runs and saves nothing; the other scenes are listed in [`src/bin/crafthub-panel/demo.rs`](src/bin/crafthub-panel/demo.rs). `CRAFTHUB_LANG=it` shows it in Italian, `CRAFTHUB_PANEL_THEME=light` or `dark` in a theme, and `CRAFTHUB_PANEL_SCREENSHOT=<file.png>` saves a picture of it and closes. The panel's design is [`docs/mockups/panel-redesign.figcraft`](docs/mockups/panel-redesign.figcraft) (FigCraft, kept with Git LFS: install it before cloning), made by [`panel-redesign.py`](docs/mockups/panel-redesign.py), which says how; its pictures aren't kept.
+To work on the control panel's look, `CRAFTHUB_PANEL_DEMO=main crafthub-panel` fills it with made-up apps instead of yours, and runs and saves nothing; the other scenes are listed, each with its name, in the `scenes!` of [`src/bin/crafthub-panel/demo.rs`](src/bin/crafthub-panel/demo.rs). A scene added there is one the tests open too, once `open_in` in `ui_tests.rs` says what it has open. `CRAFTHUB_LANG=it` shows it in Italian, `CRAFTHUB_PANEL_THEME=light` or `dark` in a theme, and `CRAFTHUB_PANEL_SCREENSHOT=<file.png>` saves a picture of it and closes. The panel's design is [`docs/mockups/panel-redesign.figcraft`](docs/mockups/panel-redesign.figcraft) (FigCraft, kept with Git LFS: install it before cloning), made by [`panel-redesign.py`](docs/mockups/panel-redesign.py), which says how; its pictures aren't kept.
 
 In a fresh `CRAFTHUB_HOME` only Claude Code is enabled, and the other clients' real settings files are left alone unless you enable them. Use ports away from the defaults if your own servers are running. On Windows, run test servers from a copy of the build: a running `crafthub.exe` can't be overwritten by the next `cargo build`.
 
@@ -44,6 +44,6 @@ In a fresh `CRAFTHUB_HOME` only Claude Code is enabled, and the other clients' r
 
 Keep them small and about one thing, and say what you tested and on which system. Changes to how the hub edits other programs' settings files ([`src/clients`](src/clients), [`src/files.rs`](src/files.rs)) need tests.
 
-Text the control panel shows is written as `tr!("…")`, with the words to fill in named (`tr!("{name} is on.", name = app.name)`), and needs its Italian line in [`assets/lang/it.toml`](assets/lang/it.toml): a test checks that every one has it.
+Text the control panel shows is written as `tr!("…")`, with the words to fill in named (`tr!("{name} is on.", name = app.name)`), or with a count in it as `trn!("1 app", "{n} apps", n)`, and needs its Italian line in [`assets/lang/it.toml`](assets/lang/it.toml): the tests check that every one has it, and that the file has no line nothing says any more.
 
 For a security problem, don't open an issue: see [SECURITY.md](SECURITY.md).

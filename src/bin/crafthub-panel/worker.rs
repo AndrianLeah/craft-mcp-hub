@@ -485,7 +485,7 @@ fn names(names: &[String]) -> String {
 mod tests {
     use super::*;
     use crate::actions::{Removed, ThisHub};
-    use crate::demo;
+    use crate::demo::{self, Scene};
     use crate::shared::{DiagnosisView, Removal, Tone};
     use crafthub::control::CheckOk;
     use crafthub::doctor::{Check, Diagnosis};
@@ -570,7 +570,7 @@ mod tests {
         }
         fn add(&self, id: &str, options: AddOptions) -> Result<App, String> {
             self.does(format!("add {id}"))?;
-            let mut app = demo::shared("main").rows.remove(0).app;
+            let mut app = demo::shared(Scene::Main).rows.remove(0).app;
             (app.id, app.name, app.port) = (id.to_string(), options.name.unwrap_or_default(), 7850);
             Ok(app)
         }
@@ -599,7 +599,7 @@ mod tests {
         }
         fn removal(&self) -> Removal {
             let _ = self.does("removal".into());
-            demo::shared("uninstall-confirm").removal.unwrap()
+            demo::shared(Scene::UninstallConfirm).removal.unwrap()
         }
         fn uninstall(&self, progress: &mut dyn FnMut(Stage)) -> (Vec<Removed>, Option<String>) {
             progress(Stage::Programs);
@@ -613,7 +613,7 @@ mod tests {
     #[test]
     fn the_window_that_asks_before_uninstalling_gets_its_plan() {
         let hub = PretendHub::default();
-        let mut shared = demo::shared("main");
+        let mut shared = demo::shared(Scene::Main);
         (shared.removal, shared.note) = (None, None);
         let shared = worked(&hub, shared, &[Job::PlanUninstall]);
         assert_eq!(hub.asked(), ["refresh", "removal"]);
@@ -642,7 +642,7 @@ mod tests {
 
     /// A scene's apps, under ids no catalog has: the jobs fail on them as on an app the hub doesn't
     /// know, and never reach a real app installed on this computer.
-    fn made_up(scene: &str) -> Shared {
+    fn made_up(scene: Scene) -> Shared {
         let mut shared = demo::shared(scene);
         for (index, row) in shared.rows.iter_mut().enumerate() {
             row.app.id = format!("testcraft-{index}");
@@ -740,7 +740,7 @@ mod tests {
         ];
         for (job, asks, text, next, failed) in cases {
             let hub = PretendHub::default();
-            let shared = worked(&hub, demo::shared("main"), std::slice::from_ref(&job));
+            let shared = worked(&hub, demo::shared(Scene::Main), std::slice::from_ref(&job));
             assert_eq!(hub.asked().get(1).map(String::as_str), Some(asks), "{job:?}");
             let note = shared.note.expect("a note");
             assert_eq!((note.tone, note.text.as_str(), note.next.as_str()), (Tone::Done, text, next), "{job:?}");
@@ -751,7 +751,7 @@ mod tests {
                 continue;
             }
             let hub = PretendHub { fails: vec![asks], ..Default::default() };
-            let shared = worked(&hub, demo::shared("main"), std::slice::from_ref(&job));
+            let shared = worked(&hub, demo::shared(Scene::Main), std::slice::from_ref(&job));
             let failure = shared.failure.expect("the window");
             assert_eq!((failure.title.as_str(), failure.text), (failed, format!("{asks} failed")), "{job:?}");
             assert!(shared.note.is_some_and(|note| note.tone == Tone::Problem) && shared.busy.is_none(), "{job:?}");
@@ -761,7 +761,7 @@ mod tests {
     #[test]
     fn a_job_on_every_app_goes_on_when_one_fails() {
         let on = |shared: &Shared| -> Vec<String> { shared.rows.iter().filter(|row| row.state.is_on()).map(|row| row.app.id.clone()).collect() };
-        let shared = demo::shared("main");
+        let shared = demo::shared(Scene::Main);
         let ids = on(&shared);
         let hub = PretendHub { fails: vec!["turn off figcraft"], ..Default::default() };
         let shared = worked(&hub, shared, &[Job::AllOff]);
@@ -772,7 +772,7 @@ mod tests {
 
         // The port first, then on; when the port can't be changed, it isn't turned on elsewhere.
         let hub = PretendHub::default();
-        let shared = worked(&hub, demo::shared("main"), &[Job::MoveAndTurnOn("photocraft".into(), 7900)]);
+        let shared = worked(&hub, demo::shared(Scene::Main), &[Job::MoveAndTurnOn("photocraft".into(), 7900)]);
         assert_eq!(hub.asked(), ["refresh", "port photocraft 7900", "turn on photocraft", "refresh"]);
         assert_eq!(shared.note.expect("a note").text, "PhotoCraft is on, on port 7900.");
     }
@@ -782,7 +782,7 @@ mod tests {
     #[test]
     fn the_apps_are_looked_at_once_after_each_job() {
         let hub = PretendHub::default();
-        worked(&hub, demo::shared("main"), &[Job::Restart("photocraft".into()), Job::Restart("figcraft".into())]);
+        worked(&hub, demo::shared(Scene::Main), &[Job::Restart("photocraft".into()), Job::Restart("figcraft".into())]);
         assert_eq!(hub.asked(), ["refresh", "restart photocraft", "refresh", "restart figcraft", "refresh"]);
     }
 
@@ -790,7 +790,7 @@ mod tests {
     #[test]
     fn a_job_on_an_app_forgets_its_last_check() {
         let checked = || {
-            let mut shared = demo::shared("main");
+            let mut shared = demo::shared(Scene::Main);
             for id in ["photocraft", "figcraft"] {
                 let check = CheckResult { ok: false, short: "no answer in 30 s".into(), text: String::new(), at: Instant::now() };
                 shared.checks.insert(id.into(), check);
@@ -806,15 +806,15 @@ mod tests {
     fn a_fault_in_a_job_is_said_and_the_next_one_runs() {
         let hub = PretendHub { breaks: vec!["restart photocraft", "diagnose photocraft"], ..Default::default() };
         let broken = Job::Restart("photocraft".into());
-        let shared = worked(&hub, demo::shared("main"), std::slice::from_ref(&broken));
+        let shared = worked(&hub, demo::shared(Scene::Main), std::slice::from_ref(&broken));
         assert!(shared.busy.is_none() && shared.asked.is_empty(), "nothing waits for it");
         let failure = shared.failure.expect("the window");
         assert_eq!((failure.title.as_str(), failure.text.as_str()), ("PhotoCraft couldn't restart", "a fault in restart photocraft"));
-        let shared = worked(&hub, demo::shared("main"), &[broken, Job::Restart("figcraft".into())]);
+        let shared = worked(&hub, demo::shared(Scene::Main), &[broken, Job::Restart("figcraft".into())]);
         assert_eq!(shared.note.expect("a note").text, "FigCraft restarted.");
 
         // A diagnosis isn't left checking for ever.
-        let mut shared = demo::shared("main");
+        let mut shared = demo::shared(Scene::Main);
         shared.diagnosis =
             Some(DiagnosisView { id: "photocraft".into(), name: "PhotoCraft".into(), on: true, planned: Vec::new(), checks: Vec::new(), report: None });
         let shared = worked(&hub, shared, &[Job::Diagnose("photocraft".into())]);
@@ -827,7 +827,7 @@ mod tests {
     #[test]
     fn nothing_is_looked_at_after_uninstalling() {
         let uninstalling = || {
-            let mut shared = demo::shared("uninstall-working");
+            let mut shared = demo::shared(Scene::UninstallWorking);
             shared.busy = None;
             shared
         };
@@ -884,7 +884,7 @@ mod tests {
     #[test]
     fn acting_on_every_app_says_which_ones_failed() {
         in_a_scratch_hub("acting_on_every_app_says_which_ones_failed", || {
-            let shared = Mutex::new(made_up("main"));
+            let shared = Mutex::new(made_up(Scene::Main));
             let names = |keep: &dyn Fn(&Row) -> bool| -> Vec<(String, String)> {
                 lock(&shared).rows.iter().filter(|row| keep(row)).map(|row| (row.app.id.clone(), row.app.name.clone())).collect()
             };
@@ -904,7 +904,7 @@ mod tests {
 
             // The checks fail on every app that is on, each kept for its card, and the note leads to
             // the first one's diagnosis.
-            let shared = Mutex::new(made_up("main"));
+            let shared = Mutex::new(made_up(Scene::Main));
             done(Job::CheckAll, &shared);
             let state = lock(&shared);
             for (id, _) in &on {

@@ -2,22 +2,7 @@
 //! of this computer's. Nothing is run and nothing is saved meanwhile. `CRAFTHUB_PANEL_THEME=light`
 //! or `dark` draws it in that theme.
 //!
-//! The scenes: `main` (a busy afternoon, with the update notice), `readme` (the same without it,
-//! whose version numbers would soon be out of date), `quiet` (nobody using the apps), `many`
-//! (thirteen apps in use by five assistants, one window failing), `details`
-//! (the Details tab), `menu` (the hub's ··· open), `assistant` (an assistant's menu, its lines
-//! standing out), `app-menu` (an app's ··· in Details), `absent` (the apps that aren't installed,
-//! unfolded), `rows-1` and `rows-2` (more states an app can be in), `first-run-looking`,
-//! `first-run-none` and `first-run-found`, `feedback-working`, `feedback-done`, `feedback-client`,
-//! `feedback-checked`, `feedback-problem` and `feedback-copied` (what the hub is doing, and the
-//! note after an action), and the windows: `diagnose-checking`, `diagnose-problem`,
-//! `diagnose-good`, `diagnose-live`, `files`, `files-any`, `custom-start`, `custom-chosen`,
-//! `custom-refused` (back with the reason it couldn't be added),
-//! `error`, `uninstall-planning`, `uninstall-confirm`, `uninstall-working` and `uninstall-done`; `languages` (the menu
-//! with the languages), `clients-more` (adding an assistant), `clients-none`, `clients-gone`,
-//! `clients-many` and `clients-hidden` (assistants in other numbers), `clients-unread` (one whose
-//! settings can't be read), and `live` (apps with their windows, in Details, with the ··· that adds
-//! one).
+//! The scenes are [`Scene`]'s, each by the name beside it; a name that isn't one opens `main`.
 
 use crate::app::{Panel, Tab};
 use crate::forms::{CustomForm, RootEdit};
@@ -37,6 +22,140 @@ use crafthub::{catalog, clients};
 use eframe::egui;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
+
+/// Declares the scenes, each once: what it shows, as its documentation, and its name.
+macro_rules! scenes {
+    ($($(#[$shows:meta])+ $scene:ident = $name:literal,)+) => {
+        /// What the panel is filled with, and what it has open.
+        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        pub enum Scene {
+            $($(#[$shows])+ $scene,)+
+        }
+
+        impl Scene {
+            pub const EVERY: &[Scene] = &[$(Scene::$scene),+];
+
+            /// Its name in `CRAFTHUB_PANEL_DEMO`.
+            fn name(self) -> &'static str {
+                match self {
+                    $(Scene::$scene => $name,)+
+                }
+            }
+        }
+    };
+}
+
+scenes! {
+    /// A busy afternoon, with the update notice.
+    Main = "main",
+    /// The same without the notice, whose version numbers would soon be out of date: the README's picture.
+    Readme = "readme",
+    /// Nobody using the apps.
+    Quiet = "quiet",
+    /// Thirteen apps in use by five assistants, one window failing.
+    Many = "many",
+    /// The Details tab.
+    Details = "details",
+    /// The Details of `many`.
+    ManyDetails = "many-details",
+    /// An engine many chats connected to, in the Details: their names keep to their column.
+    Crowded = "crowded",
+    /// The Details with the menu of states open, two picked.
+    DetailsStates = "details-states",
+    /// The Details with the menu of assistants open, one picked.
+    DetailsAssistants = "details-assistants",
+    /// An app's ··· in the Details.
+    AppMenu = "app-menu",
+    /// Apps with their windows, in the Details, with the ··· that adds one.
+    Live = "live",
+    /// Apps uninstalled after they were added, one still in an assistant.
+    Uninstalled = "uninstalled",
+    /// The apps that aren't installed, unfolded.
+    Absent = "absent",
+    /// More states an app can be in.
+    Rows1 = "rows-1",
+    /// And more, in the Details, with a ··· open.
+    Rows2 = "rows-2",
+    /// The first run, while the hub looks for the apps.
+    FirstRunLooking = "first-run-looking",
+    /// With no app on the computer.
+    FirstRunNone = "first-run-none",
+    /// With apps found, none added yet.
+    FirstRunFound = "first-run-found",
+    /// The hub's ··· open.
+    Menu = "menu",
+    /// An assistant's menu, its lines standing out.
+    Assistant = "assistant",
+    /// The menu that adds an assistant.
+    ClientsMore = "clients-more",
+    /// The same with no assistant on the computer.
+    ClientsNone = "clients-none",
+    /// The same with seven assistants on.
+    ClientsHidden = "clients-hidden",
+    /// The map with those seven.
+    ClientsMany = "clients-many",
+    /// An assistant that is on and was uninstalled.
+    ClientsGone = "clients-gone",
+    /// An assistant whose settings can't be read.
+    ClientsUnread = "clients-unread",
+    /// What the hub is doing, over the apps.
+    FeedbackWorking = "feedback-working",
+    /// The note after an action.
+    FeedbackDone = "feedback-done",
+    /// The note after the apps were added to an assistant.
+    FeedbackClient = "feedback-client",
+    /// The note after a check that went well.
+    FeedbackChecked = "feedback-checked",
+    /// The note after one that found something, with its link.
+    FeedbackProblem = "feedback-problem",
+    /// The note after a copy.
+    FeedbackCopied = "feedback-copied",
+    /// The window with the folders an app may use.
+    Files = "files",
+    /// The same with any file allowed.
+    FilesAny = "files-any",
+    /// The window with the folders the apps are looked for in.
+    AppFolders = "app-folders",
+    /// The same with none.
+    AppFoldersNone = "app-folders-none",
+    /// The window that adds a custom app, empty.
+    CustomStart = "custom-start",
+    /// The same with a tool chosen.
+    CustomChosen = "custom-chosen",
+    /// Back, with the reason it couldn't be added.
+    CustomRefused = "custom-refused",
+    /// What failed, with the button that fixes it.
+    Error = "error",
+    /// A diagnosis under way.
+    DiagnoseChecking = "diagnose-checking",
+    /// A diagnosis that found a problem.
+    DiagnoseProblem = "diagnose-problem",
+    /// An app's window's.
+    DiagnoseLive = "diagnose-live",
+    /// One of an app an assistant doesn't have.
+    DiagnoseClient = "diagnose-client",
+    /// One of an app that is off.
+    DiagnoseOff = "diagnose-off",
+    /// One with all well.
+    DiagnoseGood = "diagnose-good",
+    /// Uninstalling, while the hub works out what to remove.
+    UninstallPlanning = "uninstall-planning",
+    /// What it will do, before it is asked for.
+    UninstallConfirm = "uninstall-confirm",
+    /// The same with nothing to remove.
+    UninstallNothing = "uninstall-nothing",
+    /// Under way.
+    UninstallWorking = "uninstall-working",
+    /// Done, with what is left to do by hand.
+    UninstallDone = "uninstall-done",
+}
+
+impl Scene {
+    /// The scene of this name. One mistyped still opens made-up apps, not the person's own.
+    pub fn named(name: &str) -> Scene {
+        Scene::EVERY.iter().copied().find(|scene| scene.name() == name).unwrap_or(Scene::Main)
+    }
+}
 
 /// An app as a scene has it.
 #[derive(Clone, Copy)]
@@ -442,18 +561,18 @@ fn rows(made: &[Made], absent: &[&str]) -> Vec<Row> {
 }
 
 /// The panel as the scene shows it.
-pub fn shared(scene: &str) -> Shared {
+pub fn shared(scene: Scene) -> Shared {
     let (made, absent): (&[Made], &[&str]) = match scene {
-        "rows-1" => (ROWS_1, &[]),
-        "rows-2" => (ROWS_2, ABSENT),
-        "first-run-looking" => (&[], &[]),
-        "first-run-none" => (&[], ABSENT),
-        "first-run-found" => (FOUND, &[]),
-        "live" => (LIVE, &[]),
-        "quiet" => (QUIET, ABSENT),
-        "many" | "many-details" => (MANY, &[]),
-        "crowded" => (CROWDED, &[]),
-        "uninstalled" => (UNINSTALLED, &["filmcraft", "anicraft"]),
+        Scene::Rows1 => (ROWS_1, &[]),
+        Scene::Rows2 => (ROWS_2, ABSENT),
+        Scene::FirstRunLooking => (&[], &[]),
+        Scene::FirstRunNone => (&[], ABSENT),
+        Scene::FirstRunFound => (FOUND, &[]),
+        Scene::Live => (LIVE, &[]),
+        Scene::Quiet => (QUIET, ABSENT),
+        Scene::Many | Scene::ManyDetails => (MANY, &[]),
+        Scene::Crowded => (CROWDED, &[]),
+        Scene::Uninstalled => (UNINSTALLED, &["filmcraft", "anicraft"]),
         _ => (MAIN, ABSENT),
     };
     let checks = made
@@ -465,10 +584,10 @@ pub fn shared(scene: &str) -> Shared {
         })
         .collect();
     let busy = match scene {
-        "rows-2" => {
+        Scene::Rows2 => {
             Some(Busy { text: tr!("Turning on {name}…", name = "SoundCraft"), doing: tr!("Turning on…"), app: Some("soundcraft".to_string()), step: None })
         }
-        "feedback-working" => Some(Busy {
+        Scene::FeedbackWorking => Some(Busy {
             text: tr!("Turning on {name}…", name = "GridCraft"),
             doing: tr!("Turning on…"),
             app: Some("gridcraft".to_string()),
@@ -477,27 +596,27 @@ pub fn shared(scene: &str) -> Shared {
         _ => None,
     };
     let note = match scene {
-        "feedback-done" => {
+        Scene::FeedbackDone => {
             Some(Note::done(trn!("1 new app is on.", "{n} new apps are on.", 2), trn!("Start a new chat to use it.", "Start a new chat to use them.", 2)))
         }
-        "feedback-client" => Some(Note::done(
+        Scene::FeedbackClient => Some(Note::done(
             trn!("{client} has your app now.", "{client} has your {n} apps now.", 4, client = "Claude Desktop"),
             trn!("Restart {client} to load it.", "Restart {client} to load them.", 4, client = "Claude Desktop"),
         )),
-        "feedback-checked" => Some(Note::done(trn!("The app that is on answers.", "All {n} apps that are on answer.", 4), "")),
-        "feedback-problem" => {
+        Scene::FeedbackChecked => Some(Note::done(trn!("The app that is on answers.", "All {n} apps that are on answer.", 4), "")),
+        Scene::FeedbackProblem => {
             Some(Note::problem(tr!("{name} doesn't answer.", name = "VectorCraft"), &tr!("See what's wrong"), Link::Diagnose("vectorcraft".to_string())))
         }
-        "feedback-copied" => Some(Note::done(tr!("Update command copied."), tr!("Paste it into a terminal, then come back here."))),
+        Scene::FeedbackCopied => Some(Note::done(tr!("Update command copied."), tr!("Paste it into a terminal, then come back here."))),
         _ => None,
     };
-    let newer = !matches!(scene, "readme" | "live" | "first-run-looking" | "first-run-none" | "first-run-found");
+    let newer = !matches!(scene, Scene::Readme | Scene::Live | Scene::FirstRunLooking | Scene::FirstRunNone | Scene::FirstRunFound);
     // The built-in clients, a few of them found and turned on, or none for "clients-none".
     let (found, on): (&[&str], &[&str]) = match scene {
-        "clients-none" => (&[], &[]),
-        "clients-gone" => (&["claude-code"], &["claude-code", "cursor"]),
-        "many" => (&["claude-code", "claude-desktop", "vscode", "codex", "cursor"], &["claude-code", "claude-desktop", "codex", "vscode", "cursor"]),
-        "clients-many" | "clients-hidden" => (
+        Scene::ClientsNone => (&[], &[]),
+        Scene::ClientsGone => (&["claude-code"], &["claude-code", "cursor"]),
+        Scene::Many => (&["claude-code", "claude-desktop", "vscode", "codex", "cursor"], &["claude-code", "claude-desktop", "codex", "vscode", "cursor"]),
+        Scene::ClientsMany | Scene::ClientsHidden => (
             &["claude-code", "claude-desktop", "vscode", "codex", "gemini-cli", "antigravity", "copilot-cli"],
             &["claude-code", "claude-desktop", "vscode", "codex", "antigravity", "copilot-cli", "zed"],
         ),
@@ -512,18 +631,18 @@ pub fn shared(scene: &str) -> Shared {
             enabled: on.contains(&client.id),
             needs_restart: client.needs_restart,
             file: home_as_tilde(&client.settings_file()),
-            unread: (scene == "clients-unread" && client.id == "claude-desktop").then(|| from_home(&client.settings_file())),
+            unread: (scene == Scene::ClientsUnread && client.id == "claude-desktop").then(|| from_home(&client.settings_file())),
         })
         .collect();
     Shared {
         rows: rows(made, absent),
-        loaded: scene != "first-run-looking",
+        loaded: scene != Scene::FirstRunLooking,
         clients,
         note,
         busy,
         checks,
         diagnosis: diagnosis(scene),
-        failure: (scene == "error").then(|| Failure {
+        failure: (scene == Scene::Error).then(|| Failure {
             title: tr!("{name} couldn't turn on.", name = "PhotoCraft").trim_end_matches('.').to_string(),
             text: tr!(
                 "{why}, so its server can't start there. Port {free} is free.",
@@ -542,7 +661,7 @@ pub fn shared(scene: &str) -> Shared {
 }
 
 /// The diagnosis a scene shows: under way, with a problem, or with all well.
-fn diagnosis(scene: &str) -> Option<DiagnosisView> {
+fn diagnosis(scene: Scene) -> Option<DiagnosisView> {
     let check = |topic, name: &str, mark, found: &str, fix| Check { topic, name: name.to_string(), mark, found: found.to_string(), fix };
     let program = |version: &str| check(Topic::Program, "Program", Mark::Ok, version, None);
     let files = |folder: &str| check(Topic::Files, "Files", Mark::Ok, &format!("only {folder}"), None);
@@ -560,8 +679,8 @@ fn diagnosis(scene: &str) -> Option<DiagnosisView> {
         report,
     };
     match scene {
-        "diagnose-checking" => Some(view("photocraft", "PhotoCraft", vec![program("photocraft-cli 0.23.1"), files("C:\\Users\\Public\\Pictures")], None)),
-        "diagnose-problem" => {
+        Scene::DiagnoseChecking => Some(view("photocraft", "PhotoCraft", vec![program("photocraft-cli 0.23.1"), files("C:\\Users\\Public\\Pictures")], None)),
+        Scene::DiagnoseProblem => {
             let mut checks = vec![
                 program("vectorcraft-cli 0.24.1"),
                 files("C:\\Users\\Public\\Documents"),
@@ -571,7 +690,7 @@ fn diagnosis(scene: &str) -> Option<DiagnosisView> {
             checks.extend(clients());
             Some(view("vectorcraft", "VectorCraft", checks, report("VectorCraft")))
         }
-        "diagnose-live" => {
+        Scene::DiagnoseLive => {
             let mut checks = vec![
                 program("figcraft-cli 0.18.1"),
                 check(Topic::App, "App", Mark::Ok, "open, on control port 7705", None),
@@ -584,7 +703,7 @@ fn diagnosis(scene: &str) -> Option<DiagnosisView> {
             view.planned.insert(1, (Topic::App, "App".to_string()));
             Some(view)
         }
-        "diagnose-client" => {
+        Scene::DiagnoseClient => {
             let mut checks = vec![
                 program("wordcraft-cli 0.20.1"),
                 files(r"C:\Users\Public\Documents"),
@@ -595,7 +714,7 @@ fn diagnosis(scene: &str) -> Option<DiagnosisView> {
             checks.push(check(Topic::Client, "Codex", Mark::Warn, "doesn't have it", Some(Fix::TurnOn)));
             Some(view("wordcraft", "WordCraft", checks, report("WordCraft")))
         }
-        "diagnose-off" => {
+        Scene::DiagnoseOff => {
             let checks = vec![
                 program("lightcraft-cli 0.12.0"),
                 check(Topic::Files, "Files", Mark::Ok, "any file you can open", None),
@@ -606,7 +725,7 @@ fn diagnosis(scene: &str) -> Option<DiagnosisView> {
             view.on = false;
             Some(view)
         }
-        "diagnose-good" => {
+        Scene::DiagnoseGood => {
             let mut checks = vec![
                 program("photocraft-cli 0.23.1"),
                 files("C:\\Users\\Public\\Pictures"),
@@ -621,22 +740,22 @@ fn diagnosis(scene: &str) -> Option<DiagnosisView> {
 }
 
 /// What uninstalling would do, as a scene has it.
-fn removal(scene: &str) -> Option<Removal> {
+fn removal(scene: Scene) -> Option<Removal> {
     let summary = match scene {
-        "uninstall-planning" => return None,
-        "uninstall-nothing" => uninstall::Summary { apps: 0, clients: Vec::new(), programs: false, data: false },
+        Scene::UninstallPlanning => return None,
+        Scene::UninstallNothing => uninstall::Summary { apps: 0, clients: Vec::new(), programs: false, data: false },
         _ => uninstall::Summary { apps: 4, clients: vec!["Claude Code", "Claude Desktop", "Codex"], programs: true, data: true },
     };
     Some(Removal { summary, steps: Vec::new() })
 }
 
 /// Uninstalling as a scene shows it: under way, or done.
-fn uninstalling(scene: &str) -> Option<Uninstalling> {
+fn uninstalling(scene: Scene) -> Option<Uninstalling> {
     use uninstall::Stage;
     let stages = vec![Stage::Apps, Stage::Programs, Stage::Data];
     match scene {
-        "uninstall-working" => Some(Uninstalling { apps: 4, stages, stage: Some(Stage::Programs), done: Vec::new(), left_over: None, finished: false }),
-        "uninstall-done" => {
+        Scene::UninstallWorking => Some(Uninstalling { apps: 4, stages, stage: Some(Stage::Programs), done: Vec::new(), left_over: None, finished: false }),
+        Scene::UninstallDone => {
             let done = stages.iter().map(|stage| (*stage, String::new(), Ok(()))).collect();
             let bin = "C:\\Users\\Public\\.crafthub\\bin";
             let left_over =
@@ -648,34 +767,34 @@ fn uninstalling(scene: &str) -> Option<Uninstalling> {
 }
 
 /// What the scene has open: a row's ⋯ menu, the apps that aren't installed, a window.
-pub fn arrange(panel: &mut Panel, ctx: &egui::Context, scene: &str) {
+pub fn arrange(panel: &mut Panel, ctx: &egui::Context, scene: Scene) {
     match scene {
-        "rows-2" => {
+        Scene::Rows2 => {
             panel.tab = Tab::Details;
             ctx.memory_mut(|memory| memory.open_popup(egui::Id::new(("more", "photocraft-menu"))));
         }
-        "absent" => panel.absent_open = true,
-        "languages" | "menu" => ctx.memory_mut(|memory| memory.open_popup(egui::Id::new("hub menu"))),
-        "details" | "many-details" | "crowded" => panel.tab = Tab::Details,
-        "details-states" => {
+        Scene::Absent => panel.absent_open = true,
+        Scene::Menu => ctx.memory_mut(|memory| memory.open_popup(egui::Id::new("hub menu"))),
+        Scene::Details | Scene::ManyDetails | Scene::Crowded => panel.tab = Tab::Details,
+        Scene::DetailsStates => {
             panel.tab = Tab::Details;
             panel.details_show = vec![model::Show::InUse, model::Show::NeedYou];
             ctx.memory_mut(|memory| memory.open_popup(egui::Id::new("details states")));
         }
-        "details-assistants" => {
+        Scene::DetailsAssistants => {
             panel.tab = Tab::Details;
             panel.details_by = vec!["codex".to_string()];
             ctx.memory_mut(|memory| memory.open_popup(egui::Id::new("details assistants")));
         }
-        "app-menu" | "live" => {
+        Scene::AppMenu | Scene::Live => {
             panel.tab = Tab::Details;
             ctx.memory_mut(|memory| memory.open_popup(egui::Id::new(("more", "photocraft"))));
         }
-        "assistant" => {
+        Scene::Assistant => {
             ctx.memory_mut(|memory| memory.open_popup(egui::Id::new(("assistant", "claude-code")).with("menu")));
         }
-        "clients-more" | "clients-none" | "clients-hidden" => ctx.memory_mut(|memory| memory.open_popup(egui::Id::new("add an assistant"))),
-        "files" => {
+        Scene::ClientsMore | Scene::ClientsNone | Scene::ClientsHidden => ctx.memory_mut(|memory| memory.open_popup(egui::Id::new("add an assistant"))),
+        Scene::Files => {
             panel.window = Some(Window::Files(RootEdit {
                 id: "photocraft".to_string(),
                 name: "PhotoCraft".to_string(),
@@ -688,7 +807,7 @@ pub fn arrange(panel: &mut Panel, ctx: &egui::Context, scene: &str) {
                 running: true,
             }))
         }
-        "files-any" => {
+        Scene::FilesAny => {
             panel.window = Some(Window::Files(RootEdit {
                 id: "photocraft".to_string(),
                 name: "PhotoCraft".to_string(),
@@ -701,15 +820,15 @@ pub fn arrange(panel: &mut Panel, ctx: &egui::Context, scene: &str) {
                 running: true,
             }))
         }
-        "app-folders" => {
+        Scene::AppFolders => {
             let folders = vec!["D:\\Portable\\ArtCraft".to_string(), "E:\\Apps".to_string()];
             lock(&panel.shared).app_folders = folders;
             panel.open_app_folders();
         }
-        "app-folders-none" => panel.open_app_folders(),
-        "custom-start" => panel.window = Some(Window::Custom(CustomForm::default())),
-        "custom-chosen" | "custom-refused" => {
-            if scene == "custom-refused" {
+        Scene::AppFoldersNone => panel.open_app_folders(),
+        Scene::CustomStart => panel.window = Some(Window::Custom(CustomForm::default())),
+        Scene::CustomChosen | Scene::CustomRefused => {
+            if scene == Scene::CustomRefused {
                 panel.refused = Some(Failure {
                     title: tr!("{name} couldn't be added.", name = "chromaforge").trim_end_matches('.').to_string(),
                     text: "`C:\\Tools\\Chromaforge\\chromaforge-cli.exe` has no `mcp` command, so the hub can't run it.".to_string(),
@@ -726,8 +845,8 @@ pub fn arrange(panel: &mut Panel, ctx: &egui::Context, scene: &str) {
                 ..CustomForm::default()
             }))
         }
-        "uninstall-confirm" => panel.window = Some(Window::Uninstall),
-        "uninstall-planning" | "uninstall-nothing" => panel.window = Some(Window::Uninstall),
+        Scene::UninstallConfirm => panel.window = Some(Window::Uninstall),
+        Scene::UninstallPlanning | Scene::UninstallNothing => panel.window = Some(Window::Uninstall),
         _ => {}
     }
 }
