@@ -1,6 +1,7 @@
 //! The worker thread: it refreshes what the apps are doing every couple of seconds and runs the
 //! actions the buttons ask for, one at a time, so the window never waits on anything.
 
+use crate::actions::Actions;
 use crate::jobs::{Doing, Job};
 use crate::shared::{Busy, CheckResult, ClientRow, Failure, Link, Note, Row, Shared};
 use crate::text::{and_list, apps, home_as_tilde};
@@ -9,8 +10,9 @@ use crafthub::clients::{self, Snapshot};
 use crafthub::config::{self, Config};
 use crafthub::hub::{self, AddOptions, App, Hub, StateKind};
 use crafthub::sync::lock;
-use crafthub::{catalog, doctor, uninstall};
+use crafthub::uninstall::Stage;
 use eframe::egui;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -44,7 +46,7 @@ impl Failure {
 }
 
 /// Finds out how the apps and the assistants are now, for the window.
-fn refresh(shared: &Mutex<Shared>) {
+pub fn refresh(shared: &Mutex<Shared>) {
     let hub = Hub::load();
     let registered = Snapshot::take(&hub.config);
     // Clients rewrite their settings often: when none can be read this instant, keep what we have.
@@ -92,16 +94,50 @@ fn refresh(shared: &Mutex<Shared>) {
     }
 }
 
-pub fn worker(shared: Arc<Mutex<Shared>>, jobs: Receiver<Job>, ctx: egui::Context) {
-    loop {
-        refresh(&shared);
+pub fn worker(shared: Arc<Mutex<Shared>>, jobs: Receiver<Job>, ctx: egui::Context, hub: &dyn Actions) {
+    let look = || {
+        hub.refresh(&shared);
         ctx.request_repaint();
+    };
+    look();
+    loop {
         match jobs.recv_timeout(Duration::from_secs(2)) {
-            Ok(job) => run(&job, &shared, &ctx),
-            Err(RecvTimeoutError::Timeout) => {}
+            Ok(job) => {
+                if let Err(panic) = catch_unwind(AssertUnwindSafe(|| run(&job, &shared, &ctx, hub))) {
+                    broke(&job, &shared, panic.as_ref());
+                    ctx.request_repaint();
+                }
+                // There is no hub any more: looking at the apps again would make its folder anew.
+                if job == Job::Uninstall {
+                    break;
+                }
+            }
+            // A job looks at the apps itself once it is done.
+            Err(RecvTimeoutError::Timeout) => look(),
             Err(RecvTimeoutError::Disconnected) => break,
         }
     }
+}
+
+/// A fault in the panel or in the hub stopped a job half-way: the window says so, nothing waits
+/// for it any more, and the next job runs.
+fn broke(job: &Job, shared: &Mutex<Shared>, panic: &(dyn std::any::Any + Send)) {
+    let why = panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|why| why.to_string())).unwrap_or_default();
+    let mut state = lock(shared);
+    let said = job.failed(&state.subject(job)).unwrap_or_else(|| tr!("Something went wrong in the hub."));
+    state.over(job);
+    if let Some(uninstalling) = state.uninstalling.as_mut().filter(|_| *job == Job::Uninstall) {
+        // Its window says it.
+        let stage = uninstalling.stage.take().unwrap_or(Stage::Apps);
+        uninstalling.done.push((stage, String::new(), Err(why)));
+        uninstalling.finished = true;
+        return;
+    }
+    if matches!(job, Job::Diagnose(_)) {
+        state.diagnosis = None;
+    }
+    let failure = Failure { title: said.trim_end_matches('.').to_string(), text: why, app: job.about().map(str::to_string), fix: None };
+    state.failed(said, failure);
 }
 
 /// What a job came to: the note that says so, if it has one, or why it couldn't be done.
@@ -109,14 +145,15 @@ type Outcome = Result<Option<Note>, String>;
 
 /// Does a job, and leaves what it came to for the window: a note, and the window that says why when
 /// it couldn't be done, with the fix when it is a port something else has.
-fn run(job: &Job, shared: &Mutex<Shared>, ctx: &egui::Context) {
-    let work = Work { shared, ctx };
+fn run(job: &Job, shared: &Mutex<Shared>, ctx: &egui::Context, hub: &dyn Actions) {
+    let work = Work { shared, ctx, hub };
     let name = lock(shared).subject(job);
     let Some(outcome) = work.carry_out(job, &name) else {
         lock(shared).over(job);
+        ctx.request_repaint();
         return;
     };
-    refresh(shared);
+    hub.refresh(shared);
     let failure = outcome.as_ref().err().map(|why| {
         let said = job.failed(&name).unwrap_or_else(|| why.clone());
         let mut failure = Failure { title: said.trim_end_matches('.').to_string(), text: why.clone(), app: job.about().map(str::to_string), fix: None };
@@ -128,9 +165,7 @@ fn run(job: &Job, shared: &Mutex<Shared>, ctx: &egui::Context) {
     let mut state = lock(shared);
     state.over(job);
     if let Some((said, failure)) = failure {
-        state.note = Some(Note::problem(said, &tr!("See why"), Link::Error));
-        state.last_failure = Some(failure.clone());
-        state.failure = Some(failure);
+        state.failed(said, failure);
     } else if let Ok(Some(note)) = outcome {
         state.note = Some(note);
     }
@@ -159,6 +194,7 @@ fn keep(choose: impl FnOnce(&mut Config)) -> Outcome {
 struct Work<'a> {
     shared: &'a Mutex<Shared>,
     ctx: &'a egui::Context,
+    hub: &'a dyn Actions,
 }
 
 impl Work<'_> {
@@ -166,53 +202,66 @@ impl Work<'_> {
     /// about it.
     fn carry_out(&self, job: &Job, name: &str) -> Option<Outcome> {
         Some(match job {
-            Job::Add(id) | Job::TurnOn(id) => self.on_app(job, name, || hub::turn_on(id), || Note::done(tr!("{name} is on.", name = name), start_a_chat(1))),
-            Job::TurnOff(id) => self.on_app(job, name, || hub::turn_off(id), || Note::done(tr!("{name} is off.", name = name), "")),
-            Job::Restart(id) => self.on_app(job, name, || hub::restart(id), || Note::done(tr!("{name} restarted.", name = name), "")),
-            Job::Remove(id) => self.on_app(job, name, || hub::remove(id), || Note::done(tr!("{name} is out of the hub.", name = name), "")),
+            Job::Add(id) | Job::TurnOn(id) => {
+                self.on_app(job, name, || self.hub.turn_on(id), || Note::done(tr!("{name} is on.", name = name), start_a_chat(1)))
+            }
+            Job::TurnOff(id) => self.on_app(job, name, || self.hub.turn_off(id), || Note::done(tr!("{name} is off.", name = name), "")),
+            Job::Restart(id) => self.on_app(job, name, || self.hub.restart(id), || Note::done(tr!("{name} restarted.", name = name), "")),
+            Job::Remove(id) => self.on_app(job, name, || self.hub.remove(id), || Note::done(tr!("{name} is out of the hub.", name = name), "")),
             Job::CloseLibrary(id) => {
                 let done = || Note::done(tr!("{name} released its library.", name = name), tr!("The desktop app can open it now."));
-                self.on_app(job, name, || hub::close_library(id), done)
+                self.on_app(job, name, || self.hub.close_library(id), done)
             }
             Job::SetPort(id, port) => {
                 let done = || Note::done(tr!("{name} is on port {port} now.", name = name, port = port), tr!("Open chats follow it by themselves."));
-                self.on_app(job, name, || hub::set_port(id, *port), done)
+                self.on_app(job, name, || self.hub.set_port(id, *port), done)
             }
             Job::MoveAndTurnOn(id, port) => {
                 let turn_on = || {
-                    hub::set_port(id, *port)?;
+                    self.hub.set_port(id, *port)?;
                     self.says(&Job::TurnOn(id.clone()), Some(id), name, None);
-                    hub::turn_on(id)
+                    self.hub.turn_on(id)
                 };
                 self.on_app(job, name, turn_on, || Note::done(tr!("{name} is on, on port {port}.", name = name, port = port), start_a_chat(1)))
             }
             Job::SetRoots(id, folders, save) => {
-                self.on_app(job, name, || hub::set_roots(id, folders, save.as_deref()), || files_note(name, folders, save.as_deref()))
+                self.on_app(job, name, || self.hub.set_roots(id, folders, save.as_deref()), || files_note(name, folders, save.as_deref()))
             }
             Job::AddCustom { id, options } => self.add_custom(job, id, options),
-            Job::SetUpNew => self
-                .on_each(job, hub::turn_on, |n| Note::done(if n == 1 { tr!("1 new app is on.") } else { tr!("{n} new apps are on.", n = n) }, start_a_chat(n))),
-            Job::AllOn => self.on_each(job, hub::turn_on, |n| match n {
-                0 => Note::plain(tr!("There is no app to turn on yet."), tr!("Add one first.")),
-                1 => Note::done(tr!("1 app is on."), start_a_chat(1)),
-                n => Note::done(tr!("{n} apps are on.", n = n), start_a_chat(n)),
-            }),
-            Job::AllOff => self.on_each(job, hub::turn_off, |n| match n {
-                0 => Note::plain(tr!("No app was on."), ""),
-                1 => Note::done(tr!("1 app is off."), ""),
-                n => Note::done(tr!("{n} apps are off.", n = n), ""),
-            }),
+            Job::SetUpNew => self.on_each(
+                job,
+                |id| self.hub.turn_on(id),
+                |n| Note::done(if n == 1 { tr!("1 new app is on.") } else { tr!("{n} new apps are on.", n = n) }, start_a_chat(n)),
+            ),
+            Job::AllOn => self.on_each(
+                job,
+                |id| self.hub.turn_on(id),
+                |n| match n {
+                    0 => Note::plain(tr!("There is no app to turn on yet."), tr!("Add one first.")),
+                    1 => Note::done(tr!("1 app is on."), start_a_chat(1)),
+                    n => Note::done(tr!("{n} apps are on.", n = n), start_a_chat(n)),
+                },
+            ),
+            Job::AllOff => self.on_each(
+                job,
+                |id| self.hub.turn_off(id),
+                |n| match n {
+                    0 => Note::plain(tr!("No app was on."), ""),
+                    1 => Note::done(tr!("1 app is off."), ""),
+                    n => Note::done(tr!("{n} apps are off.", n = n), ""),
+                },
+            ),
             Job::CheckAll => Ok(Some(self.check_all(job))),
             Job::UpdateCatalog => {
                 self.says(job, None, name, None);
-                catalog::update().map(|n| Some(Note::done(tr!("The list of apps is up to date."), tr!("It has {n} apps.", n = n))))
+                self.hub.update_catalog().map(|n| Some(Note::done(tr!("The list of apps is up to date."), tr!("It has {n} apps.", n = n))))
             }
             Job::LookAgain => Ok(Some(self.look_again(job))),
             Job::SetAppFolders(folders) => self.look_in(job, folders),
             Job::SetClient(id, true) => self.fill_client(job, id, name),
             Job::SetClient(id, false) => {
                 self.says(job, None, name, None);
-                hub::disable_client(id).map(|()| Some(Note::done(tr!("{client} no longer has your apps.", client = name), "")))
+                self.hub.disable_client(id).map(|()| Some(Note::done(tr!("{client} no longer has your apps.", client = name), "")))
             }
             Job::SetLanguage(code) => keep(|config| config.language = Some(code.clone())),
             Job::SetTheme(theme) => keep(|config| config.theme = theme.clone()),
@@ -239,7 +288,13 @@ impl Work<'_> {
     /// it is about.
     fn says(&self, job: &Job, app: Option<&str>, name: &str, step: Option<(usize, usize)>) {
         let Some(Doing { status, row }) = job.doing(name) else { return };
-        lock(self.shared).busy = Some(Busy { text: status, doing: row, app: app.map(str::to_string), step });
+        let mut shared = lock(self.shared);
+        // What a check found about it may not be so any more.
+        if let Some(app) = app {
+            shared.checks.remove(app);
+        }
+        shared.busy = Some(Busy { text: status, doing: row, app: app.map(str::to_string), step });
+        drop(shared);
         self.ctx.request_repaint();
     }
 
@@ -275,8 +330,8 @@ impl Work<'_> {
 
     fn add_custom(&self, job: &Job, id: &str, options: &AddOptions) -> Outcome {
         self.says(job, None, id, None);
-        let app = hub::add(id, options.clone())?;
-        hub::turn_on(&app.id)?;
+        let app = self.hub.add(id, options.clone())?;
+        self.hub.turn_on(&app.id)?;
         Ok(Some(Note::done(tr!("{name} is on, on port {port}.", name = app.name, port = app.port), start_a_chat(1))))
     }
 
@@ -287,7 +342,7 @@ impl Work<'_> {
         for (index, id) in ids.iter().enumerate() {
             self.says(job, Some(id), &self.name(id), step(index, ids.len()));
             let started = Instant::now();
-            let result = match hub::check(id) {
+            let result = match self.hub.check(id) {
                 Ok(ok) => {
                     let short = tr!("{tools} tools, {ms} ms", tools = ok.tools, ms = ok.millis);
                     let text = tr!("{tools} tools in {ms} ms", tools = ok.tools, ms = ok.millis);
@@ -313,8 +368,8 @@ impl Work<'_> {
     fn look_again(&self, job: &Job) -> Note {
         self.says(job, None, "", None);
         // The launcher's newest list first, in case an app joined it; offline, the one there is.
-        let _ = catalog::update();
-        refresh(self.shared);
+        let _ = self.hub.update_catalog();
+        self.hub.refresh(self.shared);
         let found = lock(self.shared).rows.iter().filter(|row| model::present(row)).count();
         match found {
             0 => Note::plain(tr!("No ArtCraft app found yet."), tr!("Install one with the ArtCraft launcher, then look again.")),
@@ -324,7 +379,7 @@ impl Work<'_> {
 
     fn look_in(&self, job: &Job, folders: &[String]) -> Outcome {
         self.says(job, None, "", None);
-        let found = hub::set_app_folders(folders)?;
+        let found = self.hub.set_app_folders(folders)?;
         Ok(Some(match found.as_slice() {
             _ if folders.is_empty() => Note::done(tr!("The hub looks for apps where they are installed."), ""),
             [] => Note::plain(
@@ -338,7 +393,7 @@ impl Work<'_> {
     /// Adds the apps that are on to an assistant.
     fn fill_client(&self, job: &Job, id: &'static str, client: &str) -> Outcome {
         self.says(job, None, client, None);
-        let apps = hub::enable_client(id)?.len();
+        let apps = self.hub.enable_client(id)?;
         let restart = clients::get(id).is_some_and(|client| client.needs_restart);
         Ok(Some(match (apps, restart) {
             (0, _) => Note::done(tr!("{client} is on.", client = client), tr!("Turn an app on to add it there.")),
@@ -362,7 +417,7 @@ impl Work<'_> {
             (view.name, view.on) = (name.to_string(), on);
         }
         self.says(job, Some(id), name, None);
-        let found = doctor::diagnose(id, |checks| {
+        let found = self.hub.diagnose(id, &mut |checks| {
             if let Some(view) = lock(self.shared).diagnosis.as_mut().filter(|view| view.id == id) {
                 view.checks = checks.to_vec();
             }
@@ -378,13 +433,12 @@ impl Work<'_> {
     /// there is no hub any more.
     fn uninstall(&self, job: &Job) {
         self.says(job, None, "", None);
-        let done = uninstall::run_with(|stage| {
+        let (done, left_over) = self.hub.uninstall(&mut |stage| {
             if let Some(uninstalling) = lock(self.shared).uninstalling.as_mut() {
                 uninstalling.stage = Some(stage);
             }
             self.ctx.request_repaint();
         });
-        let left_over = uninstall::left_over();
         let mut state = lock(self.shared);
         if let Some(uninstalling) = state.uninstalling.as_mut() {
             (uninstalling.done, uninstalling.left_over, uninstalling.stage, uninstalling.finished) = (done, left_over, None, true);
@@ -419,10 +473,14 @@ fn names(names: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::actions::{Removed, ThisHub};
     use crate::demo;
     use crate::shared::{DiagnosisView, Tone};
+    use crafthub::control::CheckOk;
+    use crafthub::doctor::{Check, Diagnosis};
     use crafthub::paths;
     use std::ffi::OsStr;
+    use std::sync::mpsc;
 
     /// Runs `check` in a test program of its own with a hub folder of its own, where no AI client
     /// is enabled and Claude Code's settings are elsewhere: what the jobs do stays in that folder,
@@ -449,9 +507,106 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    /// A hub that touches nothing: it writes down what it is asked for, and does it, fails at it or
+    /// breaks as the test says.
+    #[derive(Default)]
+    struct PretendHub {
+        asked: Mutex<Vec<String>>,
+        fails: Vec<&'static str>,
+        breaks: Vec<&'static str>,
+    }
+
+    impl PretendHub {
+        fn does(&self, what: String) -> Result<(), String> {
+            lock(&self.asked).push(what.clone());
+            assert!(!self.breaks.contains(&what.as_str()), "a fault in {what}");
+            if self.fails.contains(&what.as_str()) {
+                return Err(format!("{what} failed"));
+            }
+            Ok(())
+        }
+
+        /// What it was asked for so far.
+        fn asked(&self) -> Vec<String> {
+            std::mem::take(&mut lock(&self.asked))
+        }
+    }
+
+    impl Actions for PretendHub {
+        fn refresh(&self, _: &Mutex<Shared>) {
+            let _ = self.does("refresh".into());
+        }
+        fn turn_on(&self, id: &str) -> Result<(), String> {
+            self.does(format!("turn on {id}"))
+        }
+        fn turn_off(&self, id: &str) -> Result<(), String> {
+            self.does(format!("turn off {id}"))
+        }
+        fn restart(&self, id: &str) -> Result<(), String> {
+            self.does(format!("restart {id}"))
+        }
+        fn remove(&self, id: &str) -> Result<(), String> {
+            self.does(format!("remove {id}"))
+        }
+        fn close_library(&self, id: &str) -> Result<(), String> {
+            self.does(format!("close library {id}"))
+        }
+        fn set_port(&self, id: &str, port: u16) -> Result<(), String> {
+            self.does(format!("port {id} {port}"))
+        }
+        fn set_roots(&self, id: &str, folders: &[String], save: Option<&str>) -> Result<(), String> {
+            self.does(format!("roots {id} {folders:?} {save:?}"))
+        }
+        fn add(&self, id: &str, options: AddOptions) -> Result<App, String> {
+            self.does(format!("add {id}"))?;
+            let mut app = demo::shared("main").rows.remove(0).app;
+            (app.id, app.name, app.port) = (id.to_string(), options.name.unwrap_or_default(), 7850);
+            Ok(app)
+        }
+        fn check(&self, id: &str) -> Result<CheckOk, String> {
+            self.does(format!("check {id}"))?;
+            Ok(CheckOk { tools: 24, names: Vec::new(), millis: 180, server: String::new() })
+        }
+        fn enable_client(&self, id: &str) -> Result<usize, String> {
+            self.does(format!("enable {id}")).map(|()| 3)
+        }
+        fn disable_client(&self, id: &str) -> Result<(), String> {
+            self.does(format!("disable {id}"))
+        }
+        fn update_catalog(&self) -> Result<usize, String> {
+            self.does("update catalog".into()).map(|()| 20)
+        }
+        fn set_app_folders(&self, folders: &[String]) -> Result<Vec<String>, String> {
+            self.does(format!("folders {folders:?}")).map(|()| vec!["PhotoCraft".into(), "FigCraft".into()])
+        }
+        fn diagnose(&self, id: &str, _: &mut dyn FnMut(&[Check])) -> Diagnosis {
+            let _ = self.does(format!("diagnose {id}"));
+            Diagnosis { checks: Vec::new(), report: format!("the report of {id}") }
+        }
+        fn uninstall(&self, progress: &mut dyn FnMut(Stage)) -> (Vec<Removed>, Option<String>) {
+            progress(Stage::Programs);
+            let _ = self.does("uninstall".into());
+            (Vec::new(), None)
+        }
+    }
+
+    /// The worker at these jobs, asked for one after the other, until there are no more.
+    fn worked(hub: &PretendHub, shared: Shared, jobs: &[Job]) -> Shared {
+        let shared = Arc::new(Mutex::new(shared));
+        let (send, queue) = mpsc::channel();
+        for job in jobs {
+            lock(&shared).ask(job.clone());
+            send.send(job.clone()).unwrap();
+        }
+        drop(send);
+        worker(shared.clone(), queue, egui::Context::default(), hub);
+        let mut now = lock(&shared);
+        std::mem::take(&mut *now)
+    }
+
     /// Runs `job` as the panel's worker does, on `shared`.
     fn done(job: Job, shared: &Mutex<Shared>) {
-        run(&job, shared, &egui::Context::default());
+        run(&job, shared, &egui::Context::default(), &ThisHub);
     }
 
     /// A scene's apps, under ids no catalog has: the jobs fail on them as on an app the hub doesn't
@@ -468,6 +623,159 @@ mod tests {
         let state = lock(shared);
         let note = state.note.as_ref().expect("a note");
         (note.tone, note.text.clone(), note.next.clone())
+    }
+
+    #[test]
+    fn each_job_does_its_work_and_says_what_it_came_to() {
+        let folder = || "D:\\Photos".to_string();
+        let named = |name: &str| AddOptions { name: Some(name.into()), ..Default::default() };
+        let id = || "photocraft".to_string();
+        let cases = [
+            (Job::Add(id()), "turn on photocraft", "PhotoCraft is on.", "Start a new chat to use it.", "PhotoCraft couldn't turn on"),
+            (Job::TurnOff(id()), "turn off photocraft", "PhotoCraft is off.", "", "PhotoCraft couldn't turn off"),
+            (Job::Restart(id()), "restart photocraft", "PhotoCraft restarted.", "", "PhotoCraft couldn't restart"),
+            (Job::Remove(id()), "remove photocraft", "PhotoCraft is out of the hub.", "", "PhotoCraft couldn't be removed"),
+            (
+                Job::CloseLibrary(id()),
+                "close library photocraft",
+                "PhotoCraft released its library.",
+                "The desktop app can open it now.",
+                "PhotoCraft couldn't release its library",
+            ),
+            (
+                Job::SetPort(id(), 7900),
+                "port photocraft 7900",
+                "PhotoCraft is on port 7900 now.",
+                "Open chats follow it by themselves.",
+                "PhotoCraft couldn't move to port 7900",
+            ),
+            (
+                Job::SetRoots(id(), vec![folder()], None),
+                r#"roots photocraft ["D:\\Photos"] None"#,
+                "PhotoCraft may use only D:\\Photos.",
+                "",
+                "The files PhotoCraft may use couldn't be changed",
+            ),
+            (
+                Job::AddCustom { id: "fork".into(), options: named("My Fork") },
+                "add fork",
+                "My Fork is on, on port 7850.",
+                "Start a new chat to use it.",
+                "fork couldn't be added",
+            ),
+            (
+                Job::SetClient("codex", true),
+                "enable codex",
+                "Codex has your 3 apps now.",
+                "Restart Codex to load them.",
+                "Your apps couldn't be added to Codex",
+            ),
+            (Job::SetClient("codex", false), "disable codex", "Codex no longer has your apps.", "", "Your apps couldn't be taken out of Codex"),
+            (Job::UpdateCatalog, "update catalog", "The list of apps is up to date.", "It has 20 apps.", "The list of apps couldn't be fetched"),
+            (Job::SetAppFolders(vec![folder()]), r#"folders ["D:\\Photos"]"#, "Found PhotoCraft and FigCraft there.", "", "The folders couldn't be kept"),
+        ];
+        for (job, asks, text, next, failed) in cases {
+            let hub = PretendHub::default();
+            let shared = worked(&hub, demo::shared("main"), std::slice::from_ref(&job));
+            assert_eq!(hub.asked().get(1).map(String::as_str), Some(asks), "{job:?}");
+            let note = shared.note.expect("a note");
+            assert_eq!((note.tone, note.text.as_str(), note.next.as_str()), (Tone::Done, text, next), "{job:?}");
+            assert!(shared.failure.is_none() && shared.busy.is_none() && shared.asked.is_empty(), "{job:?}");
+
+            // A turn on that fails looks for the port's owner in the hub's settings: that is another test's.
+            if job.turns_on() {
+                continue;
+            }
+            let hub = PretendHub { fails: vec![asks], ..Default::default() };
+            let shared = worked(&hub, demo::shared("main"), std::slice::from_ref(&job));
+            let failure = shared.failure.expect("the window");
+            assert_eq!((failure.title.as_str(), failure.text), (failed, format!("{asks} failed")), "{job:?}");
+            assert!(shared.note.is_some_and(|note| note.tone == Tone::Problem) && shared.busy.is_none(), "{job:?}");
+        }
+    }
+
+    #[test]
+    fn a_job_on_every_app_goes_on_when_one_fails() {
+        let on = |shared: &Shared| -> Vec<String> { shared.rows.iter().filter(|row| row.state.is_on()).map(|row| row.app.id.clone()).collect() };
+        let shared = demo::shared("main");
+        let ids = on(&shared);
+        let hub = PretendHub { fails: vec!["turn off figcraft"], ..Default::default() };
+        let shared = worked(&hub, shared, &[Job::AllOff]);
+        let asked: Vec<String> = hub.asked().into_iter().filter(|what| what != "refresh").collect();
+        assert_eq!(asked, ids.iter().map(|id| format!("turn off {id}")).collect::<Vec<_>>());
+        let failure = shared.failure.expect("the window");
+        assert_eq!((failure.title.as_str(), failure.text.as_str()), ("Not every app could turn off", "FigCraft: turn off figcraft failed"));
+
+        // The port first, then on; when the port can't be changed, it isn't turned on elsewhere.
+        let hub = PretendHub::default();
+        let shared = worked(&hub, demo::shared("main"), &[Job::MoveAndTurnOn("photocraft".into(), 7900)]);
+        assert_eq!(hub.asked(), ["refresh", "port photocraft 7900", "turn on photocraft", "refresh"]);
+        assert_eq!(shared.note.expect("a note").text, "PhotoCraft is on, on port 7900.");
+    }
+
+    /// A refresh asks every app's server how it is, which a silent port makes slow: a job is
+    /// followed by one, and the next job doesn't wait for another.
+    #[test]
+    fn the_apps_are_looked_at_once_after_each_job() {
+        let hub = PretendHub::default();
+        worked(&hub, demo::shared("main"), &[Job::Restart("photocraft".into()), Job::Restart("figcraft".into())]);
+        assert_eq!(hub.asked(), ["refresh", "restart photocraft", "refresh", "restart figcraft", "refresh"]);
+    }
+
+    /// What was found out about an app isn't so any more once something is done to it.
+    #[test]
+    fn a_job_on_an_app_forgets_its_last_check() {
+        let checked = || {
+            let mut shared = demo::shared("main");
+            for id in ["photocraft", "figcraft"] {
+                let check = CheckResult { ok: false, short: "no answer in 30 s".into(), text: String::new(), at: Instant::now() };
+                shared.checks.insert(id.into(), check);
+            }
+            shared
+        };
+        let left = |shared: &Shared| shared.checks.keys().cloned().collect::<Vec<_>>();
+        assert_eq!(left(&worked(&PretendHub::default(), checked(), &[Job::Restart("photocraft".into())])), ["figcraft"]);
+        assert!(left(&worked(&PretendHub::default(), checked(), &[Job::AllOff])).is_empty());
+    }
+
+    #[test]
+    fn a_fault_in_a_job_is_said_and_the_next_one_runs() {
+        let hub = PretendHub { breaks: vec!["restart photocraft", "diagnose photocraft"], ..Default::default() };
+        let broken = Job::Restart("photocraft".into());
+        let shared = worked(&hub, demo::shared("main"), std::slice::from_ref(&broken));
+        assert!(shared.busy.is_none() && shared.asked.is_empty(), "nothing waits for it");
+        let failure = shared.failure.expect("the window");
+        assert_eq!((failure.title.as_str(), failure.text.as_str()), ("PhotoCraft couldn't restart", "a fault in restart photocraft"));
+        let shared = worked(&hub, demo::shared("main"), &[broken, Job::Restart("figcraft".into())]);
+        assert_eq!(shared.note.expect("a note").text, "FigCraft restarted.");
+
+        // A diagnosis isn't left checking for ever.
+        let mut shared = demo::shared("main");
+        shared.diagnosis =
+            Some(DiagnosisView { id: "photocraft".into(), name: "PhotoCraft".into(), on: true, planned: Vec::new(), checks: Vec::new(), report: None });
+        let shared = worked(&hub, shared, &[Job::Diagnose("photocraft".into())]);
+        assert!(shared.diagnosis.is_none());
+        assert_eq!(shared.failure.expect("the window").title, "Something went wrong in the hub");
+    }
+
+    /// Once the hub is uninstalled, the worker leaves it: looking at the apps would make its folder
+    /// again. And its window doesn't say it is under way for ever, whatever happens.
+    #[test]
+    fn nothing_is_looked_at_after_uninstalling() {
+        let uninstalling = || {
+            let mut shared = demo::shared("uninstall-working");
+            shared.busy = None;
+            shared
+        };
+        let jobs = [Job::Uninstall, Job::Restart("photocraft".into())];
+        let hub = PretendHub::default();
+        let shared = worked(&hub, uninstalling(), &jobs);
+        assert_eq!(hub.asked(), ["refresh", "uninstall"]);
+        assert!(shared.uninstalling.is_some_and(|it| it.finished && it.done.is_empty()));
+        let hub = PretendHub { breaks: vec!["uninstall"], ..Default::default() };
+        let left = worked(&hub, uninstalling(), &jobs).uninstalling.expect("its window");
+        assert!(left.finished && left.stage.is_none());
+        assert_eq!(left.done, [(Stage::Programs, String::new(), Err("a fault in uninstall".to_string()))]);
     }
 
     #[test]

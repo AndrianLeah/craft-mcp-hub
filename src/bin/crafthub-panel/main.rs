@@ -20,6 +20,7 @@ macro_rules! tr {
     };
 }
 
+mod actions;
 mod app;
 mod band;
 mod demo;

@@ -1,5 +1,6 @@
 //! The panel itself: what it keeps from one frame to the next, and how a frame is put together.
 
+use crate::actions::ThisHub;
 use crate::jobs::Job;
 use crate::model::{self, Card, Overview};
 use crate::shared::{Busy, CheckResult, ClientRow, Note, Row, Shared};
@@ -140,7 +141,7 @@ impl Panel {
         let (mut panel, queue) = Panel::with(&cc.egui_ctx, scene.as_deref());
         if scene.is_none() {
             let (for_worker, ctx) = (panel.shared.clone(), cc.egui_ctx.clone());
-            thread::spawn(move || worker(for_worker, queue, ctx));
+            thread::spawn(move || worker(for_worker, queue, ctx, &ThisHub));
             // Whether a newer hub is out: asked in the background, at most once a day.
             let (for_check, ctx) = (panel.shared.clone(), cc.egui_ctx.clone());
             thread::spawn(move || {

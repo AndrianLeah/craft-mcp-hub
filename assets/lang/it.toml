@@ -206,6 +206,7 @@ name = "Italiano"
 "{client} no longer has your apps." = "{client} non ha più le tue app."
 "Your apps couldn't be taken out of {client}." = "Non è stato possibile togliere le tue app da {client}."
 "See why" = "Vedi perché"
+"Something went wrong in the hub." = "Qualcosa è andato storto nell'hub."
 "Uninstalling Craft MCP Hub…" = "Disinstallo Craft MCP Hub…"
 
 # ---------------------------------------------------------------- Diagnose

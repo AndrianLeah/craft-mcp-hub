@@ -1,6 +1,7 @@
 //! What the worker and the window share: the apps and the assistants as the worker last found them,
 //! what it is doing, and what the last action came to.
 
+use crate::actions::Removed;
 use crate::jobs::{Doing, Job};
 use crafthub::config::LIVE_SUFFIX;
 use crafthub::doctor::{Check, Topic};
@@ -68,7 +69,7 @@ pub struct Uninstalling {
     pub stages: Vec<uninstall::Stage>,
     pub stage: Option<uninstall::Stage>,
     /// What was done, step by step, once it is over.
-    pub done: Vec<(uninstall::Stage, String, Result<(), String>)>,
+    pub done: Vec<Removed>,
     /// What is left to do by hand.
     pub left_over: Option<String>,
     pub finished: bool,
@@ -183,6 +184,13 @@ impl Shared {
     pub fn over(&mut self, job: &Job) {
         self.asked.retain(|asked| asked != job);
         self.busy = self.next();
+    }
+
+    /// A job couldn't be done: a note says so, and the window that says why opens.
+    pub fn failed(&mut self, said: String, failure: Failure) {
+        self.note = Some(Note::problem(said, &tr!("See why"), Link::Error));
+        self.last_failure = Some(failure.clone());
+        self.failure = Some(failure);
     }
 
     /// What the first job asked for is about to do.
