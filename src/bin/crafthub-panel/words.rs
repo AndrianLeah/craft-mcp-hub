@@ -253,6 +253,9 @@ fn problem(problem: &Problem) -> String {
         Problem::LiveId(id) => {
             tr!("`{id}` can't be an app id: names ending in {suffix} are for the apps' live servers.", id = id, suffix = LIVE_SUFFIX)
         }
+        Problem::NoEngine { tool } => {
+            tr!("{tool}'s help lists no `mcp` command, so it can't run as an MCP engine. Is it the app's command-line tool?", tool = tool)
+        }
         Problem::OwnProfile { id } => tr!(
             "The hub knows how to start {id}, so it can't be started like another app. A build of your own is added under an id of its own, such as my-{id}.",
             id = id
@@ -536,6 +539,7 @@ mod tests {
             Problem::NotInstalled { app: app() },
             Problem::BadId(owned("X Y")),
             Problem::LiveId(owned("x-live")),
+            Problem::NoEngine { tool: owned("figcraft.exe") },
             Problem::OwnProfile { id: id() },
             Problem::NoPort { id: id() },
             Problem::NoClient,

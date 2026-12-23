@@ -7,7 +7,7 @@
 use crate::app::{Panel, Tab};
 use crate::forms::{CustomForm, RootEdit};
 use crate::jobs::Job;
-use crate::shared::{Busy, CheckResult, ClientRow, DiagnosisView, Failure, Link, Note, Removal, Row, Shared, Uninstalling};
+use crate::shared::{Busy, CheckResult, ClientRow, DiagnosisView, Link, Note, Removal, Row, Shared, Uninstalling};
 use crate::text::{from_home, home_as_tilde};
 use crate::widgets::Menu;
 use crate::windows::Window;
@@ -16,7 +16,7 @@ use crate::{model, words};
 use crafthub::config::{AppConfig, Config, LiveConfig};
 use crafthub::control::{CheckError, Status, Stranger};
 use crafthub::doctor::{Check, Fix, Found, Mark, Topic};
-use crafthub::hub::{self, AppState, Hub, PortConflict, Problem, StateKind, StateTip};
+use crafthub::hub::{self, AddOptions, AppState, Hub, PortConflict, Problem, StateKind, StateTip};
 use crafthub::profiles::Start;
 use crafthub::sync::lock;
 use crafthub::uninstall;
@@ -815,14 +815,9 @@ pub fn arrange(panel: &mut Panel, ctx: &egui::Context, scene: Scene) {
         Scene::CustomStart => panel.window = Some(Window::Custom(CustomForm::default())),
         Scene::CustomChosen | Scene::CustomRefused => {
             if scene == Scene::CustomRefused {
-                panel.refused = Some(Failure {
-                    title: tr!("{name} couldn't be added.", name = "Chromaforge").trim_end_matches('.').to_string(),
-                    text: "`C:\\Tools\\Chromaforge\\chromaforge-cli.exe` has no `mcp` command, so the hub can't run it.".to_string(),
-                    in_part: false,
-                    app: None,
-                    fix: None,
-                    job: None,
-                });
+                let job = Job::AddCustom { id: "chromaforge".to_string(), options: AddOptions::default() };
+                let why = Problem::NoEngine { tool: "chromaforge-cli.exe".to_string() };
+                panel.refused = Some(Wrong::One(why.into()).told(&job, "Chromaforge", || 7811).1);
             }
             panel.window = Some(Window::Custom(CustomForm {
                 cli: "C:\\Tools\\Chromaforge\\chromaforge-cli.exe".to_string(),

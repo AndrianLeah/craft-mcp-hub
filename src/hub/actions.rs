@@ -133,7 +133,10 @@ pub(super) fn prepare(hub: &Hub, id: &str, options: &AddOptions) -> Result<Prepa
     if started_as_saved(builtin, custom) {
         let profile = match &options.like {
             Some(like) => hub.builtin(like).filter(|p| !p.probe).ok_or_else(|| format!("`{like}` has no verified profile to copy."))?.clone(),
-            None => profiles::probe(&cli)?,
+            None => profiles::probe(&cli).ok_or_else(|| {
+                let program = cli.first().map(Path::new);
+                Problem::NoEngine { tool: program.map(paths::file_name).unwrap_or_default() }
+            })?,
         };
         start = Some(Start::of(&profile));
         if profile.library {

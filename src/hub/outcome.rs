@@ -49,6 +49,10 @@ pub enum Problem {
     BadId(String),
     /// An app can't have an id that a live server would have.
     LiveId(String),
+    /// This tool's help names no `mcp` command: the hub can't start it.
+    NoEngine {
+        tool: String,
+    },
     /// The hub knows how to start this app, so it isn't started like another.
     OwnProfile {
         id: String,
@@ -104,7 +108,7 @@ pub enum Problem {
     },
     /// The hub's settings couldn't be changed.
     Settings(SettingsError),
-    /// In the words of what failed: a download, the app's tool.
+    /// In the words of what failed: a download, a client's settings.
     Other(String),
 }
 
@@ -121,6 +125,9 @@ impl fmt::Display for Problem {
                 f,
                 "`{id}` can't be an app id: names ending in {LIVE_SUFFIX} are for the apps' live servers (`crafthub on <app>{LIVE_SUFFIX}`)."
             ),
+            Problem::NoEngine { tool } => {
+                write!(f, "{tool}'s help lists no `mcp` command, so it can't run as an MCP engine. Is it the app's command-line tool?")
+            }
             Problem::OwnProfile { id } => write!(
                 f,
                 "The hub knows how to start {id}, so it can't be started like another app. A build of your own is added under an id of its own: `crafthub add my-{id} --cli <path> --like {id}`."
@@ -251,6 +258,10 @@ mod tests {
             "figcraft is removed from the hub, but it may still be in these clients:\nCodex: read-only\nCursor: gone"
         );
         let two = said(Some(Done::Changed), vec![engine(), Problem::NoServer(StartError::PortUsed { port: 7805, by: Stranger::Program })]);
+        assert_eq!(
+            Problem::NoEngine { tool: "git.exe".to_string() }.to_string(),
+            "git.exe's help lists no `mcp` command, so it can't run as an MCP engine. Is it the app's command-line tool?"
+        );
         assert_eq!(two, "The server is up, but the FigCraft engine does not start: no licence\nport 7805 is already used by another program");
     }
 }
