@@ -3,14 +3,22 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/AndrianLeah/craft-mcp-hub/main/install.sh | sh
 #
-# The programs go to ~/.local/bin (set CRAFTHUB_INSTALL_DIR for another folder). On macOS the control
-# panel is also installed as the app "Craft MCP Hub" in /Applications (or ~/Applications), where
-# Launchpad and Spotlight find it, and the programs in that folder point into it. On Linux it gets an
-# entry in the desktop's app menu, with its icon, in ~/.local/share.
+# The programs go to ~/.local/bin (set CRAFTHUB_INSTALL_DIR for another folder, which an update finds
+# by itself). On macOS the control panel is also installed as the app "Craft MCP Hub" in /Applications
+# (or ~/Applications), where Launchpad and Spotlight find it, and the programs in that folder point
+# into it. On Linux it gets an entry in the desktop's app menu, with its icon, in ~/.local/share.
 set -eu
 
 REPO="AndrianLeah/craft-mcp-hub"
-BIN_DIR="${CRAFTHUB_INSTALL_DIR:-$HOME/.local/bin}"
+HUB_DIR="${CRAFTHUB_HOME:-$HOME/.crafthub}"
+
+# An update goes where the programs are: a folder of one's choice was noted as they were put there.
+BIN_DIR="${CRAFTHUB_INSTALL_DIR:-}"
+if [ -z "$BIN_DIR" ] && [ -f "$HUB_DIR/install-dir" ]; then
+  BIN_DIR=$(cat "$HUB_DIR/install-dir")
+  [ -d "$BIN_DIR" ] || BIN_DIR=
+fi
+BIN_DIR="${BIN_DIR:-$HOME/.local/bin}"
 
 case "$(uname -s)" in
   Darwin) os=macos ;;
@@ -62,6 +70,8 @@ if [ -x "$BIN_DIR/crafthub" ]; then
   updating=yes
 fi
 mkdir -p "$BIN_DIR"
+# In full: it may have been given from this folder.
+BIN_DIR=$(cd "$BIN_DIR" >/dev/null && pwd)
 # Copied beside the ones there first: a full disk stops it here, with those still in place.
 for bin in crafthub crafthub-panel; do
   if [ -f "$tmp/$bin" ]; then
@@ -76,12 +86,11 @@ for bin in crafthub crafthub-panel; do
   fi
 done
 
-# Uninstalling looks for the programs in the usual folder: another one is noted for it.
+# The next update and uninstalling look for the programs in the usual folder: another one is noted.
 if [ -n "${CRAFTHUB_INSTALL_DIR:-}" ]; then
-  hub="${CRAFTHUB_HOME:-$HOME/.crafthub}"
   # As the hub makes it: for this user only.
-  (umask 077 && mkdir -p "$hub")
-  (cd "$BIN_DIR" && pwd) > "$hub/install-dir"
+  (umask 077 && mkdir -p "$HUB_DIR")
+  printf '%s\n' "$BIN_DIR" > "$HUB_DIR/install-dir"
 fi
 
 app=no

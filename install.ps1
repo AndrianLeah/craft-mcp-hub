@@ -2,8 +2,8 @@
 #
 #   irm https://raw.githubusercontent.com/AndrianLeah/craft-mcp-hub/main/install.ps1 | iex
 #
-# The programs go to %USERPROFILE%\.crafthub\bin (set CRAFTHUB_INSTALL_DIR for another folder),
-# which is added to your PATH, and the control panel gets a Start menu shortcut.
+# The programs go to %USERPROFILE%\.crafthub\bin (set CRAFTHUB_INSTALL_DIR for another folder, which
+# an update finds by itself). It is added to your PATH, and the control panel gets a Start menu shortcut.
 
 # Run in a block of its own, so nothing it sets is left behind in your session.
 & {
@@ -18,7 +18,15 @@
   }
 
   $repo = 'AndrianLeah/craft-mcp-hub'
-  $dir = if ($env:CRAFTHUB_INSTALL_DIR) { $env:CRAFTHUB_INSTALL_DIR } else { Join-Path $env:USERPROFILE '.crafthub\bin' }
+  $hub = if ($env:CRAFTHUB_HOME) { $env:CRAFTHUB_HOME } else { Join-Path $env:USERPROFILE '.crafthub' }
+  # An update goes where the programs are: a folder of one's choice was noted as they were put there.
+  $dir = $env:CRAFTHUB_INSTALL_DIR
+  $noted = Join-Path $hub 'install-dir'
+  if (-not $dir -and (Test-Path -LiteralPath $noted)) {
+    $dir = "$(Get-Content -LiteralPath $noted -Raw -Encoding UTF8)".Trim()
+    if ($dir -and -not (Test-Path -LiteralPath $dir -PathType Container)) { $dir = $null }
+  }
+  if (-not $dir) { $dir = Join-Path $env:USERPROFILE '.crafthub\bin' }
   # Windows on ARM gets the ARM build. A PowerShell that runs emulated sees AMD64 in its own
   # PROCESSOR_ARCHITECTURE (or x86 with ARM64 in PROCESSOR_ARCHITEW6432), but the system's
   # setting says ARM64 all the same.
@@ -29,6 +37,8 @@
   $updating = Test-Path (Join-Path $dir 'crafthub.exe')
 
   New-Item -ItemType Directory -Force $tmp, $dir | Out-Null
+  # In full: it may have been given from this folder.
+  $dir = (Resolve-Path -LiteralPath $dir).ProviderPath
   try {
     Write-Host "Downloading $asset..."
     foreach ($file in $asset, "$asset.sha256") {
@@ -71,11 +81,10 @@
   # Copies left from earlier updates go once nothing runs from them any more.
   Get-ChildItem $dir -File -Filter 'crafthub*.old' | ForEach-Object { try { Remove-Item $_.FullName -Force -ErrorAction Stop } catch {} }
 
-  # Uninstalling looks for the programs in the usual folder: another one is noted for it.
+  # The next update and uninstalling look for the programs in the usual folder: another one is noted.
   if ($env:CRAFTHUB_INSTALL_DIR) {
-    $hub = if ($env:CRAFTHUB_HOME) { $env:CRAFTHUB_HOME } else { Join-Path $env:USERPROFILE '.crafthub' }
     New-Item -ItemType Directory -Force $hub | Out-Null
-    [IO.File]::WriteAllText((Join-Path $hub 'install-dir'), (Resolve-Path $dir).ProviderPath)
+    [IO.File]::WriteAllText($noted, $dir)
   }
 
   # Add the folder to your PATH. It is read and written as stored, so entries written with

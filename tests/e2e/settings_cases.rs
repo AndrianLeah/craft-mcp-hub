@@ -5,12 +5,15 @@
 
 use crate::common::install_dir;
 use crate::scenarios::Test;
-use crate::support::{arg, free_port, library_at, listed, log, port_in_use, servers_in, text, use_test_client, wait_for, wait_gone, Process, Program, TestHub};
+use crate::support::{
+    arg, free_port, library_at, listed, log, port_in_use, servers_in, skip, text, use_test_client, wait_for, wait_gone, Process, Program, TestHub,
+};
 use serde_json::{json, Value};
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -63,6 +66,7 @@ pub const ALL: &[Test] = &[
     ("uninstall_takes_out_what_the_hub_put_there_and_nothing_else", uninstall_takes_out_what_the_hub_put_there_and_nothing_else),
     ("uninstall_with_settings_that_cant_be_read_still_cleans_the_clients", uninstall_with_settings_that_cant_be_read_still_cleans_the_clients),
     ("uninstall_finds_the_programs_in_the_folder_they_were_installed_in", uninstall_finds_the_programs_in_the_folder_they_were_installed_in),
+    ("an_update_goes_where_the_programs_were_put", an_update_goes_where_the_programs_were_put),
     ("uninstall_leaves_a_bin_folder_with_other_things_in_it", uninstall_leaves_a_bin_folder_with_other_things_in_it),
     ("paths_with_spaces_and_accents_reach_the_engine_whole", paths_with_spaces_and_accents_reach_the_engine_whole),
     ("a_library_outside_the_apps_folders_is_refused", a_library_outside_the_apps_folders_is_refused),
@@ -1532,11 +1536,70 @@ fn uninstall_finds_the_programs_in_the_folder_they_were_installed_in() {
         fs::remove_dir_all(&hub.home).unwrap();
     } else {
         let mine = tools.join("mine");
+        // Installed again since, in the usual folder: the note of the first one stays.
+        let usual = hub.user.join(".local/bin/crafthub");
+        fs::create_dir_all(usual.parent().unwrap()).unwrap();
+        fs::write(&usual, "a program").unwrap();
         let gone = said(Some(&mine));
+        assert!(!usual.exists(), "{gone}");
         assert!(gone.contains(&format!("{} deleted", programs[0].display())) && gone.contains("Craft MCP Hub is uninstalled."), "{gone}");
         assert!(mine.is_file() && !programs[0].exists() && !programs[1].exists(), "{gone}");
     }
     assert!(!hub.home.exists());
+}
+
+/// The install script for macOS and Linux, with a release of our own in the network's place: also the
+/// line without a folder, which is what an update is, puts the programs where they are.
+fn an_update_goes_where_the_programs_were_put() {
+    let hub = TestHub::new("an_update_goes_where_the_programs_were_put");
+    let (stubs, release) = (hub.user.join("stubs"), hub.user.join("release"));
+    let script = |file: PathBuf, lines: &str| {
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, format!("#!/bin/sh\n{lines}\n")).unwrap();
+        #[cfg(unix)]
+        fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    };
+    script(stubs.join("uname"), "case $1 in -s) echo Linux ;; -m) echo x86_64 ;; esac");
+    script(
+        stubs.join("curl"),
+        "for out; do :; done\n\
+         case $out in\n\
+         *.sha256) { sha256sum \"${out%.sha256}\" 2>/dev/null || shasum -a 256 \"${out%.sha256}\"; } > \"$out\" ;;\n\
+         *) tar -czf \"$out\" -C \"$RELEASE\" crafthub ;;\n\
+         esac",
+    );
+    script(release.join("crafthub"), "if [ \"$1\" = --version ]; then echo 'crafthub 9.9'; fi");
+    // In front of the system's: nothing is asked of the network.
+    let path = std::env::join_paths(std::iter::once(stubs).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()))).unwrap();
+    let slashes = |path: &Path| arg(path).replace('\\', "/");
+    let install = |dir: Option<&str>| {
+        let mut sh = Command::new("sh");
+        sh.arg(slashes(&Path::new(env!("CARGO_MANIFEST_DIR")).join("install.sh"))).current_dir(&hub.user);
+        sh.env("PATH", &path).env("HOME", slashes(&hub.user)).env("CRAFTHUB_HOME", slashes(&hub.home)).env("RELEASE", slashes(&release));
+        sh.env_remove("CRAFTHUB_INSTALL_DIR").envs(dir.map(|dir| ("CRAFTHUB_INSTALL_DIR", dir)));
+        let output = match sh.output() {
+            Err(why) if why.kind() == ErrorKind::NotFound && cfg!(windows) => skip("there is no sh here (Git for Windows has one)"),
+            output => output.unwrap(),
+        };
+        let said = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert!(output.status.success(), "{said}{}", String::from_utf8_lossy(&output.stderr));
+        said
+    };
+    let (chosen, usual) = (hub.user.join("My tools"), hub.user.join(".local/bin"));
+    let program = |dir: &Path| dir.join("crafthub").is_file();
+
+    // Given from the folder one is in, it is said and noted in full.
+    let said = install(Some("My tools"));
+    assert!(said.contains("Installed in /") && said.contains("export PATH=\"/") && said.contains("/My tools:$PATH\""), "{said}");
+    assert!(fs::read_to_string(hub.home.join("install-dir")).unwrap().starts_with('/'), "{said}");
+    script(chosen.join("crafthub"), "echo the version before");
+    let said = install(None);
+    assert!(said.contains("crafthub restart all"), "it is an update: {said}");
+    assert_eq!((fs::read_to_string(chosen.join("crafthub")).unwrap().contains("9.9"), program(&usual)), (true, false), "{said}");
+    // That folder is no more: the usual one.
+    fs::remove_dir_all(&chosen).unwrap();
+    let said = install(None);
+    assert_eq!((program(&chosen), program(&usual)), (false, true), "{said}");
 }
 
 /// The hub's folder may be one that holds other things, a `bin` of the person's own among them.

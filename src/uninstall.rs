@@ -27,16 +27,23 @@ const PROGRAMS: [&str; 2] = ["crafthub", "crafthub-panel"];
 fn install_dir() -> PathBuf {
     let noted = fs::read_to_string(paths::install_dir_file()).ok().map(|dir| PathBuf::from(dir.trim_start_matches('\u{feff}').trim()));
     let told = || std::env::var_os("CRAFTHUB_INSTALL_DIR").map(PathBuf::from);
-    let usual = || if cfg!(windows) { paths::bin_dir() } else { paths::home_dir().join(".local/bin") };
-    noted.filter(|dir| dir.is_absolute()).or_else(|| told().filter(|dir| !dir.as_os_str().is_empty())).unwrap_or_else(usual)
+    noted.filter(|dir| dir.is_absolute()).or_else(|| told().filter(|dir| !dir.as_os_str().is_empty())).unwrap_or_else(usual_dir)
 }
 
-/// The folders to look for the programs in. On Windows also the usual one, inside the hub's own
-/// folder: a later install without a folder of one's choice puts them there, and the note stays.
+fn usual_dir() -> PathBuf {
+    if cfg!(windows) {
+        paths::bin_dir()
+    } else {
+        paths::home_dir().join(".local/bin")
+    }
+}
+
+/// The folders to look for the programs in. Also the usual one: an install goes there once the
+/// folder of one's choice is gone, as each without one did up to version 1.2.2, and the note stays.
 fn install_dirs() -> Vec<PathBuf> {
     let mut dirs = vec![install_dir()];
-    let usual = paths::bin_dir();
-    if cfg!(windows) && !paths::same_path(&dirs[0].to_string_lossy(), &usual.to_string_lossy()) {
+    let usual = usual_dir();
+    if !paths::same_path(&dirs[0].to_string_lossy(), &usual.to_string_lossy()) {
         dirs.push(usual);
     }
     dirs

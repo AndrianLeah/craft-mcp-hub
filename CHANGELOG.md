@@ -124,6 +124,7 @@
 ### Installing and uninstalling
 
 - **An update that fails halfway leaves the previous version in place.** With the disk full, or a program that couldn't be replaced, the install script could leave no `crafthub` at all, and every AI client without its servers. On a Mac with Apple silicon it also takes the right build from a terminal opened with Rosetta.
+- **An update goes where the programs are.** Installed in a folder of your own with `CRAFTHUB_INSTALL_DIR`, the hub was updated in the usual folder instead, unless you gave yours again: the new version there, and the AI clients and your PATH on the old one. The script finds the folder it noted now. A folder given from the current one, as `tools\bin`, is also put in full in your PATH and in the Start menu shortcut, which didn't work from anywhere else.
 - **Installing leaves other programs' files alone (Windows).** With `CRAFTHUB_INSTALL_DIR` set to a folder shared with other programs, `install.ps1` deleted every `.old` file in it. It deletes only the hub's own.
 - **A download you stop can be started again at once (macOS).** Stopping `crafthub on photocraft` with Ctrl-C while it fetched PhotoCraft's tool left the hub saying that it was already being downloaded, for 20 minutes. The system lets go of the hub's locks when a program ends now.
 - **Turning an app on leaves a tool of your own alone (macOS).** With `--cli` given for an app whose tool the hub had once fetched, an update of the app made the next `crafthub on` download a tool nobody used and stop the server.
