@@ -84,10 +84,9 @@ impl Hub {
         // live server was set up and the profile has no other way: it is still there to be used or
         // taken out.
         let linked = app.agent_link() || (ports.is_some() && app.profile.live.is_none());
-        let window = linked.then(|| agent_link::settings_dirs(&app.name, base));
-        let attach = match app.profile.live.clone() {
-            Some(attach) => attach,
-            None if linked => LiveProfile::default(),
+        let reach = match app.profile.live.clone() {
+            _ if linked => Reach::AgentLink(agent_link::settings_dirs(&app.name, base)),
+            Some(attach) => Reach::ControlPort(attach),
             None => return None,
         };
         let (port, control) = preferred_live_ports(app.port);
@@ -104,8 +103,7 @@ impl Hub {
                 base_name: app.name.clone(),
                 control: ports.map_or(control.unwrap_or(0), |ports| ports.control),
                 desktop,
-                attach,
-                window,
+                reach,
             }),
             ..app
         })

@@ -49,7 +49,10 @@ impl App {
             open: self.desktop_command().unwrap_or_default(),
             cache: live_cache_file(&live.base),
             open_timeout: APP_OPENS_WITHIN,
-            window: live.window.clone(),
+            window: match &live.reach {
+                Reach::ControlPort(_) => None,
+                Reach::AgentLink(settings) => Some(settings.clone()),
+            },
         });
         // The windowless server tells sessions how to bring the work into the open app, once the
         // app's live server is set up.
@@ -125,7 +128,7 @@ mod tests {
 
         // With the agent link the tool finds the window itself, and the app is opened plainly.
         let folders = vec![PathBuf::from("/settings/FigCraft")];
-        app.live.as_mut().unwrap().window = Some(folders.clone());
+        app.live.as_mut().unwrap().reach = Reach::AgentLink(folders.clone());
         let live = app.server_spec().unwrap().live.unwrap();
         assert_eq!(live.window, Some(folders));
         assert_eq!(live.open, ["/apps/figcraft"]);

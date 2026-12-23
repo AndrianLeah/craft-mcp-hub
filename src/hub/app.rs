@@ -78,24 +78,39 @@ impl Files {
     }
 }
 
-/// What an app's live server drives: the desktop app, open on the person's screen, which the hub
-/// opens with a control port and the app's command-line tool attaches to.
+/// What an app's live server drives: the desktop app, open on the person's screen.
 #[derive(Debug, Clone)]
 pub struct Live {
     /// The app this is the live server of.
     pub base: String,
     /// That app's name.
     pub base_name: String,
-    /// The port of the desktop app's control server.
+    /// The port the hub gave out for the desktop app's control server.
     pub control: u16,
     /// How to start the desktop app; `None` when it wasn't found.
     pub desktop: Option<Vec<String>>,
-    /// How the tool attaches to it.
-    pub attach: LiveProfile,
-    /// For a tool with the agent link: the folders the app may keep its settings in, where its
-    /// window says that it accepts agents. The tool finds the window there by itself, so the app is
-    /// opened plainly, with no control port. `None` for a tool that attaches to the control port.
-    pub window: Option<Vec<PathBuf>>,
+    pub reach: Reach,
+}
+
+/// How an app's command-line tool reaches the open desktop app.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Reach {
+    /// The hub opens the app with its control server on the control port, which the tool attaches
+    /// to in this way.
+    ControlPort(LiveProfile),
+    /// The agent link: the tool finds a window that accepts agents by itself, so the app is opened
+    /// plainly. The window says that it does in the app's settings, in one of these folders.
+    AgentLink(Vec<PathBuf>),
+}
+
+impl Live {
+    /// How the tool attaches to the control port, for one that does.
+    fn attach(&self) -> Option<&LiveProfile> {
+        match &self.reach {
+            Reach::ControlPort(attach) => Some(attach),
+            Reach::AgentLink(_) => None,
+        }
+    }
 }
 
 impl App {
@@ -111,8 +126,7 @@ impl App {
     /// Whether the engine can be told which folders it may read and write. For a live server: the
     /// desktop app, when the hub opens it; or the tool with the agent link that needs them.
     pub fn confinable(&self) -> bool {
-        !self.profile.root_flags.is_empty()
-            && self.live.as_ref().is_none_or(|live| if live.window.is_some() { self.profile.root_required } else { live.attach.roots })
+        !self.profile.root_flags.is_empty() && self.live.as_ref().is_none_or(|live| live.attach().map_or(self.profile.root_required, |attach| attach.roots))
     }
 
     /// [`App::can_go_live`] as far as it is known without running the app's tool; `None` when its
@@ -244,7 +258,8 @@ impl App {
     pub fn engine_command(&self) -> Option<Vec<String>> {
         let cli = self.cli.as_ref()?;
         let mut command = cli.clone();
-        if self.live.as_ref().is_some_and(|live| live.window.is_some()) {
+        let reach = self.live.as_ref().map(|live| &live.reach);
+        if let Some(Reach::AgentLink(_)) = reach {
             // The hub opens the app when no window accepts agents, so the tool neither opens it nor
             // works without it. Some tools want the folders, and check that the window's agent
             // folders lie inside them; others would work without a window if given them.
@@ -255,8 +270,8 @@ impl App {
             }
             return Some(command);
         }
-        if let Some(live) = &self.live {
-            command.extend(live.attach.args_for(live.control));
+        if let (Some(live), Some(Reach::ControlPort(attach))) = (&self.live, reach) {
+            command.extend(attach.args_for(live.control));
             command.extend(self.token_args());
             return Some(command);
         }
@@ -276,11 +291,9 @@ impl App {
         let live = self.live.as_ref()?;
         let mut command = live.desktop.clone()?;
         // A window started with a control port never accepts agents.
-        if live.window.is_some() {
-            return Some(command);
-        }
+        let Some(attach) = live.attach() else { return Some(command) };
         command.extend(["--control".to_string(), live.control.to_string()]);
-        if live.attach.roots {
+        if attach.roots {
             command.extend(self.root_args());
         }
         command.extend(self.token_args());
@@ -290,7 +303,7 @@ impl App {
     /// What the engine and the desktop app are given in their environment: for an app whose
     /// control server starts only with a token there, the token, made the first time.
     pub fn control_env(&self) -> Vec<(String, String)> {
-        match self.live.as_ref().filter(|live| live.window.is_none()).and_then(|live| live.attach.token_env.as_ref()) {
+        match self.live.as_ref().and_then(Live::attach).and_then(|attach| attach.token_env.as_ref()) {
             Some(name) => live_token(self.base_id()).map(|token| vec![(name.clone(), token)]).unwrap_or_default(),
             None => Vec::new(),
         }
@@ -299,7 +312,7 @@ impl App {
     /// The control token's file, given to both the desktop app and the tool, for apps whose
     /// control server wants one.
     fn token_args(&self) -> Vec<String> {
-        match self.live.as_ref().filter(|live| live.window.is_none()).and_then(|live| live.attach.token_file.as_ref()) {
+        match self.live.as_ref().and_then(Live::attach).and_then(|attach| attach.token_file.as_ref()) {
             Some(flag) => vec![flag.clone(), live_token_file(self.base_id()).to_string_lossy().into_owned()],
             None => Vec::new(),
         }
@@ -472,8 +485,7 @@ pub(super) mod tests {
                 base_name: "FigCraft".into(),
                 control: 7705,
                 desktop: Some(vec!["/apps/figcraft".into()]),
-                attach: base.profile.live.clone().unwrap(),
-                window: None,
+                reach: Reach::ControlPort(base.profile.live.clone().unwrap()),
             }),
             ..base
         }
@@ -482,7 +494,7 @@ pub(super) mod tests {
     #[test]
     fn a_live_server_with_the_agent_link_works_in_the_window() {
         let mut live = figcraft_live(Some(vec!["/design".into()]));
-        live.live.as_mut().unwrap().window = Some(vec!["/settings/FigCraft".into()]);
+        live.live.as_mut().unwrap().reach = Reach::AgentLink(vec!["/settings/FigCraft".into()]);
         // The tool finds the window itself, and neither opens the app nor works without it. FigCraft
         // wants the folders, and checks the window's agent folders against them.
         assert_eq!(
@@ -496,7 +508,6 @@ pub(super) mod tests {
         // Nor the control token, which the window keeps for itself.
         let mut photocraft = live.clone();
         photocraft.profile = profiles::builtin("photocraft").unwrap().clone();
-        photocraft.live.as_mut().unwrap().attach = photocraft.profile.live.clone().unwrap();
         assert_eq!(photocraft.desktop_command().unwrap(), ["/apps/figcraft"]);
         assert!(photocraft.control_env().is_empty());
         assert!(!photocraft.engine_command().unwrap().iter().any(|arg| arg.contains("token")));
@@ -530,7 +541,7 @@ pub(super) mod tests {
         // A desktop app with no folder option can't be confined: the files column says so.
         let mut wordcraft = figcraft_live(Some(vec!["/docs".into()]));
         wordcraft.profile = profiles::builtin("wordcraft").unwrap().clone();
-        wordcraft.live.as_mut().unwrap().attach = wordcraft.profile.live.clone().unwrap();
+        wordcraft.live.as_mut().unwrap().reach = Reach::ControlPort(wordcraft.profile.live.clone().unwrap());
         assert!(!wordcraft.confinable());
         assert_eq!(wordcraft.files(), None);
         assert_eq!(wordcraft.desktop_command().unwrap(), ["/apps/figcraft", "--control", "7705"]);
@@ -548,7 +559,7 @@ pub(super) mod tests {
         photocraft.profile = profiles::builtin("photocraft").unwrap().clone();
         let live = photocraft.live.as_mut().unwrap();
         live.base = "photocraft".into();
-        live.attach = photocraft.profile.live.clone().unwrap();
+        live.reach = Reach::ControlPort(photocraft.profile.live.clone().unwrap());
         let token = live_token_file("photocraft").to_string_lossy().into_owned();
         let engine = photocraft.engine_command().unwrap();
         assert_eq!(engine[1..], ["mcp", "--bridge", "127.0.0.1:7705", "--control-token-file", token.as_str()]);

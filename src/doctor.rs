@@ -9,7 +9,7 @@ use crate::catalog::Catalog;
 use crate::clients::{self, Registration};
 use crate::config::Config;
 use crate::control::{self, CheckError, CheckOk, EngineState, Occupant, Status, Stranger};
-use crate::hub::{self, App, Files, Hub, Live};
+use crate::hub::{self, App, Files, Hub, Live, Reach};
 use crate::rpc::clip;
 use crate::status::EngineFailure;
 use crate::{agent_link, fetch, logger, paths, proc, timefmt};
@@ -477,27 +477,25 @@ fn fetched_by_hub(app: &App) -> Option<Finding> {
 fn desktop(app: &App) -> Option<Finding> {
     let live = app.live.as_ref()?;
     let app_line = |mark, said: String, found| Finding::new(mark, "App", said).listed(Topic::App, "App", found);
-    let window = live.window.as_deref();
-    let open = match window {
-        None if control::port_in_use(live.control) => {
-            Some(app_line(Mark::Ok, format!("open: something listens on its control port {}", live.control), Found::Open { port: live.control }))
-        }
-        None => None,
-        Some(dirs) => match agent_link::window_port(dirs) {
+    let open = match &live.reach {
+        Reach::ControlPort(_) => control::port_in_use(live.control)
+            .then(|| app_line(Mark::Ok, format!("open: something listens on its control port {}", live.control), Found::Open { port: live.control })),
+        Reach::AgentLink(settings) => match agent_link::window_port(settings) {
             Some(port) => Some(app_line(Mark::Ok, format!("open, and its window lets agents use it (port {port})"), Found::OpenToAgents)),
-            None if window_is_open(live) => {
+            None => window_is_open(live).then(|| {
                 let said = "open, but its window doesn't let agents use it: the server's commands are refused until it does";
-                Some(app_line(Mark::Warn, said.to_string(), Found::ClosedToAgents).advice(agent_link::consent_steps(&live.base_name)))
-            }
-            None => None,
+                app_line(Mark::Warn, said.to_string(), Found::ClosedToAgents).advice(agent_link::consent_steps(&live.base_name))
+            }),
         },
     };
     let (is_open, found) = (open.is_some(), live.desktop.is_some());
     let line = open.unwrap_or_else(|| not_open(app, live));
     // What it takes to open it by hand, or to let agents use it.
-    Some(match window {
-        None if found || is_open => line.under(format!("      Opened by hand, it must be given `--control {}`, and the folders it may use.", live.control)),
-        Some(_) if found && !is_open => {
+    Some(match live.reach {
+        Reach::ControlPort(_) if found || is_open => {
+            line.under(format!("      Opened by hand, it must be given `--control {}`, and the folders it may use.", live.control))
+        }
+        Reach::AgentLink(_) if found && !is_open => {
             line.under(format!("      Its window must let agents use it: {} › Preferences › AI agents › Let AI agents use this window.", live.base_name))
         }
         _ => line,
@@ -514,7 +512,7 @@ fn not_open(app: &App, live: &Live) -> Finding {
             Found::NotOpen,
         );
     }
-    let control = live.window.is_none().then_some(live.control);
+    let control = matches!(live.reach, Reach::ControlPort(_)).then_some(live.control);
     let how = control.map(|port| format!(" with `--control {port}` (in the ArtCraft launcher: its launch options)")).unwrap_or_default();
     Finding::new(Mark::Warn, "App", "not open, and its desktop app was not found next to its command-line tool, so the server can't open it")
         .advice(format!("Open {} yourself{how}, or tell the hub where it is: crafthub add {} --app <path>.", live.base_name, live.base))

@@ -277,7 +277,7 @@ fn running_state(app: &App, occupant: Occupant) -> AppState {
         Occupant::Ours(status) => {
             let stale = stale(app, &status);
             let open = status.live.as_ref().is_some_and(|live| live.app_open);
-            let window = app.live.as_ref().is_some_and(|live| live.window.is_some());
+            let window = matches!(app.live, Some(Live { reach: Reach::AgentLink(_), .. }));
             let mut state = match status.engine.state {
                 EngineState::Ready if window && !open => AppState::new(
                     StateKind::On,
@@ -290,8 +290,8 @@ fn running_state(app: &App, occupant: Occupant) -> AppState {
                     StateTip::AppClosed,
                 ),
                 EngineState::Ready if app.live.is_some() => {
-                    let tip = match app.live.as_ref() {
-                        Some(live) if live.window.is_none() => StateTip::Attached { server: status.pid, control: live.control },
+                    let tip = match &app.live {
+                        Some(live) if !window => StateTip::Attached { server: status.pid, control: live.control },
                         _ => StateTip::InWindow { server: status.pid },
                     };
                     AppState::new(StateKind::On, format!("{} · app open", plural(status.sessions, "session", "sessions")), tip)
