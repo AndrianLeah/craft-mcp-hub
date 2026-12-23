@@ -12,11 +12,11 @@ use crafthub::hub::StateKind;
 /// A chat counts as using an app while it works in it, and for this long after its last request:
 /// as long as an engine stays up for a quiet session. A chat that only connected (some AI clients
 /// connect to every app they know) never counts.
-pub const RECENT_SECS: u64 = 30 * 60;
+const RECENT_SECS: u64 = 30 * 60;
 
 /// A chat is working while it has a request under way, and for this long after its last one, as
 /// long as the hub tells another chat that this one is working.
-pub const WORKING_SECS: u64 = 2 * 60;
+const WORKING_SECS: u64 = 2 * 60;
 
 #[derive(Clone, Debug)]
 pub struct Chat {
@@ -152,7 +152,7 @@ pub fn working_now(chat: &crafthub::control::ChatStatus) -> bool {
 }
 
 /// A chat used its app recently, within [`RECENT_SECS`]; one that only connected never did.
-pub fn used_recently(chat: &crafthub::control::ChatStatus) -> bool {
+fn used_recently(chat: &crafthub::control::ChatStatus) -> bool {
     chat.working || chat.idle_for.is_some_and(|secs| secs < RECENT_SECS)
 }
 
@@ -324,8 +324,8 @@ impl Show {
 }
 
 /// Whether the Details show this app (or its window's server): its name or tagline (in English or
-/// in the panel's language) has the words searched for, it is in one of the states picked, and one of the assistants picked used it
-/// recently. Nothing picked lets every app through.
+/// in the panel's language) has the words searched for, it is in one of the states picked, and one
+/// of the assistants picked used it recently. Nothing picked lets every app through.
 pub fn shows(row: &Row, overview: &Overview, states: &[Show], search: &str, used_by: &[String]) -> bool {
     let base = row.app.base_id();
     let card = overview.in_use.iter().chain(&overview.not_in_use).find(|card| card.id == base);
@@ -338,7 +338,7 @@ pub fn shows(row: &Row, overview: &Overview, states: &[Show], search: &str, used
     let is = |show: &Show| match show {
         Show::InUse => card.is_some_and(|card| !card.chats.is_empty()),
         Show::NeedYou => problem(row).is_some(),
-        Show::On => row.state.is_on() || matches!(kind, StateKind::Ready | StateKind::Starting),
+        Show::On => row.state.is_on(),
         Show::Off => matches!(kind, StateKind::Off | StateKind::Other),
         Show::NotAdded => kind == StateKind::New,
     };
@@ -370,7 +370,7 @@ pub fn waiting_groups(overview: &Overview, first_run: bool) -> Vec<(String, Vec<
     let of = |states: &[CardState]| sorted(all.iter().copied().filter(|card| states.contains(&card.state)).collect());
     let groups = vec![
         (tr!("READY · EACH STARTS WHEN A CHAT NEEDS IT"), of(&[CardState::Ready, CardState::Starting])),
-        (tr!("OFF · TURN ONE ON TO USE IT"), of(&[CardState::Off, CardState::Elsewhere, CardState::Failed, CardState::Working, CardState::Idle])),
+        (tr!("OFF · TURN ONE ON TO USE IT"), of(&[CardState::Off, CardState::Elsewhere])),
         (tr!("NOT ADDED · INSTALLED, NOT IN THE HUB YET"), of(&[CardState::New])),
     ];
     groups.into_iter().filter(|(_, cards)| !cards.is_empty()).collect()
@@ -453,7 +453,7 @@ pub fn card_problem_words(card: &Card) -> Option<String> {
 }
 
 /// A problem in a few words.
-pub fn problem_words(problem: &Problem) -> String {
+fn problem_words(problem: &Problem) -> String {
     match problem {
         Problem::Failed(_) => tr!("Not working"),
         Problem::PortTaken { port, .. } => tr!("Port {port} is taken by another program", port = port),

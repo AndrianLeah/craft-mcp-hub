@@ -4,21 +4,20 @@
 use crate::model::Badge;
 use crate::text::file_name;
 use crate::theme::{self, th};
-use eframe::egui::{self, pos2, vec2, Align, Color32, CornerRadius, FontId, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder};
+use eframe::egui::{self, pos2, vec2, Align, Color32, CornerRadius, FontId, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, Ui, UiBuilder};
 use std::time::Duration;
 
 /// The type scale. egui's default fonts have one weight: Ubuntu Light, and Hack for numbers.
-pub const TITLE_SIZE: f32 = 24.0;
+const TITLE_SIZE: f32 = 24.0;
 
 pub const BODY_SIZE: f32 = 13.0;
 
 pub const SMALL_SIZE: f32 = 11.5;
 
-pub const CAPTION_SIZE: f32 = 10.5;
+const CAPTION_SIZE: f32 = 10.5;
 
-/// Puts Ink & Jade in place of egui's own dark look.
-/// The panel's text sizes and spacing, and egui's widgets in each theme's colours. The theme is
-/// the system's, or the one chosen in the panel.
+/// Puts Ink & Jade in place of egui's own look: the panel's text sizes and spacing, and egui's
+/// widgets in each theme's colours. The theme is the system's, or the one chosen in the panel.
 pub fn style_panel(ctx: &egui::Context, chosen: Option<&str>) {
     for (which, palette, dark) in [(egui::Theme::Light, &theme::LIGHT, false), (egui::Theme::Dark, &theme::DARK, true)] {
         ctx.style_mut_of(which, |style| {
@@ -49,7 +48,7 @@ pub fn caption(text: &str) -> RichText {
     RichText::new(text).size(CAPTION_SIZE).color(th().caption).extra_letter_spacing(1.2)
 }
 
-pub fn line_height(ui: &Ui, size: f32) -> f32 {
+fn line_height(ui: &Ui, size: f32) -> f32 {
     ui.fonts(|fonts| fonts.row_height(&FontId::proportional(size)))
 }
 
@@ -73,25 +72,24 @@ pub enum Look {
 }
 
 impl Look {
-    /// The fill, the border and the text, as it is and under the pointer.
-    pub fn colors(self, hovered: bool) -> (Color32, Color32, Color32) {
-        let none = Color32::TRANSPARENT;
+    /// The fill and the text, as it is and under the pointer.
+    fn colors(self, hovered: bool) -> (Color32, Color32) {
         let p = th();
         match (self, hovered) {
-            (Look::Plain, false) => (p.button, none, p.text),
-            (Look::Plain, true) => (p.button_hover, none, p.strong),
-            (Look::Primary, false) => (p.jade, none, theme::INK),
-            (Look::Primary, true) => (p.jade_hover, none, theme::INK),
-            (Look::Outline, false) => (p.wash, none, p.jade_text),
-            (Look::Outline, true) => (p.wash_hover, none, p.jade_text),
-            (Look::Raised, false) => (p.raised, none, p.text),
-            (Look::Raised, true) => (p.raised_hover, none, p.strong),
-            (Look::Danger, false) => (p.red, none, p.window),
-            (Look::Danger, true) => (p.red_hover, none, p.window),
-            (Look::OnBand, false) => (theme::BAND_SOFT, none, theme::INK),
-            (Look::OnBand, true) => (theme::BAND_SOFT_HOVER, none, theme::INK),
-            (Look::Ink, false) => (theme::INK, none, theme::IVORY),
-            (Look::Ink, true) => (Color32::from_rgb(0x22, 0x22, 0x24), none, theme::IVORY),
+            (Look::Plain, false) => (p.button, p.text),
+            (Look::Plain, true) => (p.button_hover, p.strong),
+            (Look::Primary, false) => (p.jade, theme::INK),
+            (Look::Primary, true) => (p.jade_hover, theme::INK),
+            (Look::Outline, false) => (p.wash, p.jade_text),
+            (Look::Outline, true) => (p.wash_hover, p.jade_text),
+            (Look::Raised, false) => (p.raised, p.text),
+            (Look::Raised, true) => (p.raised_hover, p.strong),
+            (Look::Danger, false) => (p.red, p.window),
+            (Look::Danger, true) => (p.red_hover, p.window),
+            (Look::OnBand, false) => (theme::BAND_SOFT, theme::INK),
+            (Look::OnBand, true) => (theme::BAND_SOFT_HOVER, theme::INK),
+            (Look::Ink, false) => (theme::INK, theme::IVORY),
+            (Look::Ink, true) => (Color32::from_rgb(0x22, 0x22, 0x24), theme::IVORY),
         }
     }
 }
@@ -153,9 +151,9 @@ impl egui::Widget for Flat {
         let response = if enabled { response.on_hover_cursor(egui::CursorIcon::PointingHand) } else { response };
         if ui.is_rect_visible(rect) {
             // Disabled, egui fades it as it does everything disabled.
-            let (fill, border, text) = self.look.colors(enabled && (response.hovered() || response.has_focus()));
+            let (fill, text) = self.look.colors(enabled && (response.hovered() || response.has_focus()));
             let painter = ui.painter();
-            painter.rect(rect, CornerRadius::same(6), fill, Stroke::new(1.0_f32, border), StrokeKind::Inside);
+            painter.rect_filled(rect, CornerRadius::same(6), fill);
             painter.galley_with_override_text_color(rect.center() - galley.size() / 2.0, galley, text);
         }
         response
@@ -233,7 +231,7 @@ pub fn modal<R>(ctx: &egui::Context, id: &str, width: f32, add: impl FnOnce(&mut
 /// What `add` draws, as tall as it is, or `max_height` and scrolling when it is taller. A scroll
 /// area in a window or menu over the panel takes its height from the last frame, so it is given
 /// the height its content had then, and the panel is drawn again when that changes.
-pub fn scroll_up_to<R>(ui: &mut Ui, id: egui::Id, max_height: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+fn scroll_up_to<R>(ui: &mut Ui, id: egui::Id, max_height: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     let key = id.with("content height");
     let last = ui.ctx().data(|data| data.get_temp::<f32>(key)).unwrap_or(0.0);
     ui.scope(|ui| {
@@ -256,7 +254,7 @@ pub fn scroll_up_to<R>(ui: &mut Ui, id: egui::Id, max_height: f32, add: impl FnO
 }
 
 /// What `add` draws, as one group of this role for screen readers: a window, a menu.
-pub fn accessible_group<R>(ctx: &egui::Context, id: egui::Id, role: egui::accesskit::Role, name: &str, add: impl FnOnce() -> R) -> R {
+fn accessible_group<R>(ctx: &egui::Context, id: egui::Id, role: egui::accesskit::Role, name: &str, add: impl FnOnce() -> R) -> R {
     ctx.accesskit_node_builder(id, |node| {
         node.set_role(role);
         node.set_label(name.to_string());
@@ -265,7 +263,7 @@ pub fn accessible_group<R>(ctx: &egui::Context, id: egui::Id, role: egui::access
 }
 
 /// Where a group is on the screen, once it is drawn.
-pub fn set_group_bounds(ctx: &egui::Context, id: egui::Id, rect: Rect) {
+fn set_group_bounds(ctx: &egui::Context, id: egui::Id, rect: Rect) {
     let scale = f64::from(ctx.pixels_per_point());
     ctx.accesskit_node_builder(id, |node| {
         node.set_bounds(egui::accesskit::Rect {
@@ -366,7 +364,7 @@ pub enum LineMark {
     Number(usize),
 }
 
-pub fn paint_mark(ui: &Ui, center: Pos2, mark: LineMark) {
+fn paint_mark(ui: &Ui, center: Pos2, mark: LineMark) {
     let painter = ui.painter();
     let glyph = |text: &str, size: f32, color: Color32| {
         painter.text(center, egui::Align2::CENTER_CENTER, text, FontId::proportional(size), color);
@@ -714,7 +712,7 @@ pub fn window_field(ui: &mut Ui, label: &str, value: &mut String, mono: bool, hi
 }
 
 /// The outline of a rounded box in dashes.
-pub fn dashed_rect(painter: &egui::Painter, rect: Rect, radius: f32, stroke: Stroke) {
+fn dashed_rect(painter: &egui::Painter, rect: Rect, radius: f32, stroke: Stroke) {
     use std::f32::consts::{FRAC_PI_2, PI};
     let corners = [
         (pos2(rect.right() - radius, rect.top() + radius), -FRAC_PI_2),

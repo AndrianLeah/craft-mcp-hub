@@ -48,7 +48,6 @@ struct Made {
     /// Give it folders even though its profile has none.
     confinable: bool,
     kind: StateKind,
-    detail: &'static str,
     tip: &'static str,
     sessions: usize,
     library: Option<&'static str>,
@@ -79,7 +78,6 @@ const APP: Made = Made {
     roots: None,
     confinable: false,
     kind: StateKind::On,
-    detail: "",
     tip: "",
     sessions: 0,
     library: None,
@@ -105,22 +103,15 @@ const PICTURES: Option<&[&str]> = Some(&["C:\\Users\\Public\\Pictures"]);
 const DOCUMENTS: Option<&[&str]> = Some(&["C:\\Users\\Public\\Documents"]);
 const DESKTOP: Option<&[&str]> = Some(&["C:\\Users\\Public\\Desktop\\Designs"]);
 const MUSIC: Option<&[&str]> = Some(&["C:\\Users\\Public\\Music"]);
-const NEW: Made = Made { kind: StateKind::New, detail: "installed, not added yet", ..APP };
+const NEW: Made = Made { kind: StateKind::New, ..APP };
 
 /// Two apps uninstalled after they were added: one no AI client has any more, one Claude
 /// Desktop still has.
 const UNINSTALLED: &[Made] = &[
     Made { id: "photocraft", port: 7801, roots: PICTURES, sessions: 1, chats: &[(CLAUDE_CODE, true, 0)], activity: "busy", minutes: 12, ..APP },
     Made { id: "vectorcraft", port: 7802, kind: StateKind::Off, ..APP },
-    Made { id: "cadcraft", port: 7816, kind: StateKind::NotInstalled, detail: "its command-line tool is gone", ..APP },
-    Made {
-        id: "texturecraft",
-        port: 7817,
-        kind: StateKind::NotInstalled,
-        detail: "its command-line tool is gone, but it is still in Claude Desktop: `crafthub off texturecraft` takes it out",
-        left_in: &["Claude Desktop"],
-        ..APP
-    },
+    Made { id: "cadcraft", port: 7816, kind: StateKind::NotInstalled, ..APP },
+    Made { id: "texturecraft", port: 7817, kind: StateKind::NotInstalled, left_in: &["Claude Desktop"], ..APP },
 ];
 
 /// A busy afternoon: three assistants in four apps, one app that failed and one that isn't in
@@ -213,7 +204,6 @@ const MANY: &[Made] = &[
     Made { id: "cadcraft", port: 7815, kind: StateKind::Off, ..APP },
 ];
 
-/// The same apps with nobody using them.
 /// One engine that many chats connected to, most of them only connected, as AI clients connect
 /// to every app they know: their names must keep to their column.
 const CROWDED: &[Made] = &[
@@ -239,6 +229,7 @@ const CROWDED: &[Made] = &[
     Made { id: "wordcraft", port: 7806, roots: DOCUMENTS, sessions: 1, chats: &[(CLAUDE_DESKTOP, false, 7200)], ..APP },
 ];
 
+/// A few apps with nobody using them.
 const QUIET: &[Made] = &[
     Made { id: "photocraft", port: 7801, roots: PICTURES, kind: StateKind::Ready, ..APP },
     Made { id: "figcraft", port: 7805, roots: DESKTOP, kind: StateKind::Ready, ..APP },
@@ -248,29 +239,21 @@ const QUIET: &[Made] = &[
 ];
 
 const ROWS_1: &[Made] = &[
-    Made { id: "photocraft", port: 7801, roots: PICTURES, detail: "2 sessions", sessions: 2, check: Some((true, "24 tools, 180 ms")), ..APP },
-    Made { id: "vectorcraft", port: 7802, roots: DOCUMENTS, detail: "no sessions", check: Some((false, "no answer in 10 s")), ..APP },
-    Made { id: "pdfcraft", port: 7804, roots: DOCUMENTS, kind: StateKind::Ready, detail: "starts with the next session", ..APP },
-    Made { id: "wordcraft", port: 7806, roots: DOCUMENTS, kind: StateKind::Starting, detail: "the engine is getting ready", ..APP },
+    Made { id: "photocraft", port: 7801, roots: PICTURES, sessions: 2, check: Some((true, "24 tools, 180 ms")), ..APP },
+    Made { id: "vectorcraft", port: 7802, roots: DOCUMENTS, check: Some((false, "no answer in 10 s")), ..APP },
+    Made { id: "pdfcraft", port: 7804, roots: DOCUMENTS, kind: StateKind::Ready, ..APP },
+    Made { id: "wordcraft", port: 7806, roots: DOCUMENTS, kind: StateKind::Starting, ..APP },
     Made { id: "figcraft", port: 7805, roots: DESKTOP, kind: StateKind::Error, tip: "The engine exits at once: see Diagnose.", ..APP },
     Made { id: "lightcraft", port: 7803, kind: StateKind::PortBusy, tip: "Port 7803 is used by another program.", free_port: Some(7811), ..APP },
 ];
 
 const ROWS_2: &[Made] = &[
-    Made { id: "gridcraft", port: 7808, detail: "no sessions", stale: true, ..APP },
-    Made { id: "deckcraft", port: 7807, roots: DOCUMENTS, detail: "no sessions", missing_from: &["Codex"], ..APP },
-    Made {
-        id: "lightcraft",
-        alias: Some("lightcraft-holidays"),
-        port: 7803,
-        detail: "1 session",
-        sessions: 1,
-        library: Some("D:\\Photos\\Holidays 2026"),
-        ..APP
-    },
+    Made { id: "gridcraft", port: 7808, stale: true, ..APP },
+    Made { id: "deckcraft", port: 7807, roots: DOCUMENTS, missing_from: &["Codex"], ..APP },
+    Made { id: "lightcraft", alias: Some("lightcraft-holidays"), port: 7803, sessions: 1, library: Some("D:\\Photos\\Holidays 2026"), ..APP },
     Made { id: "designcraft", port: 7809, roots: Some(&[]), confinable: true, kind: StateKind::Off, ..APP },
     Made { id: "soundcraft", port: 7810, roots: MUSIC, confinable: true, kind: StateKind::Off, ..APP },
-    Made { id: "photocraft", alias: Some("photocraft-menu"), port: 7801, roots: PICTURES, detail: "2 sessions", sessions: 2, ..APP },
+    Made { id: "photocraft", alias: Some("photocraft-menu"), port: 7801, roots: PICTURES, sessions: 2, ..APP },
 ];
 
 const LIVE: &[Made] = &[
@@ -308,24 +291,11 @@ const ABSENT: &[&str] = &[
     "wordcraft",
 ];
 
-fn label(kind: StateKind) -> &'static str {
-    match kind {
-        StateKind::NotInstalled => "Not installed",
-        StateKind::New => "New",
-        StateKind::Off => "Off",
-        StateKind::Other => "Other setup",
-        StateKind::Ready => "Ready",
-        StateKind::Starting => "Starting",
-        StateKind::On => "On",
-        StateKind::Error => "Error",
-        StateKind::PortBusy => "Port in use",
-    }
-}
-
 fn state(kind: StateKind) -> AppState {
     AppState {
         kind,
-        label: label(kind).to_string(),
+        // The words `crafthub list` says it with: the panel has its own.
+        label: String::new(),
         detail: String::new(),
         tip: String::new(),
         library: None,
@@ -442,7 +412,6 @@ fn rows(made: &[Made], absent: &[&str]) -> Vec<Row> {
                 app.id = alias.to_string();
             }
             let mut state = state(made.kind);
-            state.detail = made.detail.to_string();
             state.tip = made.tip.to_string();
             state.library = made.library.map(str::to_string);
             state.stale = made.stale;
