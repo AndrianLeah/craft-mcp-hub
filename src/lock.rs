@@ -47,7 +47,7 @@ mod tests {
     #[test]
     fn a_lock_is_held_by_one_at_a_time() {
         let dir = Folder::new("lock");
-        let file = dir.join("hub").join("config.toml.lock");
+        let file = dir.join("hub").join("config.lock");
         let first = take(&file, Duration::ZERO).unwrap().expect("nobody holds it");
         assert!(take(&file, Duration::from_millis(60)).unwrap().is_none(), "held");
         let let_go = AtomicBool::new(false);

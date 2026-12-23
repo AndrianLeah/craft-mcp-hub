@@ -555,7 +555,7 @@ control = 7730
     /// Runs a test on a settings file of its own, not made yet, and its lock.
     fn in_a_folder(name: &str, test: impl FnOnce(&Path, &Path)) {
         let dir = Folder::new(name);
-        test(&dir.join("config.toml"), &dir.join("config.toml.lock"));
+        test(&dir.join("config.toml"), &dir.join("config.lock"));
     }
 
     #[test]

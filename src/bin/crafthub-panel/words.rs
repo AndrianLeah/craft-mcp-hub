@@ -632,8 +632,8 @@ mod tests {
     fn settings_errors() -> [SettingsError; 5] {
         [
             SettingsError::Unreadable(broken()),
-            SettingsError::Busy { lock: "D:/config.toml.lock".into() },
-            SettingsError::NoLock { lock: "D:/config.toml.lock".into(), why: owned("access denied") },
+            SettingsError::Busy { lock: "D:/config.lock".into() },
+            SettingsError::NoLock { lock: "D:/config.lock".into(), why: owned("access denied") },
             SettingsError::NotWritten { file: "D:/config.toml".into(), why: WriteError::ReadOnly("D:/config.toml".into()) },
             SettingsError::NotWritten { file: "D:/config.toml".into(), why: WriteError::System(owned("the disk is full")) },
         ]

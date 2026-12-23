@@ -24,6 +24,7 @@ pub const ALL: &[Test] = &[
     ("settings_that_cant_be_read_are_never_changed", settings_that_cant_be_read_are_never_changed),
     ("checks_that_nothing_started_ask_the_hub", checks_that_nothing_started_ask_the_hub),
     ("changes_made_at_the_same_time_are_all_kept", changes_made_at_the_same_time_are_all_kept),
+    ("a_panel_from_before_an_update_can_still_change_the_settings", a_panel_from_before_an_update_can_still_change_the_settings),
     ("a_folder_saved_by_an_older_hub_is_still_given_and_then_written_anew", a_folder_saved_by_an_older_hub_is_still_given_and_then_written_anew),
     ("root_refuses_folders_the_engine_cant_take", root_refuses_folders_the_engine_cant_take),
     ("folders_reach_the_engine_when_the_live_server_cant_start_again", folders_reach_the_engine_when_the_live_server_cant_start_again),
@@ -297,6 +298,21 @@ fn checks_that_nothing_started_ask_the_hub() {
         }
     }
     assert!(wrong.is_empty(), "these tell whether a server started by whether its port is free; ask `hub.server_started_on(port)`:\n{}", wrong.join("\n"));
+}
+
+/// Up to version 1.2.2 a program had the settings to itself by making `config.toml.lock`, which it
+/// deleted after: one still open after an update must find no such file. One it left behind goes with
+/// the hub.
+fn a_panel_from_before_an_update_can_still_change_the_settings() {
+    let hub = TestHub::new("a_panel_from_before_an_update_can_still_change_the_settings");
+    let folder = hub.user.join("Apps");
+    fs::create_dir_all(&folder).unwrap();
+    hub.run(&["app-folders", "add", arg(&folder)]);
+    let lock = hub.home.join("config.toml.lock");
+    fs::OpenOptions::new().write(true).create_new(true).open(&lock).expect("the lock of 1.2.2 is free");
+    hub.run(&["app-folders", "remove", arg(&folder)]);
+    hub.run(&["uninstall", "--yes"]);
+    assert!(!lock.exists());
 }
 
 /// Two programs (the panel, a command, two assistants) changing the settings at the same moment
@@ -1492,7 +1508,7 @@ fn uninstall_with_settings_that_cant_be_read_still_cleans_the_clients() {
     assert_eq!(fs::read(&file).unwrap(), broken, "{said}");
     assert!(said.contains(&format!("{} can't be read: ", file.display())) && said.contains("it may name custom apps still in an AI client"), "{said}");
     assert!(said.contains("Uninstalled, except for what is listed above."), "{said}");
-    for name in ["logs", "backup", "token", "config.toml.lock"] {
+    for name in ["logs", "backup", "token", "config.lock"] {
         assert!(!hub.home.join(name).exists(), "{name} is still there");
     }
 }

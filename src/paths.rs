@@ -69,8 +69,10 @@ pub fn hub_home() -> PathBuf {
 /// The name of everything the hub keeps in its folder: what uninstalling deletes there. Each has
 /// its path from a function below; the ones beside another (a lock, a signature, a file being
 /// written) are listed too. The languages people add (`lang`) are theirs.
-pub const HUB_FILES: [&str; 15] = [
+pub const HUB_FILES: [&str; 16] = [
     "config.toml",
+    "config.lock",
+    // The settings' lock up to 1.2.2: while it is there, a program of then left open waits.
     "config.toml.lock",
     "clients.lock",
     "token",
@@ -99,7 +101,7 @@ pub fn config_file() -> PathBuf {
 
 /// The settings' lock (see `config::update`).
 pub fn config_lock() -> PathBuf {
-    own("config.toml.lock")
+    own("config.lock")
 }
 
 /// The lock on the AI clients' settings files, held while the hub changes one.

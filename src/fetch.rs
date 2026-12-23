@@ -174,7 +174,8 @@ pub fn fetch_cli(app: &CatalogApp) -> Result<PathBuf, FetchError> {
     files::create_private_dir(&paths::hub_home()).map_err(disk)?;
     fs::create_dir_all(&tools).map_err(disk)?;
     // One download per app at a time: the panel, a command and a server may all want it at once.
-    let _lock = lock::take(&tools.join(format!(".{}.lock", app.id)), Duration::ZERO).map_err(disk)?.ok_or_else(|| FetchError::Busy { app: name() })?;
+    // (Up to 1.2.2 the lock was `.<app>.lock`, and its being there meant a download was going on.)
+    let _lock = lock::take(&tools.join(format!(".{}.download", app.id)), Duration::ZERO).map_err(disk)?.ok_or_else(|| FetchError::Busy { app: name() })?;
     let staging = tools.join(format!(".{}-{}", app.id, std::process::id()));
     let _ = fs::remove_dir_all(&staging);
     let outcome = fs::create_dir_all(&staging).map_err(disk).and_then(|()| fetch_into(app, &staging, &base, &asset, &program, &version));
