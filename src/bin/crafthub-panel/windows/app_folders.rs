@@ -4,7 +4,7 @@ use crate::app::Panel;
 use crate::jobs::Job;
 use crate::theme::th;
 use crate::widgets::{folder_line, modal, modal_head, window_foot, window_link, FolderClick, FootButton, Look, WINDOW_WIDTH};
-use crate::windows::{dropped_folders, pick_folder, Window};
+use crate::windows::{dropped_folders, pick_folder, why_refused, Step, Window};
 use crafthub::sync::lock;
 use eframe::egui::{self, RichText};
 
@@ -17,7 +17,7 @@ impl Panel {
 
     /// Where else to look for apps: portable apps, or apps installed somewhere unusual. Folders are
     /// added (chosen or dropped) and taken away, and kept with Save.
-    pub fn app_folders_window(&self, ctx: &egui::Context, folders: &mut Vec<String>, busy: bool) -> bool {
+    pub(super) fn app_folders_window(&self, ctx: &egui::Context, folders: &mut Vec<String>, busy: bool) -> Step {
         let add = |folders: &mut Vec<String>, folder: String| {
             if !folders.contains(&folder) {
                 folders.push(folder);
@@ -51,12 +51,10 @@ impl Panel {
                 }
                 ui.label(RichText::new(tr!("or drop one on this window")).size(12.0).color(th().caption));
             });
+            why_refused(ui, self.refused.as_ref());
             let save = FootButton::new(tr!("Save"), Look::Primary, &mut save).enabled(!busy);
             window_foot(ui, None, [save, FootButton::new(tr!("Cancel"), Look::Raised, &mut close)]);
         });
-        if save {
-            self.send(Job::SetAppFolders(folders.clone()));
-        }
-        !(save || close || shown.should_close())
+        Step::of(save.then(|| Job::SetAppFolders(folders.clone())), close || shown.should_close())
     }
 }

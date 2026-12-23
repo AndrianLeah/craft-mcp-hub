@@ -8,6 +8,7 @@ use crate::shared::Uninstalling;
 use crate::text::{and_list, sentence};
 use crate::theme::th;
 use crate::widgets::{left_to_do, list_box, modal, modal_head, step_line, window_foot, FootButton, FootNote, LineMark, Look, WINDOW_WIDTH};
+use crate::windows::Step;
 use crafthub::sync::lock;
 use crafthub::uninstall::{Stage, Summary};
 use eframe::egui::{self, RichText};
@@ -102,7 +103,7 @@ pub fn progress_window(ctx: &egui::Context, progress: &Uninstalling) {
 
 impl Panel {
     /// Asks before uninstalling, saying what it will do; `plan` is all of it, step by step.
-    pub fn uninstall_window(&self, ctx: &egui::Context, summary: &Summary, plan: &[String], busy: bool) -> bool {
+    pub(super) fn uninstall_window(&self, ctx: &egui::Context, summary: &Summary, plan: &[String], busy: bool) -> Step {
         let (mut close, mut confirm) = (false, false);
         let steps = steps_of(summary);
         let shown = modal(ctx, "uninstall", WINDOW_WIDTH, |ui| {
@@ -131,6 +132,7 @@ impl Panel {
                 Some(Uninstalling { apps: summary.apps, stages, stage: None, done: Vec::new(), left_over: None, finished: false });
             self.send(Job::Uninstall);
         }
-        !(confirm || close || shown.should_close())
+        // Its progress has a window of its own.
+        Step::of(None, confirm || close || shown.should_close())
     }
 }

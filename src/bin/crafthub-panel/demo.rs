@@ -12,6 +12,7 @@
 //! `feedback-checked`, `feedback-problem` and `feedback-copied` (what the hub is doing, and the
 //! note after an action), and the windows: `diagnose-checking`, `diagnose-problem`,
 //! `diagnose-good`, `diagnose-live`, `files`, `files-any`, `custom-start`, `custom-chosen`,
+//! `custom-refused` (back with the reason it couldn't be added),
 //! `error`, `uninstall-confirm`, `uninstall-working` and `uninstall-done`; `languages` (the menu
 //! with the languages), `clients-more` (adding an assistant), `clients-none`, `clients-gone`,
 //! `clients-many` and `clients-hidden` (assistants in other numbers), `clients-unread` (one whose
@@ -528,6 +529,7 @@ pub fn shared(scene: &str) -> Shared {
             ),
             app: Some("photocraft".to_string()),
             fix: Some((tr!("Use port {port} and turn on", port = 7811), 7811)),
+            job: None,
         }),
         uninstalling: uninstalling(scene),
         newer: newer.then(|| Newer { version: "0.7.0".to_string(), url: update_check::RELEASES_URL.to_string() }),
@@ -692,7 +694,16 @@ pub fn arrange(panel: &mut Panel, ctx: &egui::Context, scene: &str) {
         }
         "app-folders-none" => panel.open_app_folders(),
         "custom-start" => panel.window = Some(Window::Custom(CustomForm::default())),
-        "custom-chosen" => {
+        "custom-chosen" | "custom-refused" => {
+            if scene == "custom-refused" {
+                panel.refused = Some(Failure {
+                    title: tr!("{name} couldn't be added.", name = "chromaforge").trim_end_matches('.').to_string(),
+                    text: "`C:\\Tools\\Chromaforge\\chromaforge-cli.exe` has no `mcp` command, so the hub can't run it.".to_string(),
+                    app: None,
+                    fix: None,
+                    job: None,
+                });
+            }
             panel.window = Some(Window::Custom(CustomForm {
                 cli: "C:\\Tools\\Chromaforge\\chromaforge-cli.exe".to_string(),
                 id: "chromaforge".to_string(),

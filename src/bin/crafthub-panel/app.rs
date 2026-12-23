@@ -3,7 +3,7 @@
 use crate::actions::ThisHub;
 use crate::jobs::Job;
 use crate::model::{self, Card, Overview};
-use crate::shared::{Busy, CheckResult, ClientRow, Note, Row, Shared};
+use crate::shared::{Busy, CheckResult, ClientRow, Failure, Note, Row, Shared};
 use crate::theme::{self, th};
 use crate::widgets::style_panel;
 use crate::windows::Window;
@@ -113,6 +113,11 @@ pub struct Panel {
     pub ports: HashMap<String, String>,
     /// The window opened over the panel.
     pub window: Option<Window>,
+    /// A form whose job was asked for, out of sight until that is over: it comes back if the job
+    /// couldn't be done, with all that was typed.
+    pub sent: Option<(Window, Job)>,
+    /// Why the job of the form that is open couldn't be done, when it has come back.
+    pub refused: Option<Failure>,
     /// The diagnosis shows its full report.
     pub show_report: bool,
     /// The languages there are, as the language menu last found them.
@@ -189,6 +194,8 @@ impl Panel {
             theme,
             ports: HashMap::new(),
             window: None,
+            sent: None,
+            refused: None,
             show_report: false,
             languages: lang::available(),
             newer_dismissed: false,

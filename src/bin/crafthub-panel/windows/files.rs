@@ -5,14 +5,14 @@ use crate::forms::RootEdit;
 use crate::jobs::Job;
 use crate::theme::th;
 use crate::widgets::{choice, folder_line, modal, modal_head, window_foot, window_link, Flat, FolderClick, FootButton, FootNote, Look, WINDOW_WIDTH};
-use crate::windows::{dropped_folders, pick_folder};
+use crate::windows::{dropped_folders, pick_folder, why_refused, Step};
 use crafthub::paths;
 use eframe::egui::{self, RichText};
 
 impl Panel {
     /// Files it may use: any file, which is where it starts, or only some folders, which can be
     /// added and taken away. An app that saves into one folder only has that folder chosen too.
-    pub fn files_window(&self, ctx: &egui::Context, edit: &mut RootEdit, busy: bool) -> bool {
+    pub(super) fn files_window(&self, ctx: &egui::Context, edit: &mut RootEdit, busy: bool) -> Step {
         // A folder dropped on the window is added to the list (or takes the place of the one
         // folder an engine can have).
         for folder in dropped_folders(ctx) {
@@ -98,15 +98,16 @@ impl Panel {
             if only {
                 edit.any = false;
             }
+            why_refused(ui, self.refused.as_ref());
             let note = edit.running.then(|| tr!("{name} restarts to apply it.", name = edit.name));
             let ready = edit.any || !edit.folders.is_empty();
             let save = FootButton::new(tr!("Save"), Look::Primary, &mut save).enabled(!busy && ready);
             window_foot(ui, note.as_deref().map(FootNote::Words), [save, FootButton::new(tr!("Cancel"), Look::Raised, &mut close)]);
         });
-        if save {
+        let ask = save.then(|| {
             let folders = if edit.any { Vec::new() } else { edit.folders.clone() };
-            self.send(Job::SetRoots(edit.id.clone(), folders, edit.saving().map(str::to_owned)));
-        }
-        !(save || close || shown.should_close())
+            Job::SetRoots(edit.id.clone(), folders, edit.saving().map(str::to_owned))
+        });
+        Step::of(ask, close || shown.should_close())
     }
 }

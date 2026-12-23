@@ -5,6 +5,7 @@ use crate::forms::{refused_id, CustomForm};
 use crate::jobs::Job;
 use crate::theme::th;
 use crate::widgets::{chosen_file, drop_zone, fold, modal, modal_head, window_field, window_foot, FootButton, Look, SMALL_SIZE, WINDOW_WIDTH};
+use crate::windows::{why_refused, Step};
 use crafthub::hub::AddOptions;
 use crafthub::sync::lock;
 use eframe::egui::{self, Margin, RichText};
@@ -12,7 +13,7 @@ use eframe::egui::{self, Margin, RichText};
 impl Panel {
     /// Add a custom app: its command-line tool, dropped or chosen, then its names, filled in from
     /// the file. How to start it is folded away under More options.
-    pub fn custom_window(&self, ctx: &egui::Context, form: &mut CustomForm, now: &Now) -> bool {
+    pub(super) fn custom_window(&self, ctx: &egui::Context, form: &mut CustomForm, now: &Now) -> Step {
         // A file dropped on the window is the app's command-line tool.
         if let Some(dropped) = ctx.input(|input| input.raw.dropped_files.first().and_then(|file| file.path.clone())) {
             form.choose(&dropped, &now.rows);
@@ -83,11 +84,12 @@ impl Panel {
                     });
                 }
             }
+            why_refused(ui, self.refused.as_ref());
             let ready = !form.cli.is_empty() && refused_id(&form.id, &now.rows).is_none() && recognized != Some(false);
             let add = FootButton::new(tr!("Add and turn on"), Look::Primary, &mut add).enabled(!now.working() && ready);
             window_foot(ui, None, [add, FootButton::new(tr!("Cancel"), Look::Raised, &mut close)]);
         });
-        if add {
+        let ask = add.then(|| {
             let text = |s: &str| (!s.trim().is_empty()).then(|| s.trim().to_string());
             let options = AddOptions {
                 cli: text(&form.cli.replace('"', "")),
@@ -97,8 +99,8 @@ impl Panel {
                 port: None,
                 settings: text(&form.settings).into_iter().collect(),
             };
-            self.send(Job::AddCustom { id: form.id.trim().to_string(), options });
-        }
-        !(add || close || shown.should_close())
+            Job::AddCustom { id: form.id.trim().to_string(), options }
+        });
+        Step::of(ask, close || shown.should_close())
     }
 }

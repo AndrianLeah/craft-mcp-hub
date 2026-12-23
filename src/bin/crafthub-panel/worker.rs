@@ -31,6 +31,12 @@ pub fn short_failure(why: &str, took: Duration) -> String {
 }
 
 impl Failure {
+    /// What went wrong with a job: what is said of it, and why.
+    fn of(job: &Job, said: &str, why: String) -> Failure {
+        let title = said.trim_end_matches('.').to_string();
+        Failure { title, text: why, app: job.about().map(str::to_string), fix: None, job: Some(job.clone()) }
+    }
+
     /// For an app that couldn't turn on because something has its port: says so, and offers a
     /// free one.
     fn offer_free_port(&mut self, id: &str) {
@@ -143,7 +149,7 @@ fn broke(job: &Job, shared: &Mutex<Shared>, panic: &(dyn std::any::Any + Send)) 
     if matches!(job, Job::Diagnose(_)) {
         state.diagnosis = None;
     }
-    let failure = Failure { title: said.trim_end_matches('.').to_string(), text: why, app: job.about().map(str::to_string), fix: None };
+    let failure = Failure::of(job, &said, why);
     state.failed(said, failure);
 }
 
@@ -163,7 +169,7 @@ fn run(job: &Job, shared: &Mutex<Shared>, ctx: &egui::Context, hub: &dyn Actions
     hub.refresh(shared);
     let failure = outcome.as_ref().err().map(|why| {
         let said = job.failed(&name).unwrap_or_else(|| why.clone());
-        let mut failure = Failure { title: said.trim_end_matches('.').to_string(), text: why.clone(), app: job.about().map(str::to_string), fix: None };
+        let mut failure = Failure::of(job, &said, why.clone());
         if let (true, Some(id)) = (job.turns_on(), job.about()) {
             failure.offer_free_port(id);
         }

@@ -58,6 +58,8 @@ pub struct Failure {
     pub app: Option<String>,
     /// The fix, as the window's main button: its words, and the port it moves the app to.
     pub fix: Option<(String, u16)>,
+    /// The job that couldn't be done.
+    pub job: Option<Job>,
 }
 
 /// Uninstalling, as its window shows it.

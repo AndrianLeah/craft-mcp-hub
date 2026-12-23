@@ -447,13 +447,29 @@ pub fn step_line(ui: &mut Ui, mark: LineMark, text: &str, color: Color32) {
 
 /// Something left to do by hand, in amber, after its mark.
 pub fn left_to_do(ui: &mut Ui, text: &str) {
-    egui::Frame::new().fill(th().tile_amber).corner_radius(12).inner_margin(Margin { left: 8, right: 14, top: 10, bottom: 10 }).show(ui, |ui| {
+    marked_box(ui, th().tile_amber, LineMark::Warned, |ui| drop(ui.add(egui::Label::new(RichText::new(text).color(th().text)).wrap())));
+}
+
+/// What went wrong, in red, and why.
+pub fn problem_box(ui: &mut Ui, title: &str, why: &str) {
+    marked_box(ui, th().tile_red, LineMark::Failed, |ui| {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.add(egui::Label::new(RichText::new(title).color(th().red_text)).wrap());
+            ui.add(egui::Label::new(RichText::new(why).color(th().text)).wrap());
+        });
+    });
+}
+
+/// A tinted box, with what `add` says after its mark.
+fn marked_box(ui: &mut Ui, fill: Color32, mark: LineMark, add: impl FnOnce(&mut Ui)) {
+    egui::Frame::new().fill(fill).corner_radius(12).inner_margin(Margin { left: 8, right: 14, top: 10, bottom: 10 }).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
             let (rect, _) = ui.allocate_exact_size(vec2(20.0, line_height(ui, BODY_SIZE)), Sense::hover());
-            paint_mark(ui, rect.center(), LineMark::Warned);
-            ui.add(egui::Label::new(RichText::new(text).color(th().text)).wrap());
+            paint_mark(ui, rect.center(), mark);
+            add(ui);
         });
     });
 }

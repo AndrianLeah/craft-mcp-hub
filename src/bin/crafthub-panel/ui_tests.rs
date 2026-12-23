@@ -7,7 +7,7 @@ use crate::app::{Panel, Tab};
 use crate::forms::CustomForm;
 use crate::jobs::Job;
 use crate::note::NOTE_LASTS;
-use crate::shared::{CheckResult, Link, Note};
+use crate::shared::{CheckResult, Failure, Link, Note};
 use crate::widgets::style_panel;
 use crate::windows::Window;
 use crate::{lang, model};
@@ -462,6 +462,7 @@ fn sweep_windows_and_menus() {
         "files-any",
         "custom-start",
         "custom-chosen",
+        "custom-refused",
         "uninstall-confirm",
         "uninstall-working",
         "uninstall-done",
@@ -974,6 +975,64 @@ fn a_custom_app_never_takes_another_apps_name() {
     }
     panel.settle();
     assert!(enabled(&panel), "{:?}", panel.names());
+}
+
+/// A form whose job can't be done comes back as it was filled in, with the reason; one that was
+/// done is gone.
+#[test]
+fn a_form_that_is_refused_comes_back_as_it_was_filled_in() {
+    let forms = [
+        ("custom-chosen", "Add and turn on", "Add a custom app"),
+        ("files", "Save", "Files PhotoCraft may use"),
+        ("app-folders", "Save", "Where to look for apps"),
+    ];
+    for (scene, button, title) in forms {
+        for width in [480.0, 1000.0] {
+            let mut panel = Driver::new(scene, width, 900.0);
+            if let Some(Window::Custom(form)) = &mut panel.panel.window {
+                (form.name, form.settings) = ("My own".into(), "D:\\Settings".into());
+            }
+            panel.click(Role::Button, button);
+            assert!(!panel.has(Role::Label, title), "{scene}: out of the way while its job runs");
+            let job = panel.jobs.try_recv().expect("the job");
+            // The worker says it couldn't be done.
+            let fails = |panel: &mut Driver, job: &Job| {
+                let mut shared = lock(&panel.panel.shared);
+                shared.over(job);
+                let failure =
+                    Failure { title: "It couldn't be done".into(), text: "There is no such folder.".into(), app: None, fix: None, job: Some(job.clone()) };
+                shared.failed("It couldn't be done.".into(), failure);
+                drop(shared);
+                panel.settle();
+            };
+            fails(&mut panel, &job);
+            assert!(panel.has(Role::Label, title) && panel.has(Role::Label, "There is no such folder."), "{scene} at {width}: {:?}", panel.names());
+            assert!(lock(&panel.panel.shared).failure.is_none(), "{scene}: said in one window");
+            if let Some(Window::Custom(form)) = &panel.panel.window {
+                assert_eq!((form.id.as_str(), form.name.as_str(), form.settings.as_str()), ("chromaforge", "My own", "D:\\Settings"));
+            }
+            // Asked for again, it is done: the form is gone, and so is the reason.
+            panel.click(Role::Button, button);
+            assert_eq!(panel.jobs(), [format!("{job:?}")], "{scene}");
+            assert!(panel.panel.window.is_none() && panel.panel.sent.is_none() && panel.panel.refused.is_none(), "{scene}");
+        }
+    }
+    // Added, but not turned on: the app is there now, and the window with the fix says why.
+    let mut panel = Driver::new("custom-chosen", 1000.0, 900.0);
+    panel.click(Role::Button, "Add and turn on");
+    let job = panel.jobs.try_recv().expect("the job");
+    {
+        let mut shared = lock(&panel.panel.shared);
+        let mut row = shared.rows[0].clone();
+        (row.app.id, row.app.name) = ("chromaforge".into(), "Chromaforge".into());
+        shared.rows.push(row);
+        shared.over(&job);
+        let failure =
+            Failure { title: "Its port is taken".into(), text: "Another program has it.".into(), app: Some("chromaforge".into()), fix: None, job: Some(job) };
+        shared.failed("Its port is taken.".into(), failure);
+    }
+    panel.settle();
+    assert!(panel.panel.window.is_none() && panel.has(Role::Label, "Its port is taken"), "{:?}", panel.names());
 }
 
 /// A note that names many apps goes over several lines instead of past the window's edges.
