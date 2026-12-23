@@ -4,7 +4,7 @@ use crate::app::Panel;
 use crate::forms::RootEdit;
 use crate::jobs::Job;
 use crate::theme::th;
-use crate::widgets::{choice, folder_line, modal, modal_head, window_foot, window_link, Flat, FolderClick, FootButton, FootNote, Look, WINDOW_WIDTH};
+use crate::widgets::{choice, folder_line, modal, window_foot, window_link, Flat, FolderClick, FootButton, FootNote, Head, Look, WINDOW_WIDTH};
 use crate::windows::{dropped_folders, pick_folder, why_refused, Step};
 use crafthub::paths;
 use eframe::egui::{self, RichText};
@@ -19,9 +19,9 @@ impl Panel {
             edit.add(folder);
         }
         let (mut close, mut save) = (false, false);
-        let shown = modal(ctx, "files", WINDOW_WIDTH, |ui| {
-            let (title, about) = (tr!("Files {name} may use", name = edit.name), tr!("Assistants can open and save files only where you allow it."));
-            close |= modal_head(ui, None, &title, &about, true);
+        let (title, about) = (tr!("Files {name} may use", name = edit.name), tr!("Assistants can open and save files only where you allow it."));
+        let head = Head { title: &title, about: &about, closable: true, ..Head::default() };
+        let closed = modal(ctx, "files", WINDOW_WIDTH, &head, |ui| {
             let any = choice(ui, edit.any, &tr!("Any file I can open"), |ui, selected| {
                 ui.label(RichText::new(tr!("Any file I can open")).size(14.0).color(th().text));
                 ui.add(
@@ -108,6 +108,6 @@ impl Panel {
             let folders = if edit.any { Vec::new() } else { edit.folders.clone() };
             Job::SetRoots(edit.id.clone(), folders, edit.saving().map(str::to_owned))
         });
-        Step::of(ask, close || shown.should_close())
+        Step::of(ask, close || closed)
     }
 }

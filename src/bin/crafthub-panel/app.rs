@@ -5,7 +5,7 @@ use crate::jobs::Job;
 use crate::model::{self, Card, Overview};
 use crate::shared::{Busy, CheckResult, ClientRow, Failure, Note, Row, Shared};
 use crate::theme::{self, th};
-use crate::widgets::style_panel;
+use crate::widgets::{focus_ring, style_panel};
 use crate::windows::Window;
 use crate::worker::worker;
 use crate::{demo, lang};
@@ -281,6 +281,7 @@ impl Panel {
 
         self.note(ctx, now.note.as_ref());
         self.windows(ctx, &now);
+        focus_ring(ctx);
         self.take_screenshot(ctx, self.demo || (now.loaded && !now.working()));
     }
 }

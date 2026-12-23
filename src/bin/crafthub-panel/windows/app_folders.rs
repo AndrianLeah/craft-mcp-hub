@@ -3,7 +3,7 @@
 use crate::app::Panel;
 use crate::jobs::Job;
 use crate::theme::th;
-use crate::widgets::{folder_line, modal, modal_head, window_foot, window_link, FolderClick, FootButton, Look, WINDOW_WIDTH};
+use crate::widgets::{folder_line, modal, window_foot, window_link, FolderClick, FootButton, Head, Look, WINDOW_WIDTH};
 use crate::windows::{dropped_folders, pick_folder, why_refused, Step, Window};
 use crafthub::sync::lock;
 use eframe::egui::{self, RichText};
@@ -27,9 +27,9 @@ impl Panel {
             add(folders, folder);
         }
         let (mut close, mut save) = (false, false);
-        let shown = modal(ctx, "app-folders", WINDOW_WIDTH, |ui| {
-            let about = tr!("The hub finds the apps the ArtCraft launcher installs by itself. For portable apps, or apps installed somewhere else, add the folder they are in: the hub looks in it, and in the folders inside it.");
-            close |= modal_head(ui, None, &tr!("Where to look for apps"), &about, true);
+        let about = tr!("The hub finds the apps the ArtCraft launcher installs by itself. For portable apps, or apps installed somewhere else, add the folder they are in: the hub looks in it, and in the folders inside it.");
+        let head = Head { title: &tr!("Where to look for apps"), about: &about, closable: true, ..Head::default() };
+        let closed = modal(ctx, "app-folders", WINDOW_WIDTH, &head, |ui| {
             if folders.is_empty() {
                 ui.label(RichText::new(tr!("No folder yet: the hub looks only where apps are installed.")).size(12.5).color(th().muted));
             }
@@ -55,6 +55,6 @@ impl Panel {
             let save = FootButton::new(tr!("Save"), Look::Primary, &mut save).enabled(!busy);
             window_foot(ui, None, [save, FootButton::new(tr!("Cancel"), Look::Raised, &mut close)]);
         });
-        Step::of(save.then(|| Job::SetAppFolders(folders.clone())), close || shown.should_close())
+        Step::of(save.then(|| Job::SetAppFolders(folders.clone())), close || closed)
     }
 }

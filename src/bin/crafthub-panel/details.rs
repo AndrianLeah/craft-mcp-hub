@@ -10,8 +10,8 @@ use crate::shared::Row;
 use crate::text::{bytes, figures_in_words, file_name, since};
 use crate::theme::{self, th};
 use crate::widgets::{
-    caption, cell, galley, label_up_to, link, menu_item, paint_check, paint_fold, paint_more, paint_text, paint_turning, place_of, words, Flat, Look, Popup,
-    BODY_SIZE, SMALL_SIZE,
+    caption, cell, galley, label_up_to, link, menu_item, name_field, paint_check, paint_fold, paint_more, paint_text, paint_turning, place_of, words, Flat,
+    Look, Popup, BODY_SIZE, SMALL_SIZE,
 };
 use crate::windows::Window;
 use crafthub::hub::{self, App, AppState, Origin, StateKind};
@@ -304,6 +304,7 @@ impl Panel {
                 .margin(Margin::symmetric(12, 7))
                 .font(FontId::proportional(13.0));
             let searching = ui.add(field);
+            name_field(&searching, &tr!("Search apps"));
             if this.details_search.is_empty() {
                 ui.add_space(10.0);
             } else {
@@ -323,7 +324,7 @@ impl Panel {
             let id = egui::Id::new("details states");
             let button = filter_button(ui, id, &states_label, None, !states.is_empty());
             let at = button.rect.left_bottom() + vec2(0.0, 6.0);
-            Popup { id, button: &button, at, pivot: egui::Align2::LEFT_TOP, width: 230.0, stays: true }.show(ui, |ui| {
+            Popup { id, name: &tr!("State"), button: &button, at, pivot: egui::Align2::LEFT_TOP, width: 230.0, stays: true }.show(ui, |ui| {
                 for show in model::Show::EVERY {
                     let count = present.iter().filter(|row| model::shows(row, overview, &[show], &search, &by)).count();
                     let chosen = states.contains(&show);
@@ -347,7 +348,7 @@ impl Panel {
             let first = picked_users.first().map(|assistant| theme::client_color(assistant.client));
             let button = filter_button(ui, id, &users_label, first, first.is_some());
             let at = button.rect.left_bottom() + vec2(0.0, 6.0);
-            Popup { id, button: &button, at, pivot: egui::Align2::LEFT_TOP, width: 250.0, stays: true }.show(ui, |ui| {
+            Popup { id, name: &tr!("Assistants"), button: &button, at, pivot: egui::Align2::LEFT_TOP, width: 250.0, stays: true }.show(ui, |ui| {
                 for assistant in &users {
                     let key = assistant.key();
                     let count = present.iter().filter(|row| model::shows(row, overview, &states, &search, std::slice::from_ref(&key))).count();
@@ -568,6 +569,7 @@ impl Panel {
                 .desired_width(45.0)
                 .char_limit(5),
         );
+        name_field(&field, &tr!("Port of {name}", name = app.name));
         // A field that waits loses the focus, which isn't leaving it: what is typed so far stays, to
         // go on with afterwards.
         if busy {
@@ -735,7 +737,7 @@ impl Panel {
         let live = app.live.is_some();
         let can_go_live = row.can_go_live && app.configured && app.installed() && !row.live_set_up;
         let at = more.rect.right_bottom() + vec2(0.0, 4.0);
-        Popup { id, button: &more, at, pivot: egui::Align2::RIGHT_TOP, width: 228.0, stays: false }.show(ui, |ui| {
+        Popup { id, name: &app.name, button: &more, at, pivot: egui::Align2::RIGHT_TOP, width: 228.0, stays: false }.show(ui, |ui| {
             match state.kind {
                 StateKind::New => {
                     if menu_item(ui, &tr!("Add"), th().text, None, app.available()).clicked() {

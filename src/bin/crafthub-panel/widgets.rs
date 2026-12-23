@@ -203,9 +203,20 @@ pub const WINDOW_WIDTH: f32 = 540.0;
 
 pub const FAILURE_WIDTH: f32 = 500.0;
 
+/// The top of a window: its round mark if it has one, its title, a line about it, and × to close
+/// it.
+#[derive(Default)]
+pub struct Head<'a> {
+    pub badge: Option<Badge>,
+    pub title: &'a str,
+    pub about: &'a str,
+    pub closable: bool,
+}
+
 /// A window over the dimmed panel, `width` wide, or as wide as the panel's window lets it be;
-/// what doesn't fit in the window's height scrolls. For screen readers it is one dialog, `id`.
-pub fn modal<R>(ctx: &egui::Context, id: &str, width: f32, add: impl FnOnce(&mut Ui) -> R) -> egui::ModalResponse<R> {
+/// what doesn't fit in the window's height scrolls. For screen readers it is one dialog, named as
+/// its title. Returns whether it was closed: with its ×, Escape, or a click outside it.
+pub fn modal(ctx: &egui::Context, id: &str, width: f32, head: &Head, add: impl FnOnce(&mut Ui)) -> bool {
     let screen = ctx.screen_rect();
     let narrow = screen.width() < width + 32.0;
     let width = width.min(screen.width() - 24.0);
@@ -222,10 +233,16 @@ pub fn modal<R>(ctx: &egui::Context, id: &str, width: f32, add: impl FnOnce(&mut
         ui.spacing_mut().item_spacing = vec2(8.0, 12.0);
         let ctx = ui.ctx().clone();
         let height = (screen.height() - 2.0 * f32::from(margin) - 32.0).max(120.0);
-        accessible_group(&ctx, group, egui::accesskit::Role::Dialog, id, || scroll_up_to(ui, group.with("scroll"), height, add))
+        accessible_group(&ctx, group, egui::accesskit::Role::Dialog, head.title, || {
+            scroll_up_to(ui, group.with("scroll"), height, |ui| {
+                let close = modal_head(ui, head);
+                add(ui);
+                close
+            })
+        })
     });
     set_group_bounds(ctx, group, shown.response.rect);
-    shown
+    shown.inner || shown.should_close()
 }
 
 /// What `add` draws, as tall as it is, or `max_height` and scrolling when it is taller. A scroll
@@ -262,6 +279,18 @@ fn accessible_group<R>(ctx: &egui::Context, id: egui::Id, role: egui::accesskit:
     ctx.with_accessibility_parent(id, add)
 }
 
+/// Names a field, which has no words of its own, for screen readers.
+pub fn name_field(response: &egui::Response, words: &str) {
+    response.ctx.accesskit_node_builder(response.id, |node| node.set_label(words));
+}
+
+/// Shows where the keyboard is: a ring around the control that has the focus, whichever it is.
+pub fn focus_ring(ctx: &egui::Context) {
+    let Some(focused) = ctx.memory(|memory| memory.focused()).and_then(|id| ctx.read_response(id)) else { return };
+    let around = focused.interact_rect.expand(2.0);
+    ctx.layer_painter(focused.layer_id).rect_stroke(around, CornerRadius::same(8), Stroke::new(1.5_f32, th().strong), egui::StrokeKind::Outside);
+}
+
 /// What a screen reader says about a control after its name: what is only painted by it.
 pub fn describe(response: &egui::Response, words: &str) {
     if !words.is_empty() {
@@ -282,9 +311,9 @@ fn set_group_bounds(ctx: &egui::Context, id: egui::Id, rect: Rect) {
     });
 }
 
-/// The top of a window: its round mark if it has one, its title and a line about it, and × to
-/// close it. Returns whether × was clicked.
-pub fn modal_head(ui: &mut Ui, badge: Option<Badge>, title: &str, about: &str, closable: bool) -> bool {
+/// Draws the top of a window. Returns whether its × was clicked.
+fn modal_head(ui: &mut Ui, head: &Head) -> bool {
+    let Head { badge, title, about, closable } = *head;
     let mut close = false;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 14.0;
@@ -371,6 +400,28 @@ pub enum LineMark {
     Number(usize),
 }
 
+impl LineMark {
+    /// What the mark says, for who doesn't see it.
+    fn words(self) -> String {
+        match self {
+            LineMark::Done => tr!("done"),
+            LineMark::Failed => tr!("failed"),
+            LineMark::Warned => tr!("needs you"),
+            LineMark::Skipped => tr!("not there"),
+            LineMark::Current => tr!("under way"),
+            LineMark::Waiting => tr!("still to do"),
+            LineMark::Number(n) => n.to_string(),
+        }
+    }
+}
+
+/// A line's mark, in the middle of a place `size` big: a picture, with its words for screen readers.
+fn line_mark(ui: &mut Ui, size: egui::Vec2, mark: LineMark) {
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Image, true, mark.words()));
+    paint_mark(ui, rect.center(), mark);
+}
+
 fn paint_mark(ui: &Ui, center: Pos2, mark: LineMark) {
     let painter = ui.painter();
     let glyph = |text: &str, size: f32, color: Color32| {
@@ -408,7 +459,7 @@ pub fn check_line(ui: &mut Ui, mark: LineMark, name: &str, found: &str, fix: Opt
     if let Some(tint) = tint {
         ui.painter().rect_filled(rect, CornerRadius::same(8), tint);
     }
-    paint_mark(ui, pos2(rect.left() + 18.0, rect.center().y), mark);
+    line_mark(&mut cell(ui, rect, 8.0, 20.0, 20.0, Layout::left_to_right(Align::Center)), vec2(20.0, 20.0), mark);
     let (name_color, found_color) = match mark {
         LineMark::Failed => (th().red_text, th().red_text),
         LineMark::Warned => (th().text, th().amber_text),
@@ -438,8 +489,7 @@ pub fn step_line(ui: &mut Ui, mark: LineMark, text: &str, color: Color32) {
     egui::Frame::new().inner_margin(Margin::same(8)).show(ui, |ui| {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
-            let (rect, _) = ui.allocate_exact_size(vec2(20.0, line_height(ui, BODY_SIZE)), Sense::hover());
-            paint_mark(ui, rect.center(), mark);
+            line_mark(ui, vec2(20.0, line_height(ui, BODY_SIZE)), mark);
             ui.add(egui::Label::new(RichText::new(text).color(color)).wrap());
         });
     });
@@ -467,8 +517,7 @@ fn marked_box(ui: &mut Ui, fill: Color32, mark: LineMark, add: impl FnOnce(&mut 
         ui.set_width(ui.available_width());
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
-            let (rect, _) = ui.allocate_exact_size(vec2(20.0, line_height(ui, BODY_SIZE)), Sense::hover());
-            paint_mark(ui, rect.center(), mark);
+            line_mark(ui, vec2(20.0, line_height(ui, BODY_SIZE)), mark);
             add(ui);
         });
     });
@@ -722,10 +771,11 @@ pub fn chosen_file(ui: &mut Ui, cli: &str, recognized: Option<bool>) -> bool {
 pub fn window_field(ui: &mut Ui, label: &str, value: &mut String, mono: bool, hint: Option<(&str, Color32)>) -> egui::Response {
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 5.0;
-        ui.label(RichText::new(label).size(12.0).color(th().muted));
+        let label = ui.label(RichText::new(label).size(12.0).color(th().muted));
         let font = if mono { FontId::monospace(BODY_SIZE) } else { FontId::proportional(BODY_SIZE) };
         let field =
             ui.add(egui::TextEdit::singleline(value).font(font).background_color(th().surface).margin(Margin::symmetric(12, 9)).desired_width(f32::INFINITY));
+        let field = field.labelled_by(label.id);
         if let Some((hint, color)) = hint {
             ui.add(egui::Label::new(RichText::new(hint).size(SMALL_SIZE).color(color)).wrap());
         }
@@ -758,6 +808,8 @@ fn dashed_rect(painter: &egui::Painter, rect: Rect, radius: f32, stroke: Stroke)
 /// outside it, or Escape, closes it, and so does one in it.
 pub struct Popup<'a> {
     pub id: egui::Id,
+    /// What screen readers call it: as what opens it.
+    pub name: &'a str,
     /// What opens it, whose own click isn't one outside it.
     pub button: &'a egui::Response,
     pub at: Pos2,
@@ -769,7 +821,7 @@ pub struct Popup<'a> {
 
 impl Popup<'_> {
     pub fn show(self, ui: &Ui, add: impl FnOnce(&mut Ui)) {
-        let Popup { id, button, at, pivot, width, stays } = self;
+        let Popup { id, name, button, at, pivot, width, stays } = self;
         if !ui.memory(|memory| memory.is_popup_open(id)) {
             return;
         }
@@ -781,7 +833,7 @@ impl Popup<'_> {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let ctx = ui.ctx().clone();
                 let height = (ctx.screen_rect().height() - 24.0).max(120.0);
-                accessible_group(&ctx, group, egui::accesskit::Role::Menu, "menu", || scroll_up_to(ui, id.with("scroll"), height, add));
+                accessible_group(&ctx, group, egui::accesskit::Role::Menu, name, || scroll_up_to(ui, id.with("scroll"), height, add));
             });
         });
         set_group_bounds(ui.ctx(), group, shown.response.rect);

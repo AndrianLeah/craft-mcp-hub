@@ -4,7 +4,7 @@ use crate::app::Panel;
 use crate::jobs::Job;
 use crate::shared::{DiagnosisView, Note};
 use crate::theme::th;
-use crate::widgets::{check_line, list_box, modal, modal_head, window_foot, FootButton, FootNote, LineMark, Look, DIAGNOSE_WIDTH};
+use crate::widgets::{check_line, list_box, modal, window_foot, FootButton, FootNote, Head, LineMark, Look, DIAGNOSE_WIDTH};
 use crate::{lang, model};
 use crafthub::doctor::{self, Fix, Mark};
 use crafthub::sync::lock;
@@ -27,8 +27,8 @@ impl Panel {
         let mut close = false;
         let mut fix_clicked: Option<Job> = None;
         let (mut turn_on, mut again, mut copy, mut report_clicked) = (false, false, false, false);
-        let shown = modal(ctx, "diagnosis", DIAGNOSE_WIDTH, |ui| {
-            close |= modal_head(ui, Some(verdict.badge), &verdict.title, &verdict.about, true);
+        let head = Head { badge: Some(verdict.badge), title: &verdict.title, about: &verdict.about, closable: true };
+        let closed = modal(ctx, "diagnosis", DIAGNOSE_WIDTH, &head, |ui| {
             list_box(ui, |ui| {
                 for check in &view.checks {
                     let fix = check.fix.as_ref().filter(|_| model::needs_fixing(view, check)).map(|fix| match fix {
@@ -96,7 +96,7 @@ impl Panel {
                 self.send(job);
             }
             self.diagnose(&view.id);
-        } else if close || shown.should_close() {
+        } else if close || closed {
             lock(&self.shared).diagnosis = None;
         }
     }

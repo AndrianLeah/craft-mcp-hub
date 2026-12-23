@@ -7,7 +7,7 @@ use crate::model::Badge;
 use crate::shared::Uninstalling;
 use crate::text::{and_list, sentence};
 use crate::theme::th;
-use crate::widgets::{left_to_do, list_box, modal, modal_head, step_line, window_foot, FootButton, FootNote, LineMark, Look, WINDOW_WIDTH};
+use crate::widgets::{left_to_do, list_box, modal, step_line, window_foot, FootButton, FootNote, Head, LineMark, Look, WINDOW_WIDTH};
 use crate::windows::Step;
 use crafthub::sync::lock;
 use crafthub::uninstall::{Stage, Summary};
@@ -65,8 +65,7 @@ pub fn progress_window(ctx: &egui::Context, progress: &Uninstalling) {
         (true, false) => (Badge::Problem, tr!("Not everything could be deleted"), tr!("What is left is below.")),
     };
     let mut close = false;
-    modal(ctx, "uninstalling", WINDOW_WIDTH, |ui| {
-        modal_head(ui, Some(badge), &title, &about, false);
+    modal(ctx, "uninstalling", WINDOW_WIDTH, &Head { badge: Some(badge), title: &title, about: &about, closable: false }, |ui| {
         list_box(ui, |ui| {
             for &stage in &progress.stages {
                 let [doing, done, to_do] = stage_words(stage, progress.apps);
@@ -106,15 +105,15 @@ impl Panel {
     pub(super) fn uninstall_window(&self, ctx: &egui::Context, summary: &Summary, plan: &[String], busy: bool) -> Step {
         let (mut close, mut confirm) = (false, false);
         let steps = steps_of(summary);
-        let shown = modal(ctx, "uninstall", WINDOW_WIDTH, |ui| {
+        // Asking first needs the person: amber; the button that removes is the red one.
+        let (badge, about) = if steps.is_empty() { (Badge::Off, String::new()) } else { (Badge::Notice, tr!("Here is what happens:")) };
+        let head = Head { badge: Some(badge), title: &tr!("Uninstall Craft MCP Hub?"), about: &about, closable: true };
+        let closed = modal(ctx, "uninstall", WINDOW_WIDTH, &head, |ui| {
             if steps.is_empty() {
-                close |= modal_head(ui, Some(Badge::Off), &tr!("Uninstall Craft MCP Hub?"), "", true);
                 ui.label(RichText::new(tr!("There is nothing to remove.")).color(th().text));
                 window_foot(ui, None, [FootButton::new(tr!("Close"), Look::Raised, &mut close)]);
                 return;
             }
-            // Asking first needs the person: amber; the button that removes is the red one.
-            close |= modal_head(ui, Some(Badge::Notice), &tr!("Uninstall Craft MCP Hub?"), &tr!("Here is what happens:"), true);
             list_box(ui, |ui| {
                 for (index, (_, step)) in steps.iter().enumerate() {
                     step_line(ui, LineMark::Number(index + 1), step, th().text);
@@ -133,6 +132,6 @@ impl Panel {
             self.send(Job::Uninstall);
         }
         // Its progress has a window of its own.
-        Step::of(None, confirm || close || shown.should_close())
+        Step::of(None, confirm || close || closed)
     }
 }

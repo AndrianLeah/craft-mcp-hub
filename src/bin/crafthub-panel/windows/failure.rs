@@ -6,7 +6,7 @@ use crate::lang;
 use crate::model::Badge;
 use crate::shared::Failure;
 use crate::theme::th;
-use crate::widgets::{modal, modal_head, window_foot, FootButton, FootNote, Look, FAILURE_WIDTH};
+use crate::widgets::{modal, window_foot, FootButton, FootNote, Head, Look, FAILURE_WIDTH};
 use crafthub::sync::lock;
 use eframe::egui::{self, RichText};
 
@@ -14,8 +14,8 @@ impl Panel {
     /// What went wrong, with the fix as the main button when there is one.
     pub fn failure_window(&mut self, ctx: &egui::Context, failure: &Failure, busy: bool) {
         let (mut close, mut fix, mut diagnose) = (false, false, false);
-        let shown = modal(ctx, "failure", FAILURE_WIDTH, |ui| {
-            close |= modal_head(ui, Some(Badge::Problem), &failure.title, "", true);
+        let head = Head { badge: Some(Badge::Problem), title: &failure.title, about: "", closable: true };
+        let closed = modal(ctx, "failure", FAILURE_WIDTH, &head, |ui| {
             // Why comes from the hub, in English: translated as shown.
             ui.add(egui::Label::new(RichText::new(lang::any(&failure.text)).color(th().text)).wrap());
             let label = tr!("Diagnose");
@@ -26,7 +26,7 @@ impl Panel {
                 None => window_foot(ui, link, [close]),
             }
         });
-        if fix || diagnose || close || shown.should_close() {
+        if fix || diagnose || close || closed {
             lock(&self.shared).failure = None;
         }
         if let (true, Some(app), Some((_, port))) = (fix, &failure.app, &failure.fix) {

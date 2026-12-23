@@ -44,11 +44,14 @@ fn figures_row(ui: &mut Ui, overview: &Overview, small: bool, right_aligned: boo
     let painter = ui.painter();
     let mut x = rect.left();
     for (i, (number, label, mark, width)) in laid.into_iter().enumerate() {
+        let said = format!("{} {}", number.text(), label.text());
         if i > 0 {
             x += gap;
             painter.rect_filled(Rect::from_min_size(pos2(x, rect.top() + 4.0), vec2(1.0, height - 8.0)), CornerRadius::ZERO, theme::INK.gamma_multiply(0.18));
             x += 1.0 + gap;
         }
+        let place = ui.interact(Rect::from_min_size(pos2(x, rect.top()), vec2(width, height)), ui.id().with(("figure", i)), Sense::hover());
+        place.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &said));
         painter.galley(pos2(x, rect.top()), number, theme::INK);
         let mut label_x = x;
         if let Some(mark) = mark {
@@ -229,7 +232,7 @@ impl Panel {
         let any_added = now.rows.iter().any(|row| row.app.configured && row.app.installed());
         let any_on = now.rows.iter().any(|row| row.state.is_on());
         let at = button.rect.right_bottom() + vec2(0.0, 6.0);
-        Popup { id, button: &button, at, pivot: egui::Align2::RIGHT_TOP, width: 290.0, stays: false }.show(ui, |ui| {
+        Popup { id, name: &tr!("More"), button: &button, at, pivot: egui::Align2::RIGHT_TOP, width: 290.0, stays: false }.show(ui, |ui| {
             if now.new_apps > 0 && menu_item(ui, &tr!("Set up new apps ({n})", n = now.new_apps), th().text, None, free).clicked() {
                 self.send(Job::SetUpNew);
             }

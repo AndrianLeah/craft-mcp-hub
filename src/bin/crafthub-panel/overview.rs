@@ -241,6 +241,7 @@ impl Panel {
             let id = egui::Id::new(("assistant", assistant.key()));
             let response = ui.interact(rect, id, Sense::click());
             response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &assistant.name));
+            describe(&response, &model::assistant_words(assistant));
             let dim = focus.as_ref().is_some_and(|focus| *focus != assistant.key());
             let menu = ui.memory(|memory| memory.is_popup_open(id.with("menu")));
             let fill = if response.hovered() || menu { th().popup } else { th().surface };
@@ -304,7 +305,7 @@ impl Panel {
         }
         let client = assistant.client;
         let name = assistant.name.clone();
-        Popup { id, button, at, pivot: egui::Align2::LEFT_TOP, width: 300.0, stays: false }.show(ui, |ui| {
+        Popup { id, name: &assistant.name, button, at, pivot: egui::Align2::LEFT_TOP, width: 300.0, stays: false }.show(ui, |ui| {
             menu_heading(ui, &name.to_uppercase());
             ui.horizontal(|ui| {
                 ui.add_space(12.0);
@@ -330,6 +331,7 @@ impl Panel {
                 let width = 10.0 + 6.0 + galley(ui, &assistant.name, 13.0, th().text).size().x;
                 let (rect, response) = ui.allocate_exact_size(vec2(width, 18.0), Sense::click());
                 response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &assistant.name));
+                describe(&response, &model::assistant_words(assistant));
                 let color = if response.hovered() { th().strong } else { th().text };
                 ui.painter().circle_filled(pos2(rect.left() + 5.0, rect.center().y), 4.5, theme::client_color(assistant.client));
                 paint_text(ui, pos2(rect.left() + 16.0, rect.center().y), &assistant.name, 13.0, color, width - 15.0);
@@ -353,7 +355,7 @@ impl Panel {
         }
         let (found, missing): (Vec<&ClientRow>, Vec<&ClientRow>) = now.clients.iter().filter(|c| !c.enabled).partition(|c| c.found);
         let at = button.rect.right_top() + vec2(10.0, -4.0);
-        Popup { id, button, at, pivot: egui::Align2::LEFT_BOTTOM, width: 320.0, stays: false }.show(ui, |ui| {
+        Popup { id, name: &tr!("+ Add an assistant"), button, at, pivot: egui::Align2::LEFT_BOTTOM, width: 320.0, stays: false }.show(ui, |ui| {
             for (heading, list) in [(tr!("ON THIS COMPUTER"), &found), (tr!("NOT FOUND ON THIS COMPUTER"), &missing)] {
                 if list.is_empty() {
                     continue;

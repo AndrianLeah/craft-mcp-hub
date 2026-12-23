@@ -4,7 +4,7 @@ use crate::app::{Now, Panel};
 use crate::forms::{refused_id, CustomForm};
 use crate::jobs::Job;
 use crate::theme::th;
-use crate::widgets::{chosen_file, drop_zone, fold, modal, modal_head, window_field, window_foot, FootButton, Look, SMALL_SIZE, WINDOW_WIDTH};
+use crate::widgets::{chosen_file, drop_zone, fold, modal, window_field, window_foot, FootButton, Head, Look, SMALL_SIZE, WINDOW_WIDTH};
 use crate::windows::{why_refused, Step};
 use crafthub::hub::AddOptions;
 use crafthub::sync::lock;
@@ -21,8 +21,9 @@ impl Panel {
         let hovering = ctx.input(|input| !input.raw.hovered_files.is_empty());
         let recognized = *lock(&form.recognized);
         let (mut close, mut add) = (false, false);
-        let shown = modal(ctx, "custom", WINDOW_WIDTH, |ui| {
-            close |= modal_head(ui, None, &tr!("Add a custom app"), &tr!("A fork or your own build of an ArtCraft app."), true);
+        let (title, about) = (tr!("Add a custom app"), tr!("A fork or your own build of an ArtCraft app."));
+        let head = Head { title: &title, about: &about, closable: true, ..Head::default() };
+        let closed = modal(ctx, "custom", WINDOW_WIDTH, &head, |ui| {
             if form.cli.is_empty() {
                 if drop_zone(ui, hovering) {
                     form.pick(&now.rows);
@@ -72,14 +73,15 @@ impl Panel {
                                 }
                             });
                         ui.end_row();
-                        ui.label(RichText::new(tr!("Settings folder")).color(th().text));
-                        ui.add(
+                        let label = ui.label(RichText::new(tr!("Settings folder")).color(th().text));
+                        let settings = ui.add(
                             egui::TextEdit::singleline(&mut form.settings)
                                 .hint_text(tr!("where a photo app lists its recent libraries"))
                                 .background_color(th().surface)
                                 .margin(Margin::symmetric(12, 9))
                                 .desired_width(260.0),
                         );
+                        settings.labelled_by(label.id);
                         ui.end_row();
                     });
                 }
@@ -101,6 +103,6 @@ impl Panel {
             };
             Job::AddCustom { id: form.id.trim().to_string(), options }
         });
-        Step::of(ask, close || shown.should_close())
+        Step::of(ask, close || closed)
     }
 }
