@@ -57,3 +57,14 @@ impl Panel {
         }
     }
 }
+
+/// The folders just dropped on the panel.
+fn dropped_folders(ctx: &egui::Context) -> Vec<String> {
+    let dropped: Vec<_> = ctx.input(|input| input.raw.dropped_files.iter().filter_map(|file| file.path.clone()).collect());
+    dropped.into_iter().filter(|path| path.is_dir()).map(|folder| folder.to_string_lossy().into_owned()).collect()
+}
+
+/// Asks for a folder with the system's own dialog.
+fn pick_folder(title: String) -> Option<String> {
+    rfd::FileDialog::new().set_title(title).pick_folder().map(|folder| folder.to_string_lossy().into_owned())
+}

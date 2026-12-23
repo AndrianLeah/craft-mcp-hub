@@ -4,9 +4,10 @@ use crate::app::Panel;
 use crate::forms::RootEdit;
 use crate::jobs::Job;
 use crate::theme::th;
-use crate::widgets::{choice, folder_line, foot_fits, modal, modal_head, window_button, window_link, Flat, FolderClick, Look, WINDOW_WIDTH};
+use crate::widgets::{choice, folder_line, modal, modal_head, window_foot, window_link, Flat, FolderClick, FootButton, FootNote, Look, WINDOW_WIDTH};
+use crate::windows::{dropped_folders, pick_folder};
 use crafthub::paths;
-use eframe::egui::{self, Align, Layout, RichText, Ui};
+use eframe::egui::{self, RichText};
 
 impl Panel {
     /// Files it may use: any file, which is where it starts, or only some folders, which can be
@@ -14,12 +15,9 @@ impl Panel {
     pub fn files_window(&self, ctx: &egui::Context, edit: &mut RootEdit, busy: bool) -> bool {
         // A folder dropped on the window is added to the list (or takes the place of the one
         // folder an engine can have).
-        for dropped in ctx.input(|input| input.raw.dropped_files.iter().filter_map(|file| file.path.clone()).collect::<Vec<_>>()) {
-            if dropped.is_dir() {
-                edit.add(dropped.to_string_lossy().into_owned());
-            }
+        for folder in dropped_folders(ctx) {
+            edit.add(folder);
         }
-        let pick = |title: String| rfd::FileDialog::new().set_title(title).pick_folder().map(|folder| folder.to_string_lossy().into_owned());
         let (mut close, mut save) = (false, false);
         let shown = modal(ctx, "files", WINDOW_WIDTH, |ui| {
             let (title, about) = (tr!("Files {name} may use", name = edit.name), tr!("Assistants can open and save files only where you allow it."));
@@ -48,8 +46,8 @@ impl Panel {
                 if selected && edit.single_save && edit.every_drive {
                     ui.label(RichText::new(tr!("{name} saves into one folder only:", name = edit.name)).size(12.5).color(th().muted));
                     folder_line(ui, &edit.save, None, false);
-                    if ui.add(Flat::new(tr!("Choose another folder…"), Look::Raised).height(26.0).padding(11.0)).clicked() {
-                        if let Some(folder) = pick(tr!("The folder the app saves into")) {
+                    if ui.add(Flat::new(tr!("Choose another folder…"), Look::Raised).compact()).clicked() {
+                        if let Some(folder) = pick_folder(tr!("The folder the app saves into")) {
                             edit.save = folder;
                         }
                     }
@@ -90,7 +88,7 @@ impl Panel {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
                     if window_link(ui, &add).clicked() {
-                        if let Some(folder) = pick(tr!("A folder the app may use")) {
+                        if let Some(folder) = pick_folder(tr!("A folder the app may use")) {
                             edit.add(folder);
                         }
                     }
@@ -100,23 +98,10 @@ impl Panel {
             if only {
                 edit.any = false;
             }
-            let note = if edit.running { tr!("{name} restarts to apply it.", name = edit.name) } else { String::new() };
-            let stacked = !foot_fits(ui, &note, &[&tr!("Cancel"), &tr!("Save")]);
-            let say = |ui: &mut Ui| drop(ui.add(egui::Label::new(RichText::new(&note).size(12.5).color(th().muted)).wrap()));
-            if stacked && !note.is_empty() {
-                say(ui);
-            }
-            ui.horizontal(|ui| {
-                if !stacked && !note.is_empty() {
-                    say(ui);
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    let ready = edit.any || !edit.folders.is_empty();
-                    save = ui.add_enabled(!busy && ready, window_button(tr!("Save"), Look::Primary)).clicked();
-                    close |= ui.add(window_button(tr!("Cancel"), Look::Raised)).clicked();
-                });
-            });
+            let note = edit.running.then(|| tr!("{name} restarts to apply it.", name = edit.name));
+            let ready = edit.any || !edit.folders.is_empty();
+            let save = FootButton::new(tr!("Save"), Look::Primary, &mut save).enabled(!busy && ready);
+            window_foot(ui, note.as_deref().map(FootNote::Words), [save, FootButton::new(tr!("Cancel"), Look::Raised, &mut close)]);
         });
         if save {
             let folders = if edit.any { Vec::new() } else { edit.folders.clone() };

@@ -7,7 +7,7 @@ use crate::jobs::Job;
 use crate::lang;
 use crate::model::{self, chat_groups, ChatGroup, Overview};
 use crate::shared::Row;
-use crate::text::{bytes, figures_in_words, since};
+use crate::text::{bytes, figures_in_words, file_name, since};
 use crate::theme::{self, th};
 use crate::widgets::{
     caption, cell, galley, label_up_to, link, menu_item, paint_check, paint_fold, paint_more, paint_text, paint_turning, words, Flat, Look, Popup, BODY_SIZE,
@@ -28,6 +28,40 @@ struct Engine {
     started: u64,
     memory: u64,
     programs: Vec<crafthub::control::ProgramStatus>,
+}
+
+/// What the heading of an app says, in a wide window and in a narrow one.
+struct AppTitle {
+    name: String,
+    /// Where it comes from, when it isn't one of ArtCraft's own.
+    origin: Option<String>,
+    tagline: Option<String>,
+    /// It has a port, and it can be changed.
+    port: bool,
+    /// How long its server has run and the memory it holds, and which process it is.
+    server: Option<(String, String)>,
+}
+
+impl AppTitle {
+    fn of(row: &Row) -> AppTitle {
+        let app = &row.app;
+        let server = row.state.status.as_ref().map(|status| {
+            let running = tr!("server running {time}", time = since(status.started_at));
+            let running = if status.memory > 0 { format!("{running}, {}", bytes(status.memory)) } else { running };
+            (running, tr!("The hub's server for this app, process {pid}", pid = status.pid))
+        });
+        AppTitle {
+            name: if app.live.is_some() { tr!("{app} · in its window", app = app.name.replace(" Live", "")) } else { app.name.clone() },
+            origin: match app.origin {
+                Origin::Custom => Some(tr!("custom")),
+                Origin::Community => Some(tr!("community")),
+                Origin::Official => None,
+            },
+            tagline: (!app.tagline.is_empty() && app.live.is_none()).then(|| lang::any(&app.tagline)),
+            port: app.port != 0 && app.installed(),
+            server,
+        }
+    }
 }
 
 /// Below this width, the Details stack each app's details instead of setting them in columns.
@@ -250,9 +284,9 @@ impl Panel {
     fn details_filters(&mut self, ui: &mut Ui, present: &[&Row], overview: &Overview) {
         // The assistants that used an app recently; one picked that no longer has goes from the filter.
         let users: Vec<&model::Assistant> = overview.assistants.iter().filter(|assistant| !assistant.apps.is_empty()).collect();
-        let key = |assistant: &model::Assistant| model::assistant_key(assistant.client, &assistant.name);
-        self.details_by.retain(|picked| users.iter().any(|assistant| key(assistant) == *picked));
-        let picked_users: Vec<&model::Assistant> = self.details_by.iter().filter_map(|picked| users.iter().find(|a| key(a) == *picked).copied()).collect();
+        self.details_by.retain(|picked| users.iter().any(|assistant| assistant.key() == *picked));
+        let picked_users: Vec<&model::Assistant> =
+            self.details_by.iter().filter_map(|picked| users.iter().find(|assistant| assistant.key() == *picked).copied()).collect();
         let states_label = model::picked_label(&self.details_show.iter().map(|show| show.label()).collect::<Vec<_>>(), tr!("State"));
         let users_label = model::picked_label(&picked_users.iter().map(|a| a.name.clone()).collect::<Vec<_>>(), tr!("Assistants"));
         let menus = filter_button_width(ui, &states_label, false)
@@ -313,11 +347,11 @@ impl Panel {
             let at = button.rect.left_bottom() + vec2(0.0, 6.0);
             Popup { id, button: &button, at, pivot: egui::Align2::LEFT_TOP, width: 250.0, stays: true }.show(ui, |ui| {
                 for assistant in &users {
-                    let assistant_key = key(assistant);
-                    let count = present.iter().filter(|row| model::shows(row, overview, &states, &search, std::slice::from_ref(&assistant_key))).count();
-                    let chosen = by.contains(&assistant_key);
+                    let key = assistant.key();
+                    let count = present.iter().filter(|row| model::shows(row, overview, &states, &search, std::slice::from_ref(&key))).count();
+                    let chosen = by.contains(&key);
                     if check_item(ui, &assistant.name, th().text, count, chosen, Some(theme::client_color(assistant.client))).clicked() {
-                        toggle(&mut this.details_by, assistant_key);
+                        toggle(&mut this.details_by, key);
                     }
                 }
                 if !by.is_empty() {
@@ -357,7 +391,7 @@ impl Panel {
     /// An app's name, its state and its ···, and its settings, in the width of a wide window.
     fn detail_header(&mut self, ui: &mut Ui, row: &Row, now: &Now) {
         let (app, state) = (&row.app, &row.state);
-        let wait = now.busy_with(&app.id).is_some();
+        let (title, wait) = (AppTitle::of(row), now.busy_with(&app.id).is_some());
         ui.horizontal(|ui| {
             let (bar, _) = ui.allocate_exact_size(vec2(4.0, 30.0), Sense::hover());
             ui.painter().rect_filled(bar, CornerRadius::same(2), theme::rgb(app.color));
@@ -366,15 +400,12 @@ impl Panel {
                 ui.spacing_mut().item_spacing.y = 3.0;
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    let name = if app.live.is_some() { tr!("{app} · in its window", app = app.name.replace(" Live", "")) } else { app.name.clone() };
-                    ui.label(words(name, 15.5, th().strong));
-                    match app.origin {
-                        Origin::Custom => drop(ui.label(words(tr!("custom"), SMALL_SIZE, th().caption))),
-                        Origin::Community => drop(ui.label(words(tr!("community"), SMALL_SIZE, th().caption))),
-                        Origin::Official => {}
+                    ui.label(words(title.name, 15.5, th().strong));
+                    if let Some(origin) = title.origin {
+                        ui.label(words(origin, SMALL_SIZE, th().caption));
                     }
-                    if !app.tagline.is_empty() && app.live.is_none() {
-                        ui.label(words(lang::any(&app.tagline), SMALL_SIZE, th().muted));
+                    if let Some(tagline) = title.tagline {
+                        ui.label(words(tagline, SMALL_SIZE, th().muted));
                     }
                 });
                 ui.horizontal(|ui| {
@@ -384,16 +415,14 @@ impl Panel {
                         ui.set_width(files_width);
                         self.files_value(ui, app, state, wait);
                     });
-                    if app.port != 0 && app.installed() {
+                    if title.port {
                         ui.label(words("·", 12.0, th().caption));
                         ui.label(words(tr!("port"), 12.0, th().caption));
                         self.port_field(ui, app, wait);
                     }
-                    if let Some(status) = &state.status {
+                    if let Some((server, process)) = title.server {
                         ui.label(words("·", 12.0, th().caption));
-                        let server = tr!("server running {time}", time = since(status.started_at));
-                        let server = if status.memory > 0 { format!("{server}, {}", bytes(status.memory)) } else { server };
-                        ui.label(words(server, 12.0, th().muted)).on_hover_text(tr!("The hub's server for this app, process {pid}", pid = status.pid));
+                        ui.label(words(server, 12.0, th().muted)).on_hover_text(process);
                     }
                 });
             });
@@ -405,7 +434,7 @@ impl Panel {
     /// app is, then its files, its port and its server, each on a line of its own.
     fn detail_header_narrow(&mut self, ui: &mut Ui, row: &Row, now: &Now) {
         let (app, state) = (&row.app, &row.state);
-        let wait = now.busy_with(&app.id).is_some();
+        let (title, wait) = (AppTitle::of(row), now.busy_with(&app.id).is_some());
         ui.horizontal_top(|ui| {
             let (bar, _) = ui.allocate_exact_size(vec2(4.0, 1.0), Sense::hover());
             ui.add_space(6.0);
@@ -415,17 +444,10 @@ impl Panel {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     let (word, _) = state_in_details(row);
                     let state_width = if wait { 14.0 } else { galley(ui, &word, 13.0, th().text).size().x } + 10.0 + 34.0;
-                    let name = if app.live.is_some() { tr!("{app} · in its window", app = app.name.replace(" Live", "")) } else { app.name.clone() };
-                    label_up_to(ui, ui.available_width() - state_width - 8.0, words(name, 15.5, th().strong));
+                    label_up_to(ui, ui.available_width() - state_width - 8.0, words(title.name, 15.5, th().strong));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.state_and_menu(ui, row, now));
                 });
-                let origin = match app.origin {
-                    Origin::Custom => Some(tr!("custom")),
-                    Origin::Community => Some(tr!("community")),
-                    Origin::Official => None,
-                };
-                let tagline = (!app.tagline.is_empty() && app.live.is_none()).then(|| lang::any(&app.tagline));
-                let about = [origin, tagline].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+                let about = [title.origin, title.tagline].into_iter().flatten().collect::<Vec<_>>().join(" · ");
                 if !about.is_empty() {
                     ui.add(egui::Label::new(words(about, SMALL_SIZE, th().muted)).wrap());
                 }
@@ -434,22 +456,18 @@ impl Panel {
                     ui.set_width(files_width);
                     self.files_value(ui, app, state, wait);
                 });
-                let port = app.port != 0 && app.installed();
-                if port || state.status.is_some() {
+                if title.port || title.server.is_some() {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
-                        if port {
+                        if title.port {
                             ui.label(words(tr!("port"), 12.0, th().caption));
                             self.port_field(ui, app, wait);
                         }
-                        if let Some(status) = &state.status {
-                            if port {
+                        if let Some((server, process)) = title.server {
+                            if title.port {
                                 ui.label(words("·", 12.0, th().caption));
                             }
-                            let server = tr!("server running {time}", time = since(status.started_at));
-                            let server = if status.memory > 0 { format!("{server}, {}", bytes(status.memory)) } else { server };
-                            ui.add(egui::Label::new(words(server, 12.0, th().muted)).truncate())
-                                .on_hover_text(tr!("The hub's server for this app, process {pid}", pid = status.pid));
+                            ui.add(egui::Label::new(words(server, 12.0, th().muted)).truncate()).on_hover_text(process);
                         }
                     });
                 }
@@ -468,19 +486,15 @@ impl Panel {
             return none(ui);
         }
         // The text gives way to its button, which stays at the column's right edge.
-        let button_room = |ui: &Ui, text: &str| ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(12.0), th().text).size().x + 14.0 + 8.0;
+        let button = |text: String| Flat::new(text, Look::Plain).small();
         if app.profile.library {
             match &state.library {
                 Some(library) => {
-                    let name = std::path::Path::new(library).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| library.clone());
-                    let room = ui.available_width() - button_room(ui, &tr!("Release"));
-                    label_up_to(ui, room, RichText::new(tr!("Library: {name}", name = name)).color(th().text)).on_hover_text(library);
+                    let release = button(tr!("Release"));
+                    let room = ui.available_width() - release.size(ui).x - 8.0;
+                    label_up_to(ui, room, RichText::new(tr!("Library: {name}", name = file_name(library))).color(th().text)).on_hover_text(library);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .add_enabled(!busy, Flat::new(tr!("Release"), Look::Plain).small())
-                            .on_hover_text(tr!("Close it, so the desktop app can open it"))
-                            .clicked()
-                        {
+                        if ui.add_enabled(!busy, release).on_hover_text(tr!("Close it, so the desktop app can open it")).clicked() {
                             self.send(Job::CloseLibrary(app.id.clone()));
                         }
                     });
@@ -490,7 +504,8 @@ impl Panel {
                 }
             }
         } else if let Some(files) = app.files() {
-            let room = ui.available_width() - button_room(ui, &tr!("Change…"));
+            let change = button(tr!("Change…"));
+            let room = ui.available_width() - change.size(ui).x - 8.0;
             // Where an app that saves into one folder only saves, when that isn't plain to see.
             let saving = files.save.as_ref().filter(|_| files.folders.len() != 1).map(|save| tr!("It saves only into {folder}.", folder = save));
             match files.folders.as_slice() {
@@ -511,13 +526,13 @@ impl Panel {
                     let tip = [Some(files.folders.join("\n")), saving].into_iter().flatten().collect::<Vec<_>>().join("\n");
                     // The count has its own place, so it stays when the first folder is cut short.
                     let count = format!("+{}", more.len());
-                    let count_width = ui.painter().layout_no_wrap(count.clone(), FontId::proportional(BODY_SIZE), th().text).size().x + 8.0;
+                    let count_width = galley(ui, &count, BODY_SIZE, th().text).size().x + 8.0;
                     label_up_to(ui, room - count_width, RichText::new(first).color(th().text)).on_hover_text(&tip);
                     ui.label(RichText::new(count).color(th().text)).on_hover_text(&tip);
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.add_enabled(!busy, Flat::new(tr!("Change…"), Look::Plain).small()).clicked() {
+                if ui.add_enabled(!busy, change).clicked() {
                     self.window = Some(Window::Files(RootEdit {
                         id: app.id.clone(),
                         name: app.name.clone(),
@@ -538,10 +553,6 @@ impl Panel {
 
     /// The port, in a field: typed, then taken on Enter or when the field is left.
     fn port_field(&mut self, ui: &mut Ui, app: &App, busy: bool) {
-        if app.port == 0 || !app.installed() {
-            ui.label(RichText::new("—").color(th().muted));
-            return;
-        }
         let mut text = self.ports.get(&app.id).cloned().unwrap_or_else(|| app.port.to_string());
         let field = ui.add_enabled(
             !busy,

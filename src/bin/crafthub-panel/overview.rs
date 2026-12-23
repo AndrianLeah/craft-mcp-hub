@@ -6,11 +6,11 @@ use crate::jobs::Job;
 use crate::lang;
 use crate::model::{self, Card, CardState, Problem};
 use crate::shared::{ClientRow, Note};
-use crate::text::and_list;
+use crate::text::{and_list, file_name};
 use crate::theme::{self, th};
 use crate::widgets::{
-    caption, dot, galley, in_the_middle, link, menu_heading, menu_item, paint_caption, paint_fold, paint_text, paint_turning, put_in, words, Flat, Look, Popup,
-    BODY_SIZE, SMALL_SIZE,
+    caption, dot, fold, galley, in_the_middle, link, menu_heading, menu_item, paint_caption, paint_text, paint_turning, put_button, words, Flat, Look, Popup,
+    SMALL_SIZE,
 };
 use crafthub::sync::lock;
 use crafthub::update_check::{self, Newer};
@@ -158,7 +158,6 @@ impl Panel {
             Rect::from_min_size(pos2(area.left(), assistants_top + i as f32 * (ASSISTANT_HEIGHT + assistant_gap)), vec2(assistant_width, ASSISTANT_HEIGHT))
         };
         let card_rect = |i: usize| Rect::from_min_size(pos2(app_x, apps_top + i as f32 * (CARD_HEIGHT + CARD_GAP)), vec2(app_width, CARD_HEIGHT));
-        let key = |client: Option<&str>, name: &str| client.map_or_else(|| name.to_string(), str::to_string);
 
         // One line per chat, from its assistant into the hub and out to its app. Thick while it
         // works, thin when idle, dashed when the app failed; the assistant under the pointer's
@@ -168,7 +167,7 @@ impl Panel {
             .iter()
             .enumerate()
             .flat_map(|(c, card)| card.chats.iter().map(move |chat| (c, chat)))
-            .filter_map(|(c, chat)| shown.iter().position(|a| key(a.client, &a.name) == key(chat.client, &chat.name)).map(|a| (a, c, chat)))
+            .filter_map(|(c, chat)| shown.iter().position(|assistant| assistant.key() == chat.key()).map(|a| (a, c, chat)))
             .collect();
         let total = strands.len();
         // How far apart lines run where they meet: closer when there are many, so they stay on
@@ -196,7 +195,7 @@ impl Panel {
             } else {
                 (1.6, 0.5)
             };
-            let dimmed = focus.as_ref().is_some_and(|focus| *focus != key(chat.client, &chat.name));
+            let dimmed = focus.as_ref().is_some_and(|focus| *focus != chat.key());
             let stroke = Stroke::new(weight, color.gamma_multiply(if dimmed { 0.12 } else { alpha }));
             for (p0, p1, p2, p3) in [
                 (start, pos2(start.x + b1, start.y), pos2(h1 - b1, hub_y), pos2(h1, hub_y)),
@@ -224,10 +223,10 @@ impl Panel {
         let mut hovered = None;
         for (i, assistant) in shown.iter().enumerate() {
             let rect = assistant_rect(i);
-            let id = egui::Id::new(("assistant", key(assistant.client, &assistant.name)));
+            let id = egui::Id::new(("assistant", assistant.key()));
             let response = ui.interact(rect, id, Sense::click());
             response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &assistant.name));
-            let dim = focus.as_ref().is_some_and(|focus| *focus != key(assistant.client, &assistant.name));
+            let dim = focus.as_ref().is_some_and(|focus| *focus != assistant.key());
             let fill = if response.hovered() || ui.memory(|m| m.is_popup_open(id.with("menu"))) { th().popup } else { th().surface };
             ui.painter().rect_filled(rect, CornerRadius::same(12), fill);
             let alpha = if dim { 0.45 } else { 1.0 };
@@ -244,7 +243,7 @@ impl Panel {
             );
             paint_text(ui, pos2(text_x, rect.center().y + 10.0), &model::assistant_words(assistant), 12.0, th().muted.gamma_multiply(alpha), room_for_text);
             if response.hovered() {
-                hovered = Some(key(assistant.client, &assistant.name));
+                hovered = Some(assistant.key());
             }
             let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
             self.assistant_menu(ui, assistant, &response, response.rect.right_top() + vec2(8.0, 0.0), now);
@@ -285,7 +284,7 @@ impl Panel {
     /// An assistant's menu, opened from it on the map or in the list: the apps it works in, and
     /// taking the apps out of it.
     fn assistant_menu(&mut self, ui: &mut Ui, assistant: &model::Assistant, button: &egui::Response, at: Pos2, now: &Now) {
-        let id = egui::Id::new(("assistant", model::assistant_key(assistant.client, &assistant.name))).with("menu");
+        let id = egui::Id::new(("assistant", assistant.key())).with("menu");
         if button.clicked() {
             ui.memory_mut(|memory| memory.toggle_popup(id));
         }
@@ -376,8 +375,8 @@ impl Panel {
     fn app_card(&mut self, ui: &mut Ui, card: &Card, width: f32, room: Room, now: &Now) {
         let (rect, response) = ui.allocate_exact_size(vec2(width, CARD_HEIGHT), Sense::click());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &card.name));
-        let fill = match card.problem {
-            Some(Problem::Missing(_) | Problem::Older | Problem::Uninstalled(_)) => th().tile_amber,
+        let fill = match &card.problem {
+            Some(problem) if problem.is_mild() => th().tile_amber,
             Some(_) => th().tile_red,
             None => th().surface,
         };
@@ -394,13 +393,11 @@ impl Panel {
                 None => card.library.as_ref().map(|_| (tr!("Release"), Look::Plain)),
             };
             if let Some((label, look)) = fix {
-                let button = Flat::new(label, look);
-                let size = vec2(ui.painter().layout_no_wrap(button.text.clone(), FontId::proportional(BODY_SIZE), th().text).size().x + 24.0, 30.0);
-                let at = Rect::from_min_size(pos2(right - size.x, rect.center().y - 15.0), size);
-                if put_in(ui, at, button, true).clicked() {
+                let button = put_button(ui, pos2(right, rect.center().y), Flat::new(label, look), true);
+                if button.clicked() {
                     self.fix(card);
                 }
-                right = at.left() - 10.0;
+                right = button.rect.left() - 10.0;
             } else if !card.activity.is_empty() {
                 let graph_width = if room == Room::Wide { 120.0 } else { 96.0 };
                 let graph = Rect::from_min_size(pos2(right - graph_width, rect.center().y - 13.0), vec2(graph_width, 26.0));
@@ -418,7 +415,7 @@ impl Panel {
             paint_turning(ui, pos2(x + 6.0, line_y), 5.0, th().on);
             paint_text(ui, pos2(x + 17.0, line_y), &busy.doing, 12.5, th().muted, room_for_text - 17.0);
         } else if let Some(problem) = &card.problem {
-            let color = if matches!(problem, Problem::Missing(_) | Problem::Older | Problem::Uninstalled(_)) { th().amber_text } else { th().red_text };
+            let color = if problem.is_mild() { th().amber_text } else { th().red_text };
             let said = paint_text(ui, pos2(x, line_y), &model::card_problem_words(card).unwrap_or_default(), 12.5, color, room_for_text);
             if let Problem::Failed(why) = problem {
                 if !why.is_empty() {
@@ -440,8 +437,7 @@ impl Panel {
             };
             let mut said = model::state_word(card.state);
             if let Some(library) = &card.library {
-                let name = std::path::Path::new(library).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| library.clone());
-                said = tr!("Library: {name}", name = name) + " · " + &said.to_lowercase();
+                said = tr!("Library: {name}", name = file_name(library)) + " · " + &said.to_lowercase();
             }
             x = paint_text(ui, pos2(x, line_y), &said, 12.5, color, room_for_text).right();
         }
@@ -476,13 +472,11 @@ impl Panel {
         };
         let mut right = rect.right() - 12.0;
         if let (Some((label, look, job)), None) = (action, working_on) {
-            let button = Flat::new(label, look).height(28.0);
-            let size = vec2(ui.painter().layout_no_wrap(button.text.clone(), FontId::proportional(BODY_SIZE), th().text).size().x + 24.0, 28.0);
-            let at = Rect::from_min_size(pos2(right - size.x, rect.center().y - 14.0), size);
-            if put_in(ui, at, button, !now.working()).clicked() {
+            let button = put_button(ui, pos2(right, rect.center().y), Flat::new(label, look).height(28.0), !now.working());
+            if button.clicked() {
                 self.send(job);
             }
-            right = at.left() - 8.0;
+            right = button.rect.left() - 8.0;
         }
         let text_x = rect.left() + 30.0;
         paint_text(ui, pos2(text_x, rect.center().y - 9.0), &card.name, 14.5, th().strong, right - text_x);
@@ -518,12 +512,7 @@ impl Panel {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
             let heading = tr!("Not installed ({n})", n = overview.not_installed.len());
-            let (rect, fold) = ui.allocate_exact_size(vec2(16.0 + galley(ui, &heading, BODY_SIZE, th().text).size().x, 22.0), Sense::click());
-            fold.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::CollapsingHeader, true, self.absent_open, &heading));
-            let color = if fold.hovered() { th().strong } else { th().text };
-            paint_fold(ui.painter(), pos2(rect.left() + 4.0, rect.center().y), self.absent_open, color);
-            ui.painter().text(pos2(rect.left() + 16.0, rect.center().y), egui::Align2::LEFT_CENTER, &heading, FontId::proportional(BODY_SIZE), color);
-            if fold.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            if fold(ui, self.absent_open, &heading).clicked() {
                 self.absent_open = !self.absent_open;
             }
             // The hint only when it fits between the heading and the links, measured: its words

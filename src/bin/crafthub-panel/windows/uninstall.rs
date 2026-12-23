@@ -7,10 +7,10 @@ use crate::model::Badge;
 use crate::shared::Uninstalling;
 use crate::text::{and_list, sentence};
 use crate::theme::th;
-use crate::widgets::{foot_fits, left_to_do, list_box, modal, modal_head, step_line, window_button, LineMark, Look, WINDOW_WIDTH};
+use crate::widgets::{left_to_do, list_box, modal, modal_head, step_line, window_foot, FootButton, FootNote, LineMark, Look, WINDOW_WIDTH};
 use crafthub::sync::lock;
 use crafthub::uninstall::{Stage, Summary};
-use eframe::egui::{self, Align, Layout, RichText, Ui};
+use eframe::egui::{self, RichText};
 
 /// What uninstalling will do, in the three parts it does it in, as they read before it begins.
 fn steps_of(summary: &Summary) -> Vec<(Stage, String)> {
@@ -90,11 +90,7 @@ pub fn progress_window(ctx: &egui::Context, progress: &Uninstalling) {
         }
         if progress.finished {
             step_line(ui, LineMark::Done, &tr!("Your ArtCraft apps are still here."), th().text);
-            ui.horizontal(|ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    close = ui.add(window_button(tr!("Close"), Look::Raised)).clicked();
-                });
-            });
+            window_foot(ui, None, [FootButton::new(tr!("Close"), Look::Raised, &mut close)]);
         } else {
             ui.label(RichText::new(tr!("Keep this window open until it's done.")).size(12.5).color(th().muted));
         }
@@ -113,40 +109,21 @@ impl Panel {
             if steps.is_empty() {
                 close |= modal_head(ui, Some(Badge::Off), &tr!("Uninstall Craft MCP Hub?"), "", true);
                 ui.label(RichText::new(tr!("There is nothing to remove.")).color(th().text));
-                ui.horizontal(|ui| {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        close |= ui.add(window_button(tr!("Close"), Look::Raised)).clicked();
-                    });
-                });
+                window_foot(ui, None, [FootButton::new(tr!("Close"), Look::Raised, &mut close)]);
                 return;
             }
             // Asking first needs the person: amber; the button that removes is the red one.
             close |= modal_head(ui, Some(Badge::Notice), &tr!("Uninstall Craft MCP Hub?"), &tr!("Here is what happens:"), true);
-            {
-                list_box(ui, |ui| {
-                    for (index, (_, step)) in steps.iter().enumerate() {
-                        step_line(ui, LineMark::Number(index + 1), step, th().text);
-                    }
-                })
-                .on_hover_text(plan.join("\n"));
-            }
+            list_box(ui, |ui| {
+                for (index, (_, step)) in steps.iter().enumerate() {
+                    step_line(ui, LineMark::Number(index + 1), step, th().text);
+                }
+            })
+            .on_hover_text(plan.join("\n"));
             step_line(ui, LineMark::Done, &tr!("Your ArtCraft apps and their files stay as they are."), th().text);
             let note = tr!("Open chats lose these apps.");
-            let stacked = !foot_fits(ui, &note, &[&tr!("Cancel"), &tr!("Uninstall")]);
-            let say = |ui: &mut Ui| drop(ui.add(egui::Label::new(RichText::new(&note).size(12.5).color(th().muted)).wrap()));
-            if stacked {
-                say(ui);
-            }
-            ui.horizontal(|ui| {
-                if !stacked {
-                    say(ui);
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    confirm = ui.add_enabled(!busy, window_button(tr!("Uninstall"), Look::Danger)).clicked();
-                    close |= ui.add(window_button(tr!("Cancel"), Look::Raised)).clicked();
-                });
-            });
+            let uninstall = FootButton::new(tr!("Uninstall"), Look::Danger, &mut confirm).enabled(!busy);
+            window_foot(ui, Some(FootNote::Words(&note)), [uninstall, FootButton::new(tr!("Cancel"), Look::Raised, &mut close)]);
         });
         if confirm {
             let stages = steps.iter().map(|(stage, _)| *stage).collect();

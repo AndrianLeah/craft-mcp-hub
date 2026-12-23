@@ -4,10 +4,10 @@ use crate::app::Panel;
 use crate::forms::CustomForm;
 use crate::jobs::Job;
 use crate::theme::th;
-use crate::widgets::{chosen_file, drop_zone, fold, modal, modal_head, window_button, window_field, Look, WINDOW_WIDTH};
+use crate::widgets::{chosen_file, drop_zone, fold, modal, modal_head, window_field, window_foot, FootButton, Look, SMALL_SIZE, WINDOW_WIDTH};
 use crafthub::hub::{valid_id, AddOptions};
 use crafthub::sync::lock;
-use eframe::egui::{self, Align, Layout, Margin, RichText};
+use eframe::egui::{self, Margin, RichText};
 
 impl Panel {
     /// Add a custom app: its command-line tool, dropped or chosen, then its names, filled in from
@@ -46,9 +46,17 @@ impl Panel {
                         window_field(&mut columns[1], &tr!("Name the assistants see"), &mut form.id, true, Some((&hint, hint_color)));
                     });
                 }
-                if fold(ui, form.more, &tr!("More options"), &tr!("how to start it, where it lists recent libraries")) {
-                    form.more = !form.more;
-                }
+                let roomy = ui.available_width() >= 440.0;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    let more = fold(ui, form.more, &tr!("More options"));
+                    if roomy {
+                        ui.label(RichText::new(tr!("how to start it, where it lists recent libraries")).size(SMALL_SIZE).color(th().caption));
+                    }
+                    if more.clicked() {
+                        form.more = !form.more;
+                    }
+                });
                 if form.more {
                     egui::Grid::new("more-options").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
                         ui.label(RichText::new(tr!("Start it like")).color(th().text));
@@ -74,14 +82,9 @@ impl Panel {
                     });
                 }
             }
-            ui.horizontal(|ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    let ready = !form.cli.is_empty() && valid_id(&form.id) && recognized != Some(false);
-                    add = ui.add_enabled(!busy && ready, window_button(tr!("Add and turn on"), Look::Primary)).clicked();
-                    close |= ui.add(window_button(tr!("Cancel"), Look::Raised)).clicked();
-                });
-            });
+            let ready = !form.cli.is_empty() && valid_id(&form.id) && recognized != Some(false);
+            let add = FootButton::new(tr!("Add and turn on"), Look::Primary, &mut add).enabled(!busy && ready);
+            window_foot(ui, None, [add, FootButton::new(tr!("Cancel"), Look::Raised, &mut close)]);
         });
         if add {
             let text = |s: &str| (!s.trim().is_empty()).then(|| s.trim().to_string());

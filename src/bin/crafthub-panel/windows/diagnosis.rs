@@ -4,11 +4,11 @@ use crate::app::Panel;
 use crate::jobs::Job;
 use crate::shared::{DiagnosisView, Note};
 use crate::theme::th;
-use crate::widgets::{check_line, foot_fits, list_box, modal, modal_head, window_button, window_link, LineMark, Look, DIAGNOSE_WIDTH};
+use crate::widgets::{check_line, list_box, modal, modal_head, window_foot, FootButton, FootNote, LineMark, Look, DIAGNOSE_WIDTH};
 use crate::{lang, model};
 use crafthub::doctor::{self, Fix, Mark};
 use crafthub::sync::lock;
-use eframe::egui::{self, Align, Layout, Margin, RichText};
+use eframe::egui::{self, Margin, RichText};
 
 impl Panel {
     /// Opens an app's diagnosis at once, with its checks waiting, and has the worker run them.
@@ -26,7 +26,7 @@ impl Panel {
         let verdict = model::verdict(view);
         let mut close = false;
         let mut fix_clicked: Option<Job> = None;
-        let mut turn_on = false;
+        let (mut turn_on, mut again, mut copy, mut report_clicked) = (false, false, false, false);
         let shown = modal(ctx, "diagnosis", DIAGNOSE_WIDTH, |ui| {
             close |= modal_head(ui, Some(verdict.badge), &verdict.title, &verdict.about, true);
             list_box(ui, |ui| {
@@ -71,51 +71,30 @@ impl Panel {
                     });
                 }
             }
-            // The last line: the report's link, and the buttons. An app that is off has Turn on.
+            // The report's link, and the buttons. An app that is off has Turn on.
             let toggle = if self.show_report { tr!("Hide the full report") } else { tr!("Show the full report") };
-            let settled = !running && verdict.to_fix == 0;
-            let off = settled && !view.on;
-            let buttons = match (settled, off) {
-                (true, true) => [tr!("Close"), tr!("Turn on")],
-                (true, false) => [tr!("Copy report"), tr!("Close")],
-                _ => [tr!("Copy report"), tr!("Check again")],
-            };
-            let stacked = !foot_fits(ui, &toggle, &[&buttons[0], &buttons[1]]);
-            if stacked && ui.add_enabled_ui(!running, |ui| window_link(ui, &toggle)).inner.clicked() {
-                self.show_report = !self.show_report;
+            let link = Some(FootNote::Link { text: &toggle, enabled: !running, clicked: &mut report_clicked });
+            let close = FootButton::new(tr!("Close"), Look::Raised, &mut close);
+            let copy = FootButton::new(tr!("Copy report"), Look::Raised, &mut copy).enabled(!running);
+            match (!running && verdict.to_fix == 0, view.on) {
+                (true, false) => window_foot(ui, link, [FootButton::new(tr!("Turn on"), Look::Primary, &mut turn_on).enabled(!busy), close]),
+                (true, true) => window_foot(ui, link, [close, copy]),
+                (false, _) => window_foot(ui, link, [FootButton::new(tr!("Check again"), Look::Raised, &mut again).enabled(!running && !busy), copy]),
             }
-            ui.horizontal(|ui| {
-                if !stacked && ui.add_enabled_ui(!running, |ui| window_link(ui, &toggle)).inner.clicked() {
-                    self.show_report = !self.show_report;
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    if off {
-                        turn_on = ui.add_enabled(!busy, window_button(tr!("Turn on"), Look::Primary)).clicked();
-                        close |= ui.add(window_button(tr!("Close"), Look::Raised)).clicked();
-                        return;
-                    }
-                    if settled {
-                        close |= ui.add(window_button(tr!("Close"), Look::Raised)).clicked();
-                    } else if ui.add_enabled(!running && !busy, window_button(tr!("Check again"), Look::Raised)).clicked() {
-                        self.diagnose(&view.id);
-                    }
-                    if ui.add_enabled(!running, window_button(tr!("Copy report"), Look::Raised)).clicked() {
-                        ctx.copy_text(view.report.clone().unwrap_or_default());
-                        lock(&self.shared).note = Some(Note::done(tr!("Report copied."), tr!("Paste it wherever you ask for help.")));
-                    }
-                });
-            });
         });
-        if turn_on {
-            // Turned on, then checked again.
-            self.send(Job::TurnOn(view.id.clone()));
-            self.diagnose(&view.id);
-            return;
+        if report_clicked {
+            self.show_report = !self.show_report;
         }
-        if let Some(job) = fix_clicked {
-            // Fixed, then checked again.
-            self.send(job);
+        if copy {
+            ctx.copy_text(view.report.clone().unwrap_or_default());
+            lock(&self.shared).note = Some(Note::done(tr!("Report copied."), tr!("Paste it wherever you ask for help.")));
+        }
+        let job = if turn_on { Some(Job::TurnOn(view.id.clone())) } else { fix_clicked };
+        if again || job.is_some() {
+            // Fixed or turned on first, then checked.
+            if let Some(job) = job {
+                self.send(job);
+            }
             self.diagnose(&view.id);
         } else if close || shown.should_close() {
             lock(&self.shared).diagnosis = None;

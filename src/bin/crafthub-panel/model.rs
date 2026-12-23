@@ -29,6 +29,13 @@ pub struct Chat {
     pub working: bool,
 }
 
+impl Chat {
+    /// Its assistant's key: see [`Assistant::key`].
+    pub fn key(&self) -> String {
+        assistant_key(self.client, &self.name)
+    }
+}
+
 /// What needs the person about an app, with its one fix.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Problem {
@@ -43,6 +50,16 @@ pub enum Problem {
     /// It was uninstalled while it was on: these AI clients still have it, and their chats can't
     /// start it.
     Uninstalled(Vec<&'static str>),
+}
+
+impl Problem {
+    /// The app itself works: something waits for the person, in amber. Otherwise it failed, in red.
+    pub fn is_mild(&self) -> bool {
+        match self {
+            Problem::Missing(_) | Problem::Older | Problem::Uninstalled(_) => true,
+            Problem::Failed(_) | Problem::PortTaken { .. } => false,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,6 +108,18 @@ pub struct Assistant {
     pub working: Vec<String>,
 }
 
+impl Assistant {
+    /// What tells an assistant from the others, on the map and in the filters: its client id, or
+    /// the name it gave.
+    pub fn key(&self) -> String {
+        assistant_key(self.client, &self.name)
+    }
+}
+
+fn assistant_key(client: Option<&str>, name: &str) -> String {
+    client.unwrap_or(name).to_string()
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Overview {
     /// The apps chats are using, and those with a problem: the map's right side.
@@ -127,13 +156,19 @@ pub fn used_recently(chat: &crafthub::control::ChatStatus) -> bool {
     chat.working || chat.idle_for.is_some_and(|secs| secs < RECENT_SECS)
 }
 
+/// Whose a chat is: the AI client, when it is one the hub knows, and the name to show for it.
+fn who(chat: &crafthub::control::ChatStatus) -> (Option<&'static str>, String) {
+    let client = clients::identify(&chat.client);
+    let name = client.and_then(clients::get).map(|client| client.name.to_string());
+    (client, name.unwrap_or_else(|| chat.client.split_whitespace().next().unwrap_or("?").to_string()))
+}
+
 /// The chats of an engine that count as using it.
 fn chats(of: &[crafthub::control::ChatStatus]) -> Vec<Chat> {
     of.iter()
         .filter(|chat| used_recently(chat))
         .map(|chat| {
-            let client = clients::identify(&chat.client);
-            let name = client.and_then(clients::get).map_or_else(|| chat.client.split_whitespace().next().unwrap_or("?").to_string(), |c| c.name.to_string());
+            let (client, name) = who(chat);
             Chat { client, name, working: working_now(chat) }
         })
         .collect()
@@ -288,11 +323,6 @@ impl Show {
     }
 }
 
-/// An assistant's key, the same on the map and in the filters: its client id, or the name it gave.
-pub fn assistant_key(client: Option<&str>, name: &str) -> String {
-    client.map_or_else(|| name.to_string(), str::to_string)
-}
-
 /// Whether the Details show this app (or its window's server): its name or tagline (in English or
 /// in the panel's language) has the words searched for, it is in one of the states picked, and one of the assistants picked used it
 /// recently. Nothing picked lets every app through.
@@ -303,8 +333,7 @@ pub fn shows(row: &Row, overview: &Overview, states: &[Show], search: &str, used
     let tagline = lang::any(&row.app.tagline);
     let found =
         words.is_empty() || [row.app.name.as_str(), row.app.tagline.as_str(), tagline.as_str(), base].iter().any(|text| text.to_lowercase().contains(&words));
-    let by =
-        used_by.is_empty() || card.is_some_and(|card| card.chats.iter().any(|chat| used_by.iter().any(|key| assistant_key(chat.client, &chat.name) == *key)));
+    let by = used_by.is_empty() || card.is_some_and(|card| card.chats.iter().any(|chat| used_by.contains(&chat.key())));
     let kind = row.state.kind;
     let is = |show: &Show| match show {
         Show::InUse => card.is_some_and(|card| !card.chats.is_empty()),
@@ -481,8 +510,7 @@ impl ChatGroup {
 pub fn chat_groups(chats: &[crafthub::control::ChatStatus]) -> Vec<ChatGroup> {
     let mut groups: Vec<ChatGroup> = Vec::new();
     for chat in chats {
-        let client = clients::identify(&chat.client);
-        let name = client.and_then(clients::get).map_or_else(|| chat.client.split_whitespace().next().unwrap_or("?").to_string(), |c| c.name.to_string());
+        let (client, name) = who(chat);
         let recent = used_recently(chat);
         match groups.iter_mut().find(|group| group.client == client && group.name == name) {
             Some(group) => {

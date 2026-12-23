@@ -62,7 +62,18 @@ impl Driver {
     }
 
     fn frame(&mut self, events: Vec<egui::Event>) {
-        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)), events, ..Default::default() };
+        self.frame_with(egui::RawInput { events, ..Default::default() });
+    }
+
+    /// Drops these files and folders on the panel, as from the system's file manager.
+    fn drop_paths(&mut self, paths: &[&std::path::Path]) {
+        let dropped_files = paths.iter().map(|path| egui::DroppedFile { path: Some(path.to_path_buf()), ..Default::default() }).collect();
+        self.frame_with(egui::RawInput { dropped_files, ..Default::default() });
+        self.settle();
+    }
+
+    fn frame_with(&mut self, input: egui::RawInput) {
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)), ..input };
         let panel = &mut self.panel;
         let output = self.ctx.run(input, |ctx| panel.draw(ctx));
         self.cursor = output.platform_output.cursor_icon;
@@ -1038,6 +1049,29 @@ fn where_to_look_for_apps_saves_the_folders_left_in_it() {
 
 /// Everything that can be clicked looks like it: over each enabled button, link and clickable
 /// text in sight, the pointer is a hand. In the panel, and in each window and menu.
+/// Folders can be dropped on the two windows that list them; a file isn't one, and a folder already
+/// there isn't added twice.
+#[test]
+fn a_folder_dropped_on_a_window_joins_its_list() {
+    let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let (folder, file) = (here.join("src"), here.join("Cargo.toml"));
+    let said = folder.to_string_lossy().into_owned();
+    let mut panel = Driver::new("app-folders-none", 1000.0, 800.0);
+    panel.drop_paths(&[&file, &folder]);
+    panel.drop_paths(&[&folder]);
+    assert_eq!(panel.all(Role::Label, &said).len(), 1, "{:?}", panel.names());
+    panel.click(Role::Button, "Save");
+    assert_eq!(panel.jobs(), [format!("{:?}", Job::SetAppFolders(vec![said.clone()]))]);
+
+    let mut panel = Driver::new("files", 1000.0, 800.0);
+    panel.drop_paths(&[&file, &folder]);
+    panel.drop_paths(&[&folder]);
+    assert_eq!(panel.all(Role::Label, &said).len(), 1, "{:?}", panel.names());
+    panel.click(Role::Button, "Save");
+    let jobs = panel.jobs();
+    assert!(matches!(jobs.as_slice(), [one] if one.starts_with("SetRoots") && one.contains(&format!("{said:?}"))), "{jobs:?}");
+}
+
 #[test]
 fn everything_that_can_be_clicked_shows_a_hand() {
     let scenes: [(&str, Option<Role>); 10] = [
