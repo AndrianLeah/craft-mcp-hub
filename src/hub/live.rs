@@ -34,7 +34,7 @@ pub(super) fn preferred_live_ports(base_port: u16) -> (Option<u16>, Option<u16>)
 /// app must have been added. Returns the live server.
 pub(super) fn set_up_live(base: &str, port: Option<u16>, control: Option<u16>) -> Result<App, String> {
     // Asked before the lock is taken: the answer may have to wait for the tool's help.
-    let app = Hub::load().app(base).ok_or_else(|| unknown(base))?;
+    let app = known(base)?;
     if !app.drives_window() {
         return Err(cannot_go_live(&app));
     }
@@ -72,7 +72,7 @@ pub(super) fn set_up_live(base: &str, port: Option<u16>, control: Option<u16>) -
         config.save()?;
     }
     drop(lock);
-    Hub::load().app(&id).ok_or_else(|| unknown(&id))
+    known(&id)
 }
 
 /// Why an app has no live server.
@@ -103,13 +103,12 @@ pub fn live_base(id: &str) -> Option<String> {
 /// not turned on.
 pub fn set_control(id: &str, port: u16) -> Result<(), String> {
     Config::load().writable()?;
-    let base = live_base(id).unwrap_or_else(|| id.to_string());
-    let app = Hub::load().app(&base).ok_or_else(|| unknown(&base))?;
+    let app = known(&live_base(id).unwrap_or_else(|| id.to_string()))?;
     if !app.drives_window() {
         return Err(cannot_go_live(&app));
     }
-    set_up(&base)?;
-    let changed = set_up_live(&base, None, Some(port))?;
+    set_up(&app.id)?;
+    let changed = set_up_live(&app.id, None, Some(port))?;
     if was_running(&changed) {
         start_server(&changed)?;
     }

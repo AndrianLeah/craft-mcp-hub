@@ -33,6 +33,7 @@ pub const ALL: &[Test] = &[
     ("ports_already_given_or_taken_are_refused", ports_already_given_or_taken_are_refused),
     ("add_refuses_what_it_cant_use_and_changes_nothing", add_refuses_what_it_cant_use_and_changes_nothing),
     ("a_former_id_adds_no_second_copy_and_hides_nothing", a_former_id_adds_no_second_copy_and_hides_nothing),
+    ("an_app_renamed_since_it_was_added_is_reached_by_its_new_name", an_app_renamed_since_it_was_added_is_reached_by_its_new_name),
     ("a_custom_app_keeps_its_program_as_a_full_path_and_its_port", a_custom_app_keeps_its_program_as_a_full_path_and_its_port),
     ("on_starts_nothing_when_the_only_clients_file_is_broken", on_starts_nothing_when_the_only_clients_file_is_broken),
     ("on_registers_where_it_can_and_says_where_it_could_not", on_registers_where_it_can_and_says_where_it_could_not),
@@ -667,6 +668,54 @@ fn a_former_id_adds_no_second_copy_and_hides_nothing() {
     hub.run(&["on", "pdfcraft"]);
     let on: Vec<String> = servers_in(&client).as_object().unwrap().keys().cloned().collect();
     assert_eq!(on, ["pdfcraft"]);
+}
+
+/// ArtCraft renamed PrintCraft after it was added. The list shows its new name, so that is what a
+/// person types: every command acts on the app as it was added, and none makes a second one.
+fn an_app_renamed_since_it_was_added_is_reached_by_its_new_name() {
+    let hub = TestHub::new("an_app_renamed_since_it_was_added_is_reached_by_its_new_name");
+    let client = use_test_client(&hub);
+    // So that it has a live server too.
+    hub.tools_have_the_agent_link();
+    install_pdfcraft(&hub);
+    hub.add_catalog_app("pdfcraft");
+    let file = config_file(&hub);
+    let added = fs::read_to_string(&file).unwrap();
+    assert!(added.contains("[apps.pdfcraft]"), "{added}");
+    fs::write(&file, added.replace("[apps.pdfcraft]", "[apps.printcraft]")).unwrap();
+    let on = || -> Vec<String> { servers_in(&client).as_object().unwrap().keys().cloned().collect() };
+    let kept = || -> Vec<String> { settings(&hub)["apps"].as_table().unwrap().keys().cloned().collect() };
+
+    hub.run(&["on", "pdfcraft"]);
+    assert_eq!((on(), kept()), (vec!["printcraft".to_string()], vec!["printcraft".to_string()]));
+    assert_eq!((&listed(&hub, "pdfcraft")["id"], &listed(&hub, "pdfcraft")["name"]), (&json!("printcraft"), &json!("PdfCraft")));
+
+    let folder = hub.user.join("Papers");
+    fs::create_dir_all(&folder).unwrap();
+    hub.run(&["root", "pdfcraft", arg(&folder)]);
+    let port = hub.move_app("pdfcraft");
+    let app = app_settings(&hub, "printcraft");
+    assert_eq!((app["roots"][0].as_str(), app["port"].as_integer()), (Some(arg(&folder)), Some(i64::from(port))));
+    let ready = |status: &Value| status["app"] == "printcraft" && status["engine"]["state"] == "ready";
+    let before = hub.wait_for_server(port, "the server on its new port", ready);
+    hub.run(&["restart", "pdfcraft"]);
+    assert_ne!(hub.wait_for_server(port, "the server again", ready)["pid"], before["pid"]);
+    // Adding it again changes the one there is.
+    hub.run(&["add", "pdfcraft", "--name", "Papers", "--off"]);
+    assert_eq!((kept(), app_settings(&hub, "printcraft")["name"].as_str()), (vec!["printcraft".to_string()], Some("Papers")));
+
+    hub.move_app("pdfcraft-live");
+    hub.run(&["on", "pdfcraft-live"]);
+    assert_eq!(on(), ["printcraft", "printcraft-live"]);
+    hub.run(&["remove", "pdfcraft-live"]);
+    assert_eq!((on(), app_settings(&hub, "printcraft").get("live")), (vec!["printcraft".to_string()], None));
+
+    hub.run(&["off", "pdfcraft"]);
+    assert!(on().is_empty() && !port_in_use(port), "{:?}", on());
+    hub.run(&["on", "pdfcraft"]);
+    hub.run(&["remove", "pdfcraft"]);
+    assert!(on().is_empty() && !port_in_use(port), "{:?}", on());
+    assert!(!fs::read_to_string(&file).unwrap().contains("printcraft"), "it is still in the settings");
 }
 
 /// A custom app's program given relative to where the command runs is kept as a full path, which

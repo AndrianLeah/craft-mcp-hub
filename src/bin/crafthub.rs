@@ -379,7 +379,9 @@ fn list(only: Option<&str>, as_json: bool) -> bool {
     if let Some(why) = &hub.config.unreadable {
         eprintln!("Warning: {why}. Until it is fixed the hub shows no settings, and saves none.");
     }
-    let apps: Vec<App> = hub.apps().into_iter().filter(|a| only.is_none_or(|id| a.id == id)).collect();
+    // By its name in ArtCraft's list too, when that has changed since it was added.
+    let only = only.map(|id| hub.app(id).map_or_else(|| id.to_string(), |app| app.id));
+    let apps: Vec<App> = hub.apps().into_iter().filter(|app| only.as_ref().is_none_or(|id| app.id == *id)).collect();
     if apps.is_empty() {
         eprintln!("No such app. `crafthub list` shows every app the hub knows.");
         return false;

@@ -398,12 +398,15 @@ impl Hub {
         std::iter::once(id).chain(names.map(String::as_str)).find_map(profiles::builtin)
     }
 
+    /// The id this app has here, or would be added under: `id`, unless ArtCraft has given it that
+    /// one since it was added.
+    fn own_id<'a>(&'a self, id: &'a str) -> &'a str {
+        self.listed(id).filter(|app| app.id == id).and_then(|app| self.saved_ids(app).next()).unwrap_or(id)
+    }
+
     fn resolve_app(&self, id: &str) -> Option<App> {
+        let id = self.own_id(id);
         let listed = self.listed(id);
-        let id = match listed {
-            Some(app) if app.id == id => self.saved_ids(app).next().unwrap_or(id),
-            _ => id,
-        };
         let saved = self.config.apps.get(id);
         if listed.is_none() && saved.is_none() {
             return None;

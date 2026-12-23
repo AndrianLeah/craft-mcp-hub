@@ -3,6 +3,12 @@
 
 use super::*;
 
+/// The app that a command or the panel names. ArtCraft may have renamed it since it was added, and
+/// then it has two names: what is done to it goes by the one it has here, `app.id`.
+pub(super) fn known(id: &str) -> Result<App, String> {
+    Hub::load().app(id).ok_or_else(|| unknown(id))
+}
+
 pub(super) fn unknown(id: &str) -> String {
     format!("`{id}` is not an app the hub knows. `crafthub list` shows them; a custom build is added with `crafthub add {id} --cli <path>`.")
 }
@@ -93,7 +99,9 @@ pub fn add(id: &str, options: AddOptions) -> Result<App, String> {
     if id.ends_with(LIVE_SUFFIX) {
         return Err(format!("`{id}` can't be an app id: names ending in {LIVE_SUFFIX} are for the apps' live servers (`crafthub on <app>{LIVE_SUFFIX}`)."));
     }
-    let Prepared { mut saved, usual_port } = prepare(&Hub::load(), id, &options)?;
+    let hub = Hub::load();
+    let id = hub.own_id(id);
+    let Prepared { mut saved, usual_port } = prepare(&hub, id, &options)?;
 
     // The settings as they are now, under the lock: a download above may have taken minutes, and
     // the panel or another command may have changed them meanwhile.
@@ -111,7 +119,7 @@ pub fn add(id: &str, options: AddOptions) -> Result<App, String> {
     };
     config.apps.insert(id.to_string(), saved);
     config.save()?;
-    Hub::load().app(id).ok_or_else(|| unknown(id))
+    known(id)
 }
 
 /// An app about to be added, or changed.
@@ -287,24 +295,23 @@ pub(super) fn start_server(app: &App) -> Result<(), String> {
 /// app's live server the app is added too (not turned on), and the live server given its ports.
 pub fn turn_on(id: &str) -> Result<(), String> {
     Config::load().writable()?;
-    let app = Hub::load().app(id).ok_or_else(|| unknown(id))?;
+    let app = known(id)?;
     let app = match &app.live {
         Some(live) => {
-            let base = live.base.clone();
-            set_up(&base)?;
-            set_up_live(&base, None, None)?
+            set_up(&live.base)?;
+            set_up_live(&live.base, None, None)?
         }
-        None => set_up(id)?,
+        None => set_up(&app.id)?,
     };
     let config = Config::load();
-    if let Some(conflict) = port_conflict(&config, id, app.port) {
+    if let Some(conflict) = port_conflict(&config, &app.id, app.port) {
         return Err(conflict);
     }
     let enabled = clients::enabled(&config);
     if enabled.is_empty() {
         return Err(no_client_hint());
     }
-    let failures: Vec<String> = enabled.iter().filter_map(|client| client.register(&[id]).err().map(|why| format!("{}: {why}", client.name))).collect();
+    let failures: Vec<String> = enabled.iter().filter_map(|client| client.register(&[&app.id]).err().map(|why| format!("{}: {why}", client.name))).collect();
     if failures.len() == enabled.len() {
         return Err(failures.join("\n"));
     }
@@ -319,11 +326,11 @@ pub fn turn_on(id: &str) -> Result<(), String> {
 /// Makes sure an app can be started: its tool is there (fetched first, where the hub fetches it)
 /// and it has been added. Returns it.
 pub(super) fn set_up(id: &str) -> Result<App, String> {
-    let mut app = Hub::load().app(id).ok_or_else(|| unknown(id))?;
+    let mut app = known(id)?;
     if !app.installed() && app.fetchable {
         let hub = Hub::load();
         ensure_cli(hub.listed(id).ok_or_else(|| unknown(id))?)?;
-        app = Hub::load().app(id).ok_or_else(|| unknown(id))?;
+        app = known(id)?;
     } else if app.installed() {
         refresh_fetched(&app);
     }
@@ -349,12 +356,12 @@ pub fn no_client_hint() -> String {
 
 /// Turns an app off: removes it from every client and stops its server.
 pub fn turn_off(id: &str) -> Result<(), String> {
-    let app = Hub::load().app(id).ok_or_else(|| unknown(id))?;
+    let app = known(id)?;
     // Every client the hub knows, not only the enabled ones: nothing of ours is left behind.
     let failures: Vec<String> =
-        clients::all().iter().filter_map(|client| client.unregister(&[id]).err().map(|why| format!("{}: {why}", client.name))).collect();
+        clients::all().iter().filter_map(|client| client.unregister(&[&app.id]).err().map(|why| format!("{}: {why}", client.name))).collect();
     if app.port != 0 {
-        control::shutdown(app.port, id);
+        control::shutdown(app.port, &app.id);
     }
     if failures.is_empty() {
         Ok(())
@@ -488,8 +495,8 @@ pub(super) fn unknown_client(id: &str) -> String {
 
 /// Restarts the app's server, which also closes any library it has open.
 pub fn restart(id: &str) -> Result<(), String> {
-    let app = Hub::load().app(id).ok_or_else(|| unknown(id))?;
-    control::shutdown(app.port, id);
+    let app = known(id)?;
+    control::shutdown(app.port, &app.id);
     start_server(&app)
 }
 
@@ -508,7 +515,8 @@ pub(super) fn edit(id: &str, change: impl FnOnce(&mut AppConfig)) -> Result<(), 
 /// Moves an app's server to another port. Client sessions follow: they look the port up each time.
 pub fn set_port(id: &str, port: u16) -> Result<(), String> {
     Config::load().writable()?;
-    let app = Hub::load().app(id).ok_or_else(|| unknown(id))?;
+    let app = known(id)?;
+    let id = app.id.as_str();
     if app.port == port && app.configured {
         return Ok(());
     }
@@ -551,7 +559,8 @@ pub fn set_roots(id: &str, dirs: &[String], save: Option<&str>) -> Result<(), St
     let dirs: Vec<String> = dirs.iter().map(|dir| absolute(dir)).collect();
     let save = save.map(absolute);
     let (dirs, save) = (dirs.as_slice(), save.as_deref());
-    let app = Hub::load().app(id).ok_or_else(|| unknown(id))?;
+    let app = known(id)?;
+    let id = app.id.as_str();
     if !app.confinable() {
         return Err(format!("The {} engine can't be restricted to a folder: its command-line tool has no option for it.", app.name));
     }
@@ -597,12 +606,13 @@ pub fn remove(id: &str) -> Result<(), String> {
     Config::load().writable()?;
     // A client whose file can't be read doesn't keep the app in the hub: it is said afterwards.
     let mut left = Vec::new();
-    if let Some(base) = live_base(id) {
+    let app = known(id)?;
+    let id = app.id.as_str();
+    if let Some(live) = &app.live {
         left.extend(turn_off(id).err());
-        edit(&base, |saved| saved.live = None)?;
+        edit(&live.base, |saved| saved.live = None)?;
         return removed_but(id, &left);
     }
-    Hub::load().app(id).ok_or_else(|| unknown(id))?;
     if Hub::load().app(&live_id(id)).is_some_and(|live| live.configured) {
         left.extend(turn_off(&live_id(id)).err());
     }
@@ -629,7 +639,7 @@ pub(super) fn removed_but(id: &str, left: &[String]) -> Result<(), String> {
 /// A full MCP round trip through the app's server. A registered app whose server is waiting for
 /// a session is started first, so the check says whether it really comes up.
 pub fn check(id: &str) -> Result<CheckOk, String> {
-    let app = Hub::load().app(id).ok_or_else(|| unknown(id))?;
+    let app = known(id)?;
     if matches!(control::status(app.port), Probe::Down) && app.installed() && app.configured {
         start_server(&app)?;
     }
@@ -637,7 +647,7 @@ pub fn check(id: &str) -> Result<CheckOk, String> {
 }
 
 pub fn close_library(id: &str) -> Result<(), String> {
-    let app = Hub::load().app(id).ok_or_else(|| unknown(id))?;
+    let app = known(id)?;
     control::close_library(app.port)
 }
 
