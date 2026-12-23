@@ -628,11 +628,14 @@ fn engine_findings(app: &App, status: &Status, test: &Result<CheckOk, CheckError
         },
     };
     // What is wrong with the engine, and what to do about it: said by the line that found it.
+    let again = "The server keeps trying, at most 30 seconds apart.";
     let failed = (engine.state == EngineState::Failed).then(|| match status.engine_failure() {
         EngineFailure::NoProgram => {
             format!("The engine's program does not start: check that {} is installed, then crafthub restart {}.", app.name, app.id)
         }
-        _ => format!("The {} engine exits at once: see its last lines below. The server retries every 30 seconds.", app.name),
+        EngineFailure::LibraryInUse => format!("Another program has the library open: close it there. {again}"),
+        EngineFailure::Other if status.stderr_tail.is_empty() => format!("The {} engine doesn't start. {again}", app.name),
+        EngineFailure::Other => format!("The {} engine doesn't start: its last lines are above. {again}", app.name),
     });
     found.push(match (&failed, test, &call) {
         (Some(advice), ..) => in_checklist(line.advice(advice.as_str()), Found::NoStart(status.last_error.clone())).fix(Fix::Restart),
@@ -685,7 +688,7 @@ fn engine_findings(app: &App, status: &Status, test: &Result<CheckOk, CheckError
 mod tests {
     use super::*;
     use crate::hub::{app_with, figcraft_live};
-    use crate::status::{EngineStatus, LiveStatus};
+    use crate::status::{EngineStatus, LiveStatus, NO_PROGRAM};
 
     /// An app left out of a good copy, or another copy that is bad, is told but isn't a problem.
     #[test]
@@ -734,6 +737,21 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Each reason an engine doesn't start for is put right in its own way.
+    #[test]
+    fn an_engine_that_does_not_start_has_the_advice_for_its_reason() {
+        let advice = |error: &str, tail: &[&str]| {
+            let failed = Status { stderr_tail: tail.iter().map(|line| line.to_string()).collect(), ..status(EngineState::Failed, error) };
+            engine_findings(&app_with("photocraft", None), &failed, &refused(), None)[0].advice.clone().unwrap()
+        };
+        let again = "The server keeps trying, at most 30 seconds apart.";
+        let library = advice("The engine exited (code 1): the library is already open in LightCraft", &["it is already open"]);
+        assert_eq!(library, format!("Another program has the library open: close it there. {again}"));
+        assert!(advice(NO_PROGRAM, &[]).contains("check that photocraft is installed"), "{}", advice(NO_PROGRAM, &[]));
+        assert_eq!(advice("it exited", &["no licence"]), format!("The photocraft engine doesn't start: its last lines are above. {again}"));
+        assert_eq!(advice("it was not ready within a minute", &[]), format!("The photocraft engine doesn't start. {again}"));
     }
 
     #[test]

@@ -251,7 +251,7 @@ Claude Code logged no errors for this server in the last 24 hours.
 
 What to do:
    • Turn it on to register it in every enabled client: crafthub on fake.
-   • The fake engine exits at once: see its last lines below. The server retries every 30 seconds.
+   • The fake engine doesn't start: its last lines are above. The server keeps trying, at most 30 seconds apart.
    • A client session that was open while a server was not working must be restarted to reconnect.
 
 Server log: <hub>/logs/fake.log

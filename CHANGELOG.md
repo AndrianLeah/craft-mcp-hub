@@ -103,6 +103,7 @@
 
 ### Diagnosis
 
+- **An engine that doesn't start gets the advice that fits.** It was always said to exit at once, with its last lines *below*, though they are above, and also when it had none or never got ready. When another program has the library open, the diagnosis says to close it there.
 - **The diagnosis never says "all is well" over something that isn't.** `crafthub doctor` said so under its own failed test of the engine, and under an assistant whose settings can't be read. It says what to do about both now: restart the server, put the file right.
 - **The diagnosis of an app that is still starting says how it ended.** It called the app working, over a mark that turned until the window was closed, also when the engine then failed. It waits for the engine's answer now, and says ready or not.
 - **The diagnosis lists only the errors of the last day.** Claude Code writes to one file for as long as a chat is open, and errors of days before in it were listed as recent.
