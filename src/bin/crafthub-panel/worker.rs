@@ -167,7 +167,7 @@ fn run(job: &Job, shared: &Mutex<Shared>, ctx: &egui::Context, hub: &dyn Actions
     if let Some((said, failure)) = failure {
         state.failed(said, failure);
     } else if let Ok(Some(note)) = outcome {
-        state.note = Some(note);
+        state.say(note);
     }
     drop(state);
     ctx.request_repaint();

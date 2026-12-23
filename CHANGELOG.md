@@ -11,6 +11,7 @@
 - **A second click isn't a second action.** A button in the panel showed nothing until the hub had looked at every app, which can take seconds, and some stayed live while it worked: *Restart* clicked twice restarted the app twice, the second time under the chats that had just come back to it. What you click says so at once now, the same action isn't asked for twice, and every button that starts one waits for the one under way.
 - **What you type or click stays with its app.** When *Check all*, or anything else that goes through the apps, reached the one whose port you were typing, the port half typed was taken: PhotoCraft was moved to port 78. What is typed waits now, and you go on with it afterwards. And when an app left the list while you typed or clicked, the port or the click went to the one that took its place; it stays with the app it was for.
 - **A failed check leaves with what fixed it.** After *Check all* found that an app didn't answer, its card went on saying so in red for up to a minute and a half after the app was restarted, turned off or fixed.
+- **Doing a thing twice says so twice.** The note at the bottom didn't come back when it had the same words as the last one, so *Check all*, *Copy report* or *Restart* a second time looked as if it had done nothing.
 
 ## 1.2.2
 

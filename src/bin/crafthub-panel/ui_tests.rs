@@ -5,6 +5,7 @@
 
 use crate::app::{Panel, Tab};
 use crate::jobs::Job;
+use crate::note::NOTE_LASTS;
 use crate::widgets::style_panel;
 use crate::windows::Window;
 use crate::{lang, model};
@@ -884,6 +885,20 @@ fn the_note_after_a_problem_leads_to_the_diagnosis_and_can_be_put_away() {
     let mut panel = Driver::new("feedback-problem", 1000.0, 900.0);
     panel.click(Role::Button, "Close");
     assert!(lock(&panel.panel.shared).note.is_none());
+}
+
+/// A note goes by itself after a while, and the same words said again show again: someone who does
+/// a thing twice is told twice.
+#[test]
+fn the_same_note_shows_each_time_it_is_said() {
+    let mut panel = Driver::new("main", 1000.0, 900.0);
+    for time in ["first", "second"] {
+        panel.click(Role::Link, "Copy the update command");
+        assert!(panel.has(Role::Label, "Update command copied."), "the {time} time: {:?}", panel.names());
+        lock(&panel.panel.shared).note.as_mut().expect("the note").at -= NOTE_LASTS;
+        panel.settle();
+        assert!(!panel.has(Role::Label, "Update command copied."), "gone after a while, the {time} time");
+    }
 }
 
 // ---------------------------------------------------------------- the details

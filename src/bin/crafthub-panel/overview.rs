@@ -360,7 +360,7 @@ impl Panel {
             let note = tr!("copies what to ask it, so it sets itself up");
             if menu_item(ui, &tr!("Another assistant…"), th().text, Some(&note), true).clicked() {
                 ui.ctx().copy_text(tr!("Run `crafthub guide` and set Craft MCP Hub up for yourself."));
-                lock(&self.shared).note = Some(Note::done(
+                lock(&self.shared).say(Note::done(
                     tr!("Copied what to ask your AI."),
                     tr!("Paste it into a chat with the assistant you want: it reads the hub's guide and sets itself up."),
                 ));
@@ -579,7 +579,7 @@ impl Panel {
                 let copy = link(ui, words(tr!("Copy the update command"), 12.5, th().jade_text), true);
                 if copy.on_hover_text(update_check::how_to_update()).clicked() {
                     ui.ctx().copy_text(update_check::how_to_update().to_string());
-                    lock(&panel.shared).note = Some(Note::done(tr!("Update command copied."), tr!("Paste it into a terminal, then come back here.")));
+                    lock(&panel.shared).say(Note::done(tr!("Update command copied."), tr!("Paste it into a terminal, then come back here.")));
                 }
                 let later = link(ui, words(tr!("Later"), 12.5, th().muted), true);
                 if later.on_hover_text(tr!("Hide this until the panel is opened again")).clicked() {

@@ -105,10 +105,12 @@ pub enum Link {
     Error,
 }
 
-/// What the last action did, in the status line until the next one: a sentence for what happened,
-/// one for what to do next, and a link when there is a problem.
+/// What the last action did: a sentence for what happened, one for what to do next, and a link when
+/// there is a problem.
 #[derive(Clone)]
 pub struct Note {
+    /// When it was said: the same words said again are news again.
+    pub at: Instant,
     pub tone: Tone,
     pub text: String,
     pub next: String,
@@ -117,7 +119,7 @@ pub struct Note {
 
 impl Note {
     pub fn done(text: impl Into<String>, next: impl Into<String>) -> Note {
-        Note { tone: Tone::Done, text: text.into(), next: next.into(), link: None }
+        Note { at: Instant::now(), tone: Tone::Done, text: text.into(), next: next.into(), link: None }
     }
 
     pub fn plain(text: impl Into<String>, next: impl Into<String>) -> Note {
@@ -125,7 +127,7 @@ impl Note {
     }
 
     pub fn problem(text: impl Into<String>, link: &str, to: Link) -> Note {
-        Note { tone: Tone::Problem, text: text.into(), next: String::new(), link: Some((link.to_string(), to)) }
+        Note { tone: Tone::Problem, link: Some((link.to_string(), to)), ..Note::done(text, "") }
     }
 }
 
@@ -186,9 +188,14 @@ impl Shared {
         self.busy = self.next();
     }
 
+    /// Shows a note, from now on.
+    pub fn say(&mut self, note: Note) {
+        self.note = Some(Note { at: Instant::now(), ..note });
+    }
+
     /// A job couldn't be done: a note says so, and the window that says why opens.
     pub fn failed(&mut self, said: String, failure: Failure) {
-        self.note = Some(Note::problem(said, &tr!("See why"), Link::Error));
+        self.say(Note::problem(said, &tr!("See why"), Link::Error));
         self.last_failure = Some(failure.clone());
         self.failure = Some(failure);
     }

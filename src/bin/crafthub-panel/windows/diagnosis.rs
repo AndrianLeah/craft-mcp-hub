@@ -87,7 +87,7 @@ impl Panel {
         }
         if copy {
             ctx.copy_text(view.report.clone().unwrap_or_default());
-            lock(&self.shared).note = Some(Note::done(tr!("Report copied."), tr!("Paste it wherever you ask for help.")));
+            lock(&self.shared).say(Note::done(tr!("Report copied."), tr!("Paste it wherever you ask for help.")));
         }
         let job = if turn_on { Some(Job::TurnOn(view.id.clone())) } else { fix_clicked };
         if again || job.is_some() {

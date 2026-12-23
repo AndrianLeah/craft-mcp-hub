@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// The two tabs under the band.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -107,8 +107,6 @@ pub struct Panel {
     /// The states and the assistants picked in the Details' filters: none picked lets every app through.
     pub details_show: Vec<model::Show>,
     pub details_by: Vec<String>,
-    /// The note shown at the bottom, and since when.
-    pub note_seen: Option<(String, Instant)>,
     /// The theme chosen in the panel: `light`, `dark`, or none for the system's.
     pub theme: Option<String>,
     /// Port fields being edited, by app: what is typed so far.
@@ -188,7 +186,6 @@ impl Panel {
             details_search: String::new(),
             details_show: Vec::new(),
             details_by: Vec::new(),
-            note_seen: None,
             theme,
             ports: HashMap::new(),
             window: None,

@@ -7,33 +7,24 @@ use crate::theme::th;
 use crate::widgets::{galley, link, paint_check, words};
 use crafthub::sync::lock;
 use eframe::egui::{self, vec2, Margin, Sense, Ui};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// How long the note after an action stays, when it isn't about a problem.
-const NOTE_SECS: u64 = 8;
+pub const NOTE_LASTS: Duration = Duration::from_secs(8);
 
 impl Panel {
     /// The note after an action, at the bottom for a few seconds; one about a problem stays until
     /// the next, or until it is put away.
     pub fn note(&mut self, ctx: &egui::Context, note: Option<&Note>) {
-        let Some(note) = note else {
-            self.note_seen = None;
-            return;
-        };
-        let key = format!("{}|{}", note.text, note.next);
-        let since = match &self.note_seen {
-            Some((seen, at)) if *seen == key => *at,
-            _ => {
-                self.note_seen = Some((key, Instant::now()));
-                Instant::now()
-            }
-        };
+        let Some(note) = note else { return };
+        // It goes by itself, unless it is about a problem.
         let lasts = note.tone != Tone::Problem;
-        if lasts && since.elapsed() > Duration::from_secs(NOTE_SECS) {
-            return;
-        }
         if lasts {
-            ctx.request_repaint_after(Duration::from_secs(NOTE_SECS) - since.elapsed().min(Duration::from_secs(NOTE_SECS)));
+            let left = NOTE_LASTS.saturating_sub(note.at.elapsed());
+            if left.is_zero() {
+                return;
+            }
+            ctx.request_repaint_after(left);
         }
         // On one line when it fits; otherwise what happened over what to do, both after the mark.
         let (mut follow, mut close) = (false, false);
