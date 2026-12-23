@@ -136,6 +136,7 @@ fn fetch_into(app: &CatalogApp, staging: &Path, base: &str, asset: &str, program
         }
     }
     let folder = file.parent().ok_or("unexpected archive layout")?.to_path_buf();
+    #[allow(clippy::disallowed_methods, reason = "nobody reads the folder before it is swapped in")]
     fs::write(folder.join(VERSION_FILE), version).map_err(|e| e.to_string())?;
 
     // Swapped in whole: a server still running the old tool keeps it until it restarts.

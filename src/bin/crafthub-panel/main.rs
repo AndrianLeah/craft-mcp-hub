@@ -8,6 +8,7 @@
 //! something on and nothing else; ivory confirms in a window; red is only for uninstalling.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 /// The panel's own text in its language: the English given, translated when the language has it,
 /// with the words in braces filled in from the names given after it.

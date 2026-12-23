@@ -3,6 +3,8 @@
 //! What they guard stays usable: a panic in one session or one job must not take the whole server
 //! or panel down with it.
 
+#![allow(clippy::disallowed_methods)]
+
 use std::sync::{Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

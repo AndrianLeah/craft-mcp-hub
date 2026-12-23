@@ -87,6 +87,7 @@ fn info_plist() -> String {
     )
 }
 
+#[allow(clippy::disallowed_methods, reason = "nobody opens the app before it is whole")]
 fn write_bundle(bundle: &Path, programs: &[(PathBuf, &str)]) -> Result<(), String> {
     let contents = bundle.join("Contents");
     let macos = contents.join("MacOS");

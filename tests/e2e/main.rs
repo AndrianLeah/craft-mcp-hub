@@ -10,6 +10,8 @@
 //!
 //! `cargo test --test e2e` runs them; a name, or part of one, runs only those tests.
 
+#![allow(clippy::disallowed_methods)]
+
 mod bridge_cases;
 mod claude;
 #[path = "../common/mod.rs"]
