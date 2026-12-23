@@ -291,3 +291,131 @@ pub(super) fn idle_tip(status: &Status) -> String {
     let after = timefmt::span(Duration::from_secs(limit));
     format!("The server is running; its engine was stopped after {after} with no request, to free its memory. The next request starts it again.")
 }
+
+/// What each of these apps is doing (see [`state`]), in their order. They are asked side by side: a
+/// program that isn't the hub's and has an app's port can take seconds not to answer.
+pub fn states(apps: &[App], registered: &Snapshot) -> Vec<AppState> {
+    thread::scope(|scope| {
+        let asked: Vec<_> = apps.iter().map(|app| scope.spawn(|| state(app, registered))).collect();
+        asked.into_iter().map(|state| state.join().expect("an app's state is asked without panicking")).collect()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hub::app::tests::app_with;
+    use serde_json::{json, Value};
+
+    /// An app uninstalled after it was added waits with the apps not installed; one some AI client
+    /// still has says which, and how to take it out, as their chats can't start it.
+    #[test]
+    fn an_app_uninstalled_while_on_says_which_clients_still_have_it() {
+        let mut app = app_with("wordcraft", None);
+        app.cli = None;
+        let ours = json!({ "command": paths::hub_exe().to_string_lossy(), "args": ["connect", "wordcraft"] });
+        let with = |servers: Value| servers.as_object().cloned().unwrap();
+        let (desktop, codex) = (clients::get("claude-desktop").unwrap(), clients::get("codex").unwrap());
+
+        let nowhere = Snapshot::of_servers(vec![(desktop, with(json!({}))), (codex, with(json!({ "photocraft": ours.clone() })))]);
+        let gone = state(&app, &nowhere);
+        assert_eq!((gone.kind, gone.detail.as_str()), (StateKind::NotInstalled, "its command-line tool is gone"));
+        assert!(gone.left_in.is_empty() && !gone.is_on());
+
+        let left = Snapshot::of_servers(vec![(desktop, with(json!({ "wordcraft": ours.clone() }))), (codex, with(json!({ "photocraft": ours })))]);
+        let left_in = state(&app, &left);
+        assert_eq!(left_in.kind, StateKind::NotInstalled);
+        assert_eq!(left_in.left_in, ["Claude Desktop"]);
+        assert_eq!(left_in.detail, "its command-line tool is gone, but it is still in Claude Desktop: `crafthub off wordcraft` takes it out");
+
+        // Whether an app is on is known without asking its port, and is the same answer.
+        app.port = 0;
+        for (installed, clients, on) in [(false, &left, false), (true, &left, true), (true, &nowhere, false)] {
+            app.cli = installed.then(|| vec!["wordcraft-cli".to_string()]);
+            assert_eq!((is_on(&app, clients), state(&app, clients).is_on()), (on, on), "installed: {installed}");
+        }
+        app.cli = None;
+
+        // Never added: nothing to say, wherever its name is.
+        app.configured = false;
+        let never = state(&app, &left);
+        assert!(never.detail.is_empty() && never.left_in.is_empty());
+    }
+
+    #[test]
+    fn an_idle_engine_is_ready_for_the_next_session() {
+        let app = App {
+            name: "GridCraft".into(),
+            port: 7803,
+            idle_stop: Some(Duration::from_secs(600)),
+            quiet_stop: Some(Duration::from_secs(1800)),
+            ..app_with("gridcraft", None)
+        };
+        let engine = control::EngineStatus {
+            state: EngineState::Idle,
+            command: proc::display_command(&app.engine_command().unwrap()),
+            idle_stop: 600,
+            quiet_stop: 1800,
+            ..Default::default()
+        };
+        let status = Status { app: app.id.clone(), version: VERSION.into(), engine, ..Default::default() };
+
+        let state = running_state(&app, Occupant::Ours(Box::new(status.clone())));
+        assert_eq!(state.kind, StateKind::Ready);
+        assert_eq!(state.kind.label(), "Ready");
+        assert_eq!(state.detail, "idle: starts on the next request");
+        assert!(state.tip.contains("10 minutes"), "{}", state.tip);
+        assert!(!state.stale);
+        assert!(state.is_on());
+
+        // A server started before the setting changed is told to restart, like for other settings.
+        let changed = App { idle_stop: Some(Duration::from_secs(1800)), ..app.clone() };
+        assert!(stale(&changed, &status));
+        let never = App { idle_stop: None, ..app };
+        assert!(stale(&never, &status));
+    }
+
+    #[test]
+    fn the_drives_given_for_any_file_dont_count_as_a_change() {
+        let before = r#""C:\Program Files\FigCraft\figcraft-cli.exe" mcp --allow C:\ --allow F:\"#;
+        let with_usb = r#""C:\Program Files\FigCraft\figcraft-cli.exe" mcp --allow C:\ --allow E:\ --allow F:\"#;
+        assert_eq!(without_drives(before, "--allow"), without_drives(with_usb, "--allow"));
+        // A folder isn't a drive, and another flag isn't the one for reading.
+        let folder = r#""C:\Program Files\FigCraft\figcraft-cli.exe" mcp --allow C:\Work"#;
+        assert_ne!(without_drives(before, "--allow"), without_drives(folder, "--allow"));
+        assert_eq!(without_drives("x --save F:\\", "--allow"), "x --save F:\\");
+    }
+
+    #[test]
+    fn an_app_whose_sessions_work_on_private_engines_says_so() {
+        let app = App {
+            name: "VectorCraft".into(),
+            port: 7802,
+            idle_stop: Some(Duration::from_secs(600)),
+            quiet_stop: Some(Duration::from_secs(1800)),
+            ..app_with("vectorcraft", None)
+        };
+        let command = proc::display_command(&app.engine_command().unwrap());
+        let private = |name: &str, pid: u32| control::WorkspaceStatus { name: name.into(), state: EngineState::Ready, pid, sessions: 1, ..Default::default() };
+        let status = |state: EngineState, sessions: usize, workspaces: Vec<control::WorkspaceStatus>| Status {
+            app: app.id.clone(),
+            version: VERSION.into(),
+            engine: control::EngineStatus { state, command: command.clone(), idle_stop: 600, quiet_stop: 1800, ..Default::default() },
+            sessions,
+            workspaces,
+            ..Default::default()
+        };
+
+        let ready = running_state(&app, Occupant::Ours(Box::new(status(EngineState::Ready, 3, vec![private("w1", 4120)]))));
+        assert_eq!((ready.kind, ready.detail.as_str()), (StateKind::On, "3 sessions · 1 private engine"));
+        assert!(ready.tip.ends_with(" · private engines: w1 (pid 4120)"), "{}", ready.tip);
+
+        // The shared engine stopped for being idle: the app is still on, for the private ones.
+        let idle = running_state(&app, Occupant::Ours(Box::new(status(EngineState::Idle, 2, vec![private("w1", 4120), private("w2", 4388)]))));
+        assert_eq!((idle.kind, idle.detail.as_str()), (StateKind::On, "2 sessions · 2 private engines"));
+        assert_eq!(idle.tip, "The shared engine is stopped while idle; the private engines run: w1 (pid 4120), w2 (pid 4388).");
+
+        let alone = running_state(&app, Occupant::Ours(Box::new(status(EngineState::Ready, 1, Vec::new()))));
+        assert_eq!(alone.detail, "1 session");
+    }
+}

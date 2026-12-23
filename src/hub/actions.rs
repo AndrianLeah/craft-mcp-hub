@@ -1,5 +1,5 @@
-//! What the hub does to apps: add, turn on and off, restart, remove, and change their ports, folders
-//! and AI clients, each a step the command line and the panel share.
+//! What the hub does to apps: add, turn on and off, remove, and change their ports and folders, each a
+//! step the command line and the panel share.
 
 use super::*;
 
@@ -139,104 +139,6 @@ pub(super) fn prepare(hub: &Hub, id: &str, options: &AddOptions) -> Result<Prepa
     Ok(Prepared { cli: given, custom, desktop, start, settings, usual_port: usual_port.filter(|_| !custom) })
 }
 
-/// The app's command-line tool: the one installed, else (macOS) the one the hub fetches for it.
-pub(super) fn ensure_cli(listed: &CatalogApp) -> Result<Vec<String>, String> {
-    if let Some(cli) = discover::find_cli(listed, &Config::load().app_folders) {
-        return Ok(cli);
-    }
-    if discover::cli_fetchable(listed) {
-        return fetch::fetch_cli(listed).map(|program| vec![program.to_string_lossy().into_owned()]);
-    }
-    Err(format!(
-        "{} is not installed (its command-line tool was not found). If it is somewhere unusual, as a portable app is, add its folder with `crafthub app-folders add <folder>`, or pass --cli <path>.",
-        listed.name
-    ))
-}
-
-/// Fetches the tool again when the launcher has updated the desktop app since it was fetched, and
-/// stops the server running the old one. A failure keeps the tool there is.
-pub(super) fn refresh_fetched(app: &App) {
-    let hub = Hub::load();
-    let Some(listed) = hub.listed(&app.id) else { return };
-    if fetch::outdated(listed) && fetch::fetch_cli(listed).is_ok() && app.port != 0 {
-        control::shutdown(&app.id, app.port);
-    }
-}
-
-/// An app's name and what happened when its tool was fetched.
-pub type Fetched = (String, Result<String, String>);
-
-/// Fetches the command-line tool of every app whose desktop app is installed without one, and
-/// updates the ones fetched for an older version. Returns each app's outcome.
-pub fn fetch_tools(only: Option<&str>) -> Result<Vec<Fetched>, String> {
-    let hub = Hub::load();
-    let apps: Vec<&CatalogApp> = match only {
-        Some(id) => vec![hub.listed(id).ok_or_else(|| unknown(id))?],
-        None => hub.catalog.apps.iter().filter(|a| discover::mac_bundle(a).is_some()).collect(),
-    };
-    Ok(apps
-        .into_iter()
-        .filter_map(|listed| {
-            let found = discover::find_cli(listed, &hub.config.app_folders);
-            let fetched_here = found.as_deref().is_some_and(fetch::is_ours);
-            let outcome = if found.is_some() && !(fetched_here && fetch::outdated(listed)) {
-                only?;
-                Ok(format!("already installed ({})", found.unwrap_or_default().join(" ")))
-            } else {
-                fetch::fetch_cli(listed).map(|program| format!("fetched {} ({})", fetch::fetched_version(listed).unwrap_or_default(), program.display()))
-            };
-            Some((listed.name.clone(), outcome))
-        })
-        .collect())
-}
-
-/// Brings the command-line tool the hub fetched for the app up to the desktop app's version, or
-/// fetches it when it has gone missing. `Ok(true)` when a new tool was put in place, `Ok(false)` when
-/// there was nothing to do (including an app whose tool the hub didn't fetch).
-pub fn update_tool(id: &str) -> Result<bool, String> {
-    let hub = Hub::load();
-    let Some(listed) = hub.listed(id) else { return Ok(false) };
-    // A tool the user chose by path is theirs to update.
-    if hub.config.apps.get(id).is_some_and(|saved| !saved.cli.is_empty()) {
-        return Ok(false);
-    }
-    let found = discover::find_cli(listed, &hub.config.app_folders);
-    let fetched_here = found.as_deref().is_some_and(fetch::is_ours);
-    let needed = match &found {
-        None => discover::cli_fetchable(listed),
-        Some(_) => fetched_here && fetch::outdated(listed),
-    };
-    if !needed {
-        return Ok(false);
-    }
-    fetch::fetch_cli(listed).map(|_| true)
-}
-
-/// Starts the app's server (restarting one that runs with other settings) and waits for its engine.
-pub(super) fn start_server(app: &App) -> Result<(), String> {
-    if !app.installed() {
-        return Err(format!("{} is not installed.", app.name));
-    }
-    if let Occupant::Ours(running) = control::occupant(&app.id, app.port) {
-        if stale(app, &running) {
-            control::shutdown(&app.id, app.port);
-        }
-    }
-    let mut status = control::ensure_server(&app.id, app.port, Duration::from_secs(25))?;
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while status.engine.state == EngineState::Starting && Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(250));
-        match control::occupant(&app.id, app.port) {
-            Occupant::Ours(now) => status = *now,
-            _ => break,
-        }
-    }
-    if status.engine.state == EngineState::Failed {
-        return Err(format!("The server is up, but the {} engine does not start: {}", app.name, status.last_error));
-    }
-    Ok(())
-}
-
 /// Turns an app on: adds it if needed, registers it with the client, starts its server. For an
 /// app's live server the app is added too (not turned on), and the live server given its ports.
 pub fn turn_on(id: &str) -> Result<(), String> {
@@ -292,17 +194,6 @@ pub(super) fn set_up(id: &str) -> Result<App, String> {
     Ok(app)
 }
 
-/// What to tell someone who turns an app on while no AI client is enabled.
-pub fn no_client_hint() -> String {
-    let found: Vec<&str> = clients::all().iter().filter(|client| client.detected()).map(|client| client.id).collect();
-    let found = if found.is_empty() {
-        "none of the clients the hub knows was found on this computer".to_string()
-    } else {
-        format!("found on this computer: {}", found.join(", "))
-    };
-    format!("No AI client is enabled, so there is nowhere to register the app. Enable one with `crafthub clients on <client>` ({found}).")
-}
-
 /// Turns an app off: removes it from every client and stops its server.
 pub fn turn_off(id: &str) -> Result<(), String> {
     let app = known(id)?;
@@ -317,136 +208,6 @@ pub fn turn_off(id: &str) -> Result<(), String> {
     } else {
         Err(failures.join("\n"))
     }
-}
-
-/// Starts registering apps with a client, beginning with the ones that are on. Returns their ids.
-pub fn enable_client(id: &str) -> Result<Vec<String>, String> {
-    config::ensure_writable()?;
-    let client = clients::get(id).ok_or_else(|| unknown_client(id))?;
-    let on: Vec<String> = Hub::load().apps().into_iter().filter(|app| clients::registered_anywhere(&app.id)).map(|app| app.id).collect();
-    config::update(|config| {
-        let mut ids: Vec<String> = clients::enabled(config).iter().map(|c| c.id.to_string()).collect();
-        if !ids.iter().any(|enabled| enabled == id) {
-            ids.push(id.to_string());
-        }
-        config.clients = Some(ids);
-        Ok(())
-    })?;
-    client.register(&on.iter().map(String::as_str).collect::<Vec<_>>())?;
-    Ok(on)
-}
-
-/// Stops registering apps with a client and takes ours out of it. Servers of apps that are then
-/// registered nowhere are stopped.
-pub fn disable_client(id: &str) -> Result<(), String> {
-    config::ensure_writable()?;
-    let client = clients::get(id).ok_or_else(|| unknown_client(id))?;
-    let hub = Hub::load();
-    let apps = hub.apps();
-    let removed = client.unregister(&apps.iter().map(|app| app.id.as_str()).collect::<Vec<_>>());
-    config::update(|config| {
-        config.clients = Some(clients::enabled(config).iter().map(|c| c.id.to_string()).filter(|enabled| enabled != id).collect());
-        Ok(())
-    })?;
-    for app in apps.iter().filter(|app| app.port != 0 && !clients::registered_anywhere(&app.id)) {
-        control::shutdown(&app.id, app.port);
-    }
-    removed
-}
-
-/// How an AI client the hub doesn't know keeps its MCP servers.
-#[derive(Debug, Default, Clone)]
-pub struct ClientOptions {
-    pub name: Option<String>,
-    /// The client's settings file, as a full path (`~/` is the home folder).
-    pub file: String,
-    /// `json` (the default) or `toml`.
-    pub format: Option<String>,
-    /// The object or table holding the servers.
-    pub key: Option<String>,
-    pub typed: bool,
-    pub restart: bool,
-}
-
-/// Describes an AI client to the hub, so it can register apps with it like the built-in ones.
-/// The client is not enabled yet.
-pub fn add_client(id: &str, options: ClientOptions) -> Result<(), String> {
-    config::ensure_writable()?;
-    if !valid_id(id) {
-        return Err(format!("`{id}` can't be a client id: use lowercase letters, digits and dashes."));
-    }
-    if clients::is_built_in(id) {
-        return Err(format!("The hub already knows `{id}`: enable it with `crafthub clients on {id}`."));
-    }
-    let format = options.format.unwrap_or_else(|| "json".to_string()).to_lowercase();
-    if !matches!(format.as_str(), "json" | "toml") {
-        return Err(format!("`{format}` is not a format the hub can edit: use json or toml, or add the servers by hand from `crafthub snippet`."));
-    }
-    let file = match options.file.strip_prefix("~/").or_else(|| options.file.strip_prefix("~\\")) {
-        Some(rest) => paths::home_dir().join(rest),
-        None => PathBuf::from(&options.file),
-    };
-    if !file.is_absolute() {
-        return Err(format!("Give the settings file as a full path, not `{}`.", options.file));
-    }
-    if !file.parent().is_some_and(Path::is_dir) {
-        return Err(format!("The folder of {} does not exist. Check where the client really keeps its MCP settings.", file.display()));
-    }
-    let described = CustomClient {
-        name: options.name.unwrap_or_default(),
-        file: file.to_string_lossy().into_owned(),
-        format: format.clone(),
-        key: options.key.unwrap_or_default(),
-        typed: options.typed,
-        restart: options.restart,
-    };
-    config::update(|config| {
-        config.custom_clients.insert(id.to_string(), described);
-        // It must be a file the hub can read, or registering the first app would fail later.
-        let readable = clients::all_in(config).into_iter().find(|client| client.id == id).is_some_and(|client| client.registered().is_some());
-        if !readable {
-            return Err(format!(
-                "{} could not be read as {format}, so the hub can't edit it. Add the servers by hand instead: `crafthub snippet` prints them.",
-                file.display()
-            ));
-        }
-        Ok(())
-    })
-}
-
-/// Forgets a client that was described to the hub, taking the hub's servers out of it first.
-pub fn remove_client(id: &str) -> Result<(), String> {
-    config::ensure_writable()?;
-    if clients::is_built_in(id) {
-        return Err(format!("`{id}` is built in and can't be removed: `crafthub clients off {id}` disables it."));
-    }
-    if !Config::load().custom_clients.contains_key(id) {
-        return Err(unknown_client(id));
-    }
-    disable_client(id)?;
-    config::update(|config| {
-        config.custom_clients.remove(id);
-        Ok(())
-    })
-}
-
-pub(super) fn unknown_client(id: &str) -> String {
-    let known: Vec<&str> = clients::all().iter().map(|client| client.id).collect();
-    format!(
-        "`{id}` is not an AI client the hub knows. It knows: {}. Another one is described with `crafthub clients add` (see `crafthub guide`).",
-        known.join(", ")
-    )
-}
-
-/// Restarts the app's server, which also closes any library it has open.
-pub fn restart(id: &str) -> Result<(), String> {
-    let app = known(id)?;
-    control::shutdown(&app.id, app.port);
-    start_server(&app)
-}
-
-pub(super) fn was_running(app: &App) -> bool {
-    matches!(control::occupant(&app.id, app.port), Occupant::Ours(_))
 }
 
 pub(super) fn edit(id: &str, change: impl FnOnce(&mut AppConfig)) -> Result<(), String> {
@@ -581,24 +342,6 @@ pub(super) fn removed_but(id: &str, left: &[String]) -> Result<(), String> {
     }
 }
 
-/// A full MCP round trip through the app's server. A registered app whose server is waiting for
-/// a session is started first, so the check says whether it really comes up.
-pub fn check(id: &str) -> Result<CheckOk, CheckError> {
-    let app = known(id)?;
-    match control::check(&app.id, app.port) {
-        Err(CheckError::NotRunning { .. }) if app.installed() && app.configured => {
-            start_server(&app)?;
-            control::check(&app.id, app.port)
-        }
-        checked => checked,
-    }
-}
-
-pub fn close_library(id: &str) -> Result<(), String> {
-    let app = known(id)?;
-    control::close_library(&app.id, app.port)
-}
-
 /// Keeps the control panel's language, by its code.
 pub fn set_language(code: &str) -> Result<(), String> {
     config::update(|config| {
@@ -624,4 +367,18 @@ pub fn setup() -> Vec<(App, Result<(), String>)> {
             (app, outcome)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn app_ids_are_plain() {
+        assert!(valid_id("chromaforge"));
+        assert!(valid_id("craft-anything"));
+        assert!(!valid_id("Chroma Forge"));
+        assert!(!valid_id("-x"));
+        assert!(!valid_id(""));
+    }
 }

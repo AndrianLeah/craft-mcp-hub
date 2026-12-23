@@ -78,8 +78,8 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{app_with, figcraft_live};
     use super::*;
+    use crate::hub::app::tests::{app_with, figcraft_live};
 
     #[test]
     fn a_windowless_server_runs_the_tool_with_the_apps_folders() {
