@@ -223,7 +223,11 @@ fn main() -> ExitCode {
         Command::Clients { action: Some(ClientAction::Off { client }), .. } => set_client(&client, false),
         Command::Clients { action: Some(ClientAction::Add { id, file, name, format, key, typed, restart }), .. } => {
             let options = hub::ClientOptions { name, file, format: Some(format), key, typed, restart };
-            done(hub::add_client(&id, options), &format!("{id}: added. `crafthub clients on {id}` registers the apps that are on with it."))
+            report(hub::add_client(&id, options).map(|registered| match registered.as_deref() {
+                None => format!("{id}: added. `crafthub clients on {id}` registers the apps that are on with it."),
+                Some([]) => format!("{id}: described anew."),
+                Some(apps) => format!("{id}: described anew, registered {} in it.", apps.join(", ")),
+            }))
         }
         Command::Clients { action: Some(ClientAction::Remove { id }), .. } => done(hub::remove_client(&id), &format!("{id}: removed.")),
         Command::Guide => {

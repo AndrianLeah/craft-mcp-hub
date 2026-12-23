@@ -28,6 +28,7 @@ pub const ALL: &[Test] = &[
     ("turning_off_leaves_someone_elses_entry_alone", turning_off_leaves_someone_elses_entry_alone),
     ("a_client_keeps_its_five_newest_copies", a_client_keeps_its_five_newest_copies),
     ("enabling_a_client_keeps_its_file_from_before_the_hub", enabling_a_client_keeps_its_file_from_before_the_hub),
+    ("a_client_described_again_takes_its_servers_along", a_client_described_again_takes_its_servers_along),
     ("a_toml_client_gets_a_table_of_its_own", a_toml_client_gets_a_table_of_its_own),
     ("an_app_started_like_another_is_given_its_folders_the_same_way", an_app_started_like_another_is_given_its_folders_the_same_way),
     ("removing_an_app_finishes_when_a_clients_file_cant_be_read", removing_an_app_finishes_when_a_clients_file_cant_be_read),
@@ -561,6 +562,42 @@ fn an_app_started_like_another_is_given_its_folders_the_same_way() {
 
     hub.run(&["add", "fork", "--settings", "MyFork", "--like", "photocraft", "--off"]);
     assert_eq!(app_settings(&hub, "fork")["settings"].as_array().unwrap()[0].as_str(), Some("MyFork"));
+}
+
+/// The file or the key a client was described with was wrong, and it is described again: what the
+/// hub had put in the old place is taken out, and the apps that are on are in the new one.
+fn a_client_described_again_takes_its_servers_along() {
+    let hub = TestHub::new("a_client_described_again_takes_its_servers_along");
+    hub.run(&["clients", "off", "claude-code"]);
+    let (first, second) = (hub.user.join("cline").join("settings.json"), hub.user.join("cline").join("mcp.json"));
+    add_client(&hub, "cline", &first, true);
+    hub.add_app("one");
+    hub.add_app("two");
+    // On, without starting a server. The other server is the person's own.
+    let own = json!({ "command": "npx", "args": ["keep"] });
+    let ours = |app: &str| json!({ "command": arg(hub.program()), "args": ["connect", app] });
+    fs::write(&first, json!({ "mcpServers": { "one": ours("one"), "keep": own } }).to_string()).unwrap();
+
+    let said = hub.run(&["clients", "add", "cline", "--file", arg(&second)]);
+    assert_eq!(said.trim(), "cline: described anew, registered one in it.");
+    assert_eq!(servers_in(&first), json!({ "keep": own }));
+    assert_eq!(servers_in(&second), json!({ "one": ours("one") }));
+
+    // The same file, under another key and with another shape.
+    hub.run(&["clients", "add", "cline", "--file", arg(&second), "--key", "servers", "--typed"]);
+    let now: Value = serde_json::from_str(&fs::read_to_string(&second).unwrap()).unwrap();
+    assert_eq!(now["mcpServers"], json!({}), "{now}");
+    assert_eq!((&now["servers"]["one"]["type"], &now["servers"]["one"]["args"]), (&json!("stdio"), &json!(["connect", "one"])), "{now}");
+
+    // Only its name changes: its file isn't touched.
+    let before = fs::read(&second).unwrap();
+    hub.run(&["clients", "add", "cline", "--file", arg(&second), "--key", "servers", "--typed", "--name", "Cline"]);
+    assert_eq!(fs::read(&second).unwrap(), before);
+
+    // Turned off meanwhile, it is only described: nothing is registered in it.
+    hub.run(&["clients", "off", "cline"]);
+    hub.run(&["clients", "add", "cline", "--file", arg(&first)]);
+    assert_eq!(servers_in(&first), json!({ "keep": own }));
 }
 
 /// A client described as TOML, with its servers under a key of its own, gets one table per app,

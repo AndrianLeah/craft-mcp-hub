@@ -29,6 +29,7 @@
 - **Small things about folders.** `CRAFTHUB_HOME` can be given from the current folder (`./test`): the servers looked for it in another place. An empty part in PATH no longer makes the hub take a program in the current folder for an installed app, and on Windows a folder with accents in its name is the same one in any case.
 - **The panel stays quick when other programs hold the apps' ports.** Each such program made every refresh 3 seconds longer, and a click wait for it. They are asked together now.
 - **`crafthub on all`, `off all`, `restart all` and `check` say when they can't tell which apps you have.** After a typo in `~/.crafthub/config.toml` they said that no app had been added, or that none was on, and ended as if all was done, with every app still on. They stop and say what is wrong with the file, as do `crafthub setup` and `crafthub snippet`; the commands that only show things say it too.
+- **A client you describe again takes its servers along.** `crafthub clients add` for a client already described, to correct its file or its key, left the hub's servers in the old place, where nothing could take them out any more. They go to the new one now.
 - **Decimal numbers keep their last digit.** A number with 16 or 17 digits, in an app's answer or in an AI client's settings file, could come out one unit off at the end.
 
 ## 1.2.2
