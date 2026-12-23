@@ -59,7 +59,7 @@ impl AppTitle {
                 Origin::Community => Some(tr!("community")),
                 Origin::Official => None,
             },
-            tagline: (!app.tagline.is_empty() && app.live.is_none()).then(|| lang::any(&app.tagline)),
+            tagline: (!app.tagline.is_empty() && app.live.is_none()).then(|| lang::text(&app.tagline)),
             port: app.port != 0 && app.installed(),
             server,
         }

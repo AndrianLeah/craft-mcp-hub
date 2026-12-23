@@ -44,6 +44,6 @@ In a fresh `CRAFTHUB_HOME` only Claude Code is enabled, and the other clients' r
 
 Keep them small and about one thing, and say what you tested and on which system. Changes to how the hub edits other programs' settings files ([`src/clients`](src/clients), [`src/files.rs`](src/files.rs)) need tests.
 
-Text the control panel shows is written as `tr!("…")`, with the words to fill in named (`tr!("{name} is on.", name = app.name)`), or with a count in it as `trn!("1 app", "{n} apps", n)`, and needs its Italian line in [`assets/lang/it.toml`](assets/lang/it.toml): the tests check that every one has it, and that the file has no line nothing says any more.
+Text the control panel shows is written as `tr!("…")`, with the words to fill in named (`tr!("{name} is on.", name = app.name)`), or with a count in it as `trn!("1 app", "{n} apps", n)`, and needs its Italian line in [`assets/lang/it.toml`](assets/lang/it.toml): the tests check that every one has it, and that the file has no line nothing says any more. What the hub finds (an app's state, a failed action) reaches the panel as a type, and [`words.rs`](src/bin/crafthub-panel/words.rs) says it.
 
 For a security problem, don't open an issue: see [SECURITY.md](SECURITY.md).

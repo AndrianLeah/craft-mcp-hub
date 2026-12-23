@@ -7,9 +7,9 @@
 //! translate is shown in English, so a file can be partial. A language where more than one form
 //! follows a number has the others under `[[forms]]`: see [`Form`].
 //!
-//! The panel's own text is looked up as written (`tr!`). Text that comes from the hub itself, such
-//! as an app's state or an error, is matched against the file's texts with words in braces too:
-//! `"registered by {what}"` translates "registered by crafthub.exe".
+//! The panel's own text is looked up as the code writes it (`tr!`), and so is an app's description,
+//! as the lists of apps have it. What the hub hands the panel is said in the panel's own text
+//! (`words.rs`), and what another program says is shown as it came.
 
 use crafthub::config::Config;
 use crafthub::{paths, sync};
@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::fmt::Display;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, RwLock};
+use std::sync::RwLock;
 
 /// The languages that come with the panel, by code. English is the code's own.
 const BUILT_IN: &[(&str, &str)] = &[("it", include_str!("../../../assets/lang/it.toml"))];
@@ -78,31 +78,11 @@ pub struct Broken {
     pub why: String,
 }
 
-/// A part of a text with words to fill in.
-#[derive(Debug, PartialEq)]
-enum Part {
-    Text(String),
-    /// Words to fill in, by name.
-    Words(String),
-}
-
-/// A translation with words to fill in, for matching text from the hub.
-struct Pattern {
-    english: Vec<Part>,
-    translation: String,
-    /// How much of the English is fixed: the more, the surer a match.
-    fixed: usize,
-}
-
 /// The language the panel is in, unless it is English.
 struct Catalog {
     code: String,
     text: HashMap<String, String>,
     forms: Vec<Form>,
-    /// The texts with words to fill in, surest first.
-    patterns: Vec<Pattern>,
-    /// What matching has translated already.
-    matched: Mutex<HashMap<String, String>>,
 }
 
 static CURRENT: RwLock<Option<Catalog>> = RwLock::new(None);
@@ -209,7 +189,7 @@ fn closest(locale: &str, there: &[String]) -> Option<String> {
 
 /// Puts the panel in the language with this code; English when there is no such language.
 pub fn choose(code: &str) {
-    let catalog = read(code, &folder()).0.filter(|_| code != "en").map(|file| Catalog::new(code, file));
+    let catalog = read(code, &folder()).0.filter(|_| code != "en").map(|file| Catalog { code: code.to_string(), text: file.text, forms: file.forms });
     *sync::write(&CURRENT) = catalog;
 }
 
@@ -218,7 +198,7 @@ pub fn current() -> String {
     sync::read(&CURRENT).as_ref().map_or_else(|| "en".to_string(), |catalog| catalog.code.clone())
 }
 
-/// The panel's own text, in its language.
+/// The panel's own text, or an app's description, in the panel's language.
 pub fn text(english: &str) -> String {
     let current = sync::read(&CURRENT);
     match current.as_ref().and_then(|catalog| catalog.text.get(english)) {
@@ -243,126 +223,10 @@ pub fn fill(text: &str, words: &[(&str, &dyn Display)]) -> String {
     filled
 }
 
-/// Text from the hub, in the panel's language: each line translated as it is, or by a translation
-/// with words to fill in that it matches. As it was when there is none.
-pub fn any(english: &str) -> String {
-    let current = sync::read(&CURRENT);
-    match current.as_ref() {
-        Some(catalog) => catalog.lines(english),
-        None => english.to_string(),
-    }
-}
-
 impl Catalog {
-    fn new(code: &str, file: File) -> Catalog {
-        let mut patterns: Vec<Pattern> = file
-            .text
-            .iter()
-            .filter(|(english, _)| english.contains('{'))
-            .map(|(english, translation)| {
-                let english = parts(english);
-                let fixed = english.iter().map(|part| if let Part::Text(text) = part { text.chars().count() } else { 0 }).sum();
-                Pattern { english, translation: translation.clone(), fixed }
-            })
-            // A text that is only words to fill in would match anything.
-            .filter(|pattern| pattern.fixed >= 2)
-            .collect();
-        patterns.sort_by_key(|pattern| std::cmp::Reverse(pattern.fixed));
-        Catalog { code: code.to_string(), text: file.text, forms: file.forms, patterns, matched: Mutex::new(HashMap::new()) }
-    }
-
-    fn lines(&self, english: &str) -> String {
-        english.split('\n').map(|line| self.any(line, 0)).collect::<Vec<_>>().join("\n")
-    }
-
     fn form(&self, many: &str, n: usize) -> Option<String> {
         self.forms.iter().find(|form| form.is_for(n))?.text.get(many).filter(|text| !text.is_empty()).cloned()
     }
-
-    fn any(&self, english: &str, depth: usize) -> String {
-        if let Some(translation) = self.text.get(english).filter(|translation| !translation.is_empty()) {
-            return translation.clone();
-        }
-        if english.is_empty() || depth > 2 {
-            return english.to_string();
-        }
-        if let Some(done) = sync::lock(&self.matched).get(english) {
-            return done.clone();
-        }
-        let translated = self
-            .patterns
-            .iter()
-            .find_map(|pattern| {
-                let words = capture(&pattern.english, english)?;
-                // What fills the words may have a translation of its own: "used by another program".
-                let words: Vec<(&str, String)> = words.into_iter().map(|(name, value)| (name, self.any(value, depth + 1))).collect();
-                let words: Vec<(&str, &dyn Display)> = words.iter().map(|(name, value)| (*name, value as &dyn Display)).collect();
-                Some(fill(&pattern.translation, &words))
-            })
-            .unwrap_or_else(|| english.to_string());
-        let mut matched = sync::lock(&self.matched);
-        // Text with numbers in it is endless: start over now and then.
-        if matched.len() > 4096 {
-            matched.clear();
-        }
-        matched.insert(english.to_string(), translated.clone());
-        translated
-    }
-}
-
-/// A text cut into what is fixed and the words to fill in.
-fn parts(text: &str) -> Vec<Part> {
-    let mut parts = Vec::new();
-    let mut rest = text;
-    while let Some(open) = rest.find('{') {
-        let Some(close) = rest[open..].find('}').map(|close| open + close) else { break };
-        if open > 0 {
-            parts.push(Part::Text(rest[..open].to_string()));
-        }
-        parts.push(Part::Words(rest[open + 1..close].to_string()));
-        rest = &rest[close + 1..];
-    }
-    if !rest.is_empty() {
-        parts.push(Part::Text(rest.to_string()));
-    }
-    parts
-}
-
-/// What fills each word of `parts` in `text`, if `text` reads like it.
-fn capture<'a, 'p>(parts: &'p [Part], text: &'a str) -> Option<Vec<(&'p str, &'a str)>> {
-    let mut rest = text;
-    let mut words = Vec::new();
-    let mut open: Option<&str> = None;
-    for part in parts {
-        match part {
-            Part::Text(fixed) => match open.take() {
-                None => rest = rest.strip_prefix(fixed.as_str())?,
-                Some(name) => {
-                    let at = rest.find(fixed.as_str()).filter(|at| *at > 0)?;
-                    words.push((name, &rest[..at]));
-                    rest = &rest[at + fixed.len()..];
-                }
-            },
-            // Two words in a row can't be told apart.
-            Part::Words(_) if open.is_some() => return None,
-            Part::Words(name) => open = Some(name),
-        }
-    }
-    match open {
-        Some(name) if !rest.is_empty() => words.push((name, rest)),
-        Some(_) => return None,
-        None if !rest.is_empty() => return None,
-        None => {}
-    }
-    Some(words)
-}
-
-/// The words in braces in a text, sorted.
-#[cfg(test)]
-fn words_in(text: &str) -> Vec<String> {
-    let mut words: Vec<String> = parts(text).into_iter().filter_map(|part| if let Part::Words(name) = part { Some(name) } else { None }).collect();
-    words.sort();
-    words
 }
 
 #[cfg(test)]
@@ -372,33 +236,6 @@ mod tests {
 
     fn italian() -> File {
         toml::from_str(BUILT_IN[0].1).expect("assets/lang/it.toml is valid TOML")
-    }
-
-    #[test]
-    fn matches_text_with_words_in_it() {
-        let parts = parts("registered by {what}");
-        assert_eq!(capture(&parts, "registered by crafthub.exe"), Some(vec![("what", "crafthub.exe")]));
-        assert_eq!(capture(&parts, "registered by "), None);
-        assert_eq!(capture(&parts, "registered"), None);
-        let parts = super::parts("Port {port} is already used by {who}.");
-        assert_eq!(capture(&parts, "Port 7801 is already used by another program."), Some(vec![("port", "7801"), ("who", "another program")]));
-        assert_eq!(capture(&parts, "Port 7801 is free."), None);
-        assert_eq!(fill("{name} è accesa.", &[("name", &"PhotoCraft")]), "PhotoCraft è accesa.");
-    }
-
-    /// An app that couldn't be turned on may have failed in several ways, each said on its own line:
-    /// the words that fill in one line don't run on into the next.
-    #[test]
-    fn each_line_from_the_hub_is_translated_by_itself() {
-        let catalog = Catalog::new("it", italian());
-        let any = |english: &str| catalog.lines(english);
-        let two = "The server is up, but the PhotoCraft engine does not start: it broke\nIt could not be registered everywhere either.\nCodex: C:/x is odd";
-        assert_eq!(
-            any(two),
-            "Il server è attivo, ma il motore di PhotoCraft non parte: it broke\nInoltre non è stato possibile registrarla ovunque.\nCodex: C:/x is odd"
-        );
-        assert_eq!(any("PhotoCraft is on, but could not be registered everywhere.\n"), "PhotoCraft è accesa, ma non è stato possibile registrarla ovunque.\n");
-        assert_eq!(any("used by another program"), "usata da un altro programma");
     }
 
     #[test]
@@ -456,6 +293,13 @@ mod tests {
         for (code, name) in [("de", "Deutsch"), ("fr", "Français")] {
             assert!(languages.contains(&Language { code: code.into(), name: name.into(), broken: None }), "{languages:?}");
         }
+    }
+
+    /// The words in braces in a text, sorted.
+    fn words_in(text: &str) -> Vec<&str> {
+        let mut words: Vec<&str> = text.split('{').skip(1).filter_map(|rest| rest.split_once('}')).map(|(word, _)| word).collect();
+        words.sort_unstable();
+        words
     }
 
     #[test]
@@ -563,37 +407,14 @@ mod tests {
         lists.into_iter().flat_map(list).collect()
     }
 
-    /// What the hub says that isn't one string in its code: put together from parts, or changed by
-    /// the panel before it is shown.
-    const PUT_TOGETHER: &[&str] = &["the hub server of {app}", "the desktop app of {live} (its control port)"];
-
-    /// The strings of a source file, every one, and what is between two of them. Not its tests'.
-    fn strings(source: &str) -> Vec<String> {
-        let source = source.replace("\r\n", "\n");
-        let source = source.split("\n#[cfg(test)]\nmod tests {").next().unwrap_or_default();
-        source.match_indices('"').filter_map(|(at, _)| string_at(&source[at..])).map(|(text, _)| text).collect()
-    }
-
-    /// A text with its words to fill in left without a name: the file names them, the code may not.
-    fn unnamed(text: &str) -> String {
-        parts(text).into_iter().map(|part| if let Part::Text(text) = part { text } else { "{}".to_string() }).collect()
-    }
-
     /// The file is the model for every new language: a line nothing says any more would be work for
-    /// nothing, and a sentence reworded in the hub would turn English without a word.
+    /// nothing.
     #[test]
     fn italian_has_no_text_that_nothing_says() {
-        let hub = sources("src", &["bin", "tests.rs", "state.rs"]).iter().flat_map(|source| strings(source)).collect::<Vec<_>>();
-        // The panel translates each line by itself.
-        let hub = hub.iter().flat_map(|text| text.split('\n')).map(str::to_string);
-        let put_together = PUT_TOGETHER.iter().map(|text| text.to_string());
-        let said = panel_texts().into_iter().chain(taglines()).chain(put_together).chain(hub);
-        // An error of the hub's starts in lower case, and is shown as a sentence.
-        let said: std::collections::HashSet<String> = said.map(|text| unnamed(&text)).flat_map(|text| [crate::text::sentence(&text), text]).collect();
-        let file = italian();
-        let mut dead: Vec<&String> = file.text.keys().filter(|english| !said.contains(&unnamed(english))).collect();
+        let said: Vec<String> = panel_texts().into_iter().chain(taglines()).collect();
+        let mut dead: Vec<String> = italian().text.into_keys().filter(|english| !said.contains(english)).collect();
         dead.sort();
-        assert!(dead.is_empty(), "nothing says these texts of assets/lang/it.toml:\n{}", dead.iter().map(|text| text.as_str()).collect::<Vec<_>>().join("\n"));
+        assert!(dead.is_empty(), "nothing says these texts of assets/lang/it.toml:\n{}", dead.join("\n"));
     }
 
     /// A language's own forms: the one a number takes, whichever text; the many's where it has none.

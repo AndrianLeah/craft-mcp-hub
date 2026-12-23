@@ -349,7 +349,7 @@ pub fn shows(row: &Row, overview: &Overview, states: &[Show], search: &str, used
     let base = row.app.base_id();
     let card = overview.in_use.iter().chain(&overview.not_in_use).find(|card| card.id == base);
     let words = search.trim().to_lowercase();
-    let tagline = lang::any(&row.app.tagline);
+    let tagline = lang::text(&row.app.tagline);
     let found =
         words.is_empty() || [row.app.name.as_str(), row.app.tagline.as_str(), tagline.as_str(), base].iter().any(|text| text.to_lowercase().contains(&words));
     let by = used_by.is_empty() || card.is_some_and(|card| card.chats.iter().any(|chat| used_by.contains(&chat.key())));

@@ -543,7 +543,7 @@ impl Panel {
             let shown = if self.absent_all { overview.not_installed.len() } else { overview.not_installed.len().min(3) };
             for (name, tagline) in &overview.not_installed[..shown] {
                 // A custom app has no tagline.
-                let line = if tagline.is_empty() { name.clone() } else { format!("{name} · {}", lang::any(tagline)) };
+                let line = if tagline.is_empty() { name.clone() } else { format!("{name} · {}", lang::text(tagline)) };
                 ui.label(words(line, 12.5, th().text));
             }
             if shown < overview.not_installed.len() {
