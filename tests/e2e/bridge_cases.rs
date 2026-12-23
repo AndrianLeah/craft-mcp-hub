@@ -2,7 +2,7 @@
 //! its session goes on.
 
 use crate::scenarios::Test;
-use crate::support::{arg, kill_hard, listed, log, servers_in, text, use_test_client, wait_for, Program, Session, TestHub};
+use crate::support::{arg, echo_once_back, kill_hard, listed, log, servers_in, text, use_test_client, wait_for, Program, Session, TestHub};
 use serde_json::{json, Value};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -35,11 +35,6 @@ fn call(id: &str, tool: &str, text: &str) -> Value {
 
 fn error_of(answer: &Value) -> &str {
     answer["error"]["message"].as_str().unwrap_or_default()
-}
-
-/// Calls echo until the session works again, as while its bridge reconnects it is told to try again.
-fn echo_once_back(session: &mut Session) -> Value {
-    wait_for("the session to work again", || session.call("tools/call", json!({ "name": "echo", "arguments": { "text": "back" } })).get("result").cloned())
 }
 
 /// Only MCP 2025-03-26 has batches: each of its requests is one that must be answered, by the engine

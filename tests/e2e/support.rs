@@ -507,16 +507,9 @@ impl TestHub {
         port
     }
 
-    /// Adds an app of the catalog, as the hub finds it, on a free port. It is not turned on.
-    /// Returns its port.
-    pub fn add_catalog_app(&self, id: &str) -> u16 {
-        let port = self.on_free_port(|port| ["add", id, "--port", port, "--off"].map(String::from).to_vec());
-        lock(&self.ports).push(port);
-        port
-    }
-
-    /// Adds an app that is there already again, on another free port. Returns that port.
-    pub fn add_again_on_another_port(&self, id: &str) -> u16 {
+    /// Adds an app of the catalog, as the hub finds it, or one that is there already again, on a free
+    /// port. It is not turned on. Returns its port.
+    pub fn add_on_a_free_port(&self, id: &str) -> u16 {
         let port = self.on_free_port(|port| ["add", id, "--port", port, "--off"].map(String::from).to_vec());
         lock(&self.ports).push(port);
         port
@@ -956,6 +949,18 @@ pub fn log(hub: &TestHub, name: &str) -> String {
     fs::read_to_string(hub.home.join("logs").join(format!("{name}.log"))).unwrap_or_default()
 }
 
+/// How many servers the app has had in this test's hub, as its log says: a new one may have the
+/// process id of the old.
+pub fn server_starts(hub: &TestHub, app: &str) -> usize {
+    log(hub, app).lines().filter(|line| line.contains(" started on 127.0.0.1:")).count()
+}
+
+/// Calls echo until the session has an answer again: while its bridge reconnects, it is told to come
+/// back shortly. The answer may be that its documents went with the server.
+pub fn echo_once_back(session: &mut Session) -> Value {
+    wait_for("the session to work again", || session.call("tools/call", json!({ "name": "echo", "arguments": { "text": "back" } })).get("result").cloned())
+}
+
 /// What the stand-in engine put in a tool's answer.
 pub fn content(result: &Value) -> &Value {
     &result["structuredContent"]
@@ -970,6 +975,11 @@ pub fn initialize_request(id: Value, client: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "method": "initialize", "params": {
         "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": client, "version": "1.0" }
     } })
+}
+
+/// The path of a photo library with this name in the test's own `Photos`.
+pub fn library(hub: &TestHub, name: &str) -> String {
+    arg(&library_at(hub.user.join("Photos").join(name))).to_string()
 }
 
 /// A photo library's folder: the hub knows one by its catalog.

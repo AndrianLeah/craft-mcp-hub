@@ -2,7 +2,7 @@
 //! and what a start, a stop and a library change do to the requests around them.
 
 use crate::scenarios::Test;
-use crate::support::{arg, content, wait_for, Process, Raw, Session, TestHub, SERVE_WITH_UPDATES};
+use crate::support::{arg, content, library, wait_for, Process, Raw, Session, TestHub, SERVE_WITH_UPDATES};
 use crafthub::server::{self, ServerSpec, UpdateTiming};
 use serde_json::{json, Value};
 use std::fs;
@@ -48,14 +48,6 @@ fn told(session: &mut Session) -> String {
     let answer = session.tool("echo", json!({ "text": "hello" }));
     assert_eq!(answer["isError"], true, "{answer}");
     answer["content"][0]["text"].as_str().expect("a text").to_string()
-}
-
-/// A folder the hub takes for a library.
-fn library(hub: &TestHub, name: &str) -> String {
-    let dir = hub.user.join("Photos").join(name);
-    fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("catalog.snap"), "").unwrap();
-    arg(&dir).to_string()
 }
 
 /// Has another program hold a library: an engine told to open it won't start.

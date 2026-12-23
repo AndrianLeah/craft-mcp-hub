@@ -2,8 +2,8 @@
 //! `crafthub connect` as clients use them.
 
 use crate::support::{
-    arg, content, initialize_request, kill_hard, latest_child, library_at, listed, log, port_in_use, servers_in, skip, text, use_test_client, wait_for,
-    wait_gone, Process, Raw, Session, TestHub,
+    arg, content, initialize_request, kill_hard, latest_child, library, library_at, listed, log, port_in_use, servers_in, skip, text, use_test_client,
+    wait_for, wait_gone, Process, Raw, Session, TestHub,
 };
 use serde_json::{json, Value};
 use std::fs;
@@ -1059,8 +1059,7 @@ fn an_empty_private_workspace_ends() {
 fn a_library_is_open_in_one_engine_at_a_time() {
     let hub = TestHub::new("a_library_is_open_in_one_engine_at_a_time");
     let port = hub.add_app("fake");
-    let library = |name: &str| arg(&library_at(hub.user.join("Photos").join(name))).to_string();
-    let (spain, vienna) = (library("Spain"), library("Vienna"));
+    let (spain, vienna) = (library(&hub, "Spain"), library(&hub, "Vienna"));
     let mut a = hub.connect("fake");
     a.initialize("client-a");
     let mut b = hub.connect("fake");

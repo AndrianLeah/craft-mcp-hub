@@ -4,7 +4,9 @@
 //! for good, another session hurt, an answer to a request the client gave up on.
 
 use crate::scenarios::Test;
-use crate::support::{content, initialize_request, kill_hard, log, port_in_use, use_test_client, wait_for, Program, Session, TestHub, DEADLINE};
+use crate::support::{
+    content, echo_once_back, initialize_request, kill_hard, log, port_in_use, server_starts, use_test_client, wait_for, Program, Session, TestHub, DEADLINE,
+};
 use serde_json::{json, Value};
 use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
@@ -41,20 +43,6 @@ pub const ALL: &[Test] = &[
     ("the_doctor_checks_a_running_app_end_to_end", the_doctor_checks_a_running_app_end_to_end),
     ("the_doctor_names_another_program_on_the_port_and_a_free_one", the_doctor_names_another_program_on_the_port_and_a_free_one),
 ];
-
-/// How many times a server for the stand-in app started in this test's hub, as its log says.
-fn server_starts(hub: &TestHub) -> usize {
-    log(hub, "fake").lines().filter(|line| line.contains(" started on 127.0.0.1:")).count()
-}
-
-/// Calls echo until the session works again: while its bridge reconnects, a request is told to
-/// come back shortly, and one that had worked hears that its documents went with the server.
-fn echo_once_back(session: &mut Session, text: &str) -> Value {
-    wait_for("the session to work again", || {
-        let answer = session.call("tools/call", json!({ "name": "echo", "arguments": { "text": text } }));
-        answer.get("result").filter(|result| result["isError"] == false).cloned()
-    })
-}
 
 /// A connection of the test's own to a server, which can send what no client would: lines that
 /// aren't JSON, bytes that aren't text, a first line with no end. (The harness's `Raw` sends JSON
@@ -245,7 +233,9 @@ fn a_request_cancelled_before_a_restart_gets_no_answer() {
 
     hub.run(&["restart", "fake"]);
     hub.wait_for_server(port, "the bridge to reconnect", |status| status["sessions"] == 1 && status["pid"] != before["pid"]);
-    let again = echo_once_back(&mut a, "again");
+    // Which hears first that its documents went with the server.
+    echo_once_back(&mut a);
+    let again = a.tool("echo", json!({ "text": "again" }));
     assert_eq!(content(&again)["text"], "again");
     // An answer to it would have come before the answer to the call that worked.
     let answered: Vec<Value> = a.unclaimed().into_iter().filter(|message| message.get("id") == Some(&held)).collect();
@@ -334,7 +324,7 @@ fn a_session_open_when_the_app_is_turned_off_doesnt_turn_it_on_again() {
 
     hub.run(&["off", "fake"]);
     assert!(!port_in_use(port), "the server still runs");
-    assert_eq!(server_starts(&hub), 1);
+    assert_eq!(server_starts(&hub, "fake"), 1);
     wait_for("the bridge to see the server go", || log(&hub, "fake-client").contains("reconnecting").then_some(()));
     let gone = Instant::now();
     // The bridge would start a server 2 seconds in; it looks for 20, then gives up. The port stays
@@ -343,7 +333,7 @@ fn a_session_open_when_the_app_is_turned_off_doesnt_turn_it_on_again() {
     loop {
         let said = log(&hub, "fake-client");
         // Counted in its log, not by its port: once free, the port may be given to another test.
-        assert_eq!(server_starts(&hub), 1, "a server runs again for an app turned off: {said}");
+        assert_eq!(server_starts(&hub, "fake"), 1, "a server runs again for an app turned off: {said}");
         if said.contains("The server is gone: closing") {
             break;
         }
@@ -380,7 +370,9 @@ fn a_server_that_dies_while_the_app_is_on_is_started_again_by_its_session() {
         status["sessions"] == 1 && status["startedAt"].as_u64() > before["startedAt"].as_u64()
     });
     assert_eq!(after["sessionNames"], json!(["client-a 1.0"]), "{after}");
-    let again = echo_once_back(&mut a, "after");
+    // Which hears first that its documents went with the server.
+    echo_once_back(&mut a);
+    let again = a.tool("echo", json!({ "text": "after" }));
     assert_eq!(content(&again)["text"], "after");
     assert!(content(&again)["pid"].as_u64().is_some(), "{again}");
     assert_eq!(hub.engine_starts().len(), 2, "a new engine, with the new server");
@@ -417,7 +409,7 @@ fn a_session_that_arrives_as_its_server_stops_starts_a_new_one() {
     assert_eq!(init["serverInfo"]["name"], "fake-engine", "{init}");
     let _ = stopping.join();
     assert_eq!(content(&a.tool("echo", json!({ "text": "hello" })))["text"], "hello");
-    assert_eq!(server_starts(&hub), 2, "{}", log(&hub, "fake"));
+    assert_eq!(server_starts(&hub, "fake"), 2, "{}", log(&hub, "fake"));
 }
 
 /// So does a check made as the server stops. With no server, there is no library to close.
@@ -432,7 +424,7 @@ fn a_check_made_as_the_server_stops_waits_for_the_next_one() {
     let said = hub.run(&["check", "fake"]);
     assert!(said.contains("fake-engine 1.0"), "{said}");
     let _ = stopping.join();
-    assert_eq!(server_starts(&hub), 1, "{}", log(&hub, "fake"));
+    assert_eq!(server_starts(&hub, "fake"), 1, "{}", log(&hub, "fake"));
 }
 
 /// Another program took the port in the moment between the look at it and the server's start. The

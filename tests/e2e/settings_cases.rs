@@ -6,7 +6,7 @@
 use crate::common::install_dir;
 use crate::scenarios::Test;
 use crate::support::{
-    arg, free_port, library_at, listed, log, port_in_use, servers_in, skip, text, use_test_client, wait_for, wait_gone, Process, Program, TestHub,
+    arg, free_port, library_at, listed, port_in_use, server_starts, servers_in, skip, text, use_test_client, wait_for, wait_gone, Process, Program, TestHub,
 };
 use serde_json::{json, Value};
 use std::fs;
@@ -1239,7 +1239,7 @@ fn a_former_id_adds_no_second_copy_and_hides_nothing() {
     let hub = TestHub::new("a_former_id_adds_no_second_copy_and_hides_nothing");
     let client = use_test_client(&hub);
     install_pdfcraft(&hub);
-    hub.add_catalog_app("pdfcraft");
+    hub.add_on_a_free_port("pdfcraft");
     let before = fs::read(config_file(&hub)).unwrap();
     let said = hub.run_failing(&["add", "printcraft", "--off"]);
     assert!(said.contains("`printcraft` is not an app the hub knows."), "{said}");
@@ -1262,7 +1262,7 @@ fn an_app_renamed_since_it_was_added_is_reached_by_its_new_name() {
     // So that it has a live server too.
     hub.tools_have_the_agent_link();
     install_pdfcraft(&hub);
-    hub.add_catalog_app("pdfcraft");
+    hub.add_on_a_free_port("pdfcraft");
     let file = config_file(&hub);
     let added = fs::read_to_string(&file).unwrap();
     assert!(added.contains("[apps.pdfcraft]"), "{added}");
@@ -1338,7 +1338,7 @@ fn adding_a_running_app_on_another_port_moves_its_server() {
     assert!(said.contains(&format!("Port {other} is already given to other.")), "{said}");
     assert!(engine.runs() && app_settings(&hub, "fake").get("name").is_none());
 
-    let new = hub.add_again_on_another_port("fake");
+    let new = hub.add_on_a_free_port("fake");
     assert!(hub.status(old).is_none(), "a server is still on the old port");
     // The session goes on, on the server where it is now.
     let status = hub.wait_for_server(new, "the session on the new port", |status| status["sessions"] == 1 && status["engine"]["state"] == "ready");
@@ -1725,7 +1725,7 @@ fn apps_in_a_folder_named_for_them_are_found_and_run_from_there() {
     assert_eq!(listed(&hub, "pdfcraft")["installed"], false);
 
     // It runs from there.
-    hub.add_catalog_app("gridcraft");
+    hub.add_on_a_free_port("gridcraft");
     hub.run(&["on", "gridcraft"]);
     let checked = hub.run(&["check", "gridcraft"]);
     assert!(checked.contains("OK"), "{checked}");
@@ -1802,8 +1802,7 @@ fn all_stands_for_every_app_added() {
     assert_eq!(each(&["on", "all"]), ["one on", "two on"]);
     assert_eq!(servers_in(&client).as_object().unwrap().len(), 2);
     assert_eq!(each(&["check"]), ["one OK", "two OK"]);
-    // How many servers each has had, as its log says: a new one may have the process id of the old.
-    let starts = || ["one", "two"].map(|app| log(&hub, app).lines().filter(|line| line.contains(" started on 127.0.0.1:")).count());
+    let starts = || ["one", "two"].map(|app| server_starts(&hub, app));
     assert_eq!(starts(), [1, 1]);
     assert_eq!(each(&["restart", "all"]), ["one restarted", "two restarted"]);
     assert_eq!(starts(), [2, 2]);
