@@ -14,6 +14,11 @@ pub fn apps_in(folders: &[String]) -> Vec<String> {
 /// unusual), kept as full paths. A folder that isn't there any more can stay or go, but a new one
 /// must be there. Returns the names of the apps found in them.
 pub fn set_app_folders(folders: &[String]) -> Result<Vec<String>, String> {
+    keep_app_folders(folders).map(|kept| apps_in(&kept))
+}
+
+/// Saves the folders, and returns them as they were kept.
+fn keep_app_folders(folders: &[String]) -> Result<Vec<String>, String> {
     Config::load().writable()?;
     let saved = Config::load().app_folders;
     let mut kept: Vec<String> = Vec::new();
@@ -33,7 +38,7 @@ pub fn set_app_folders(folders: &[String]) -> Result<Vec<String>, String> {
         config.save()?;
     }
     discover::forget_all();
-    Ok(apps_in(&kept))
+    Ok(kept)
 }
 
 /// Adds a folder the hub also looks in for apps. Returns the names of the apps found in it.
@@ -44,7 +49,7 @@ pub fn add_app_folder(folder: &str) -> Result<Vec<String>, String> {
     }
     let mut folders = Config::load().app_folders;
     folders.push(full.clone());
-    set_app_folders(&folders)?;
+    keep_app_folders(&folders)?;
     Ok(apps_in(&[full]))
 }
 
@@ -56,5 +61,5 @@ pub fn remove_app_folder(folder: &str) -> Result<(), String> {
     if kept.len() == folders.len() {
         return Err(format!("The hub doesn't look for apps in {folder}: `crafthub app-folders` lists the folders it looks in."));
     }
-    set_app_folders(&kept).map(|_| ())
+    keep_app_folders(&kept).map(|_| ())
 }

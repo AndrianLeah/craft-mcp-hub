@@ -167,7 +167,7 @@ crafthub clients off vscode   # take the hub's servers out of it again
   crafthub app-folders add "D:\Portable\ArtCraft"
   ```
 
-  It looks for each app's command-line tool (`photocraft-cli.exe`) in that folder and in the folders inside it, three levels down, skipping hidden folders and stopping after 5,000 folders, so even a whole drive is fine. These folders come first: an app there is used rather than an installed copy. They are kept in `app_folders` in `~/.crafthub/config.toml`; `crafthub app-folders` lists them with the apps in each, and `crafthub app-folders remove <folder>` takes one away.
+  It looks for each app's command-line tool (`photocraft-cli.exe`) in that folder and in the folders inside it, three levels down, skipping hidden folders and stopping after 5,000 folders, so even a whole drive is fine. While the panel is open it looks through them again every five minutes, when an app found there has gone, and when you click *Look again*. These folders come first: an app there is used rather than an installed copy. They are kept in `app_folders` in `~/.crafthub/config.toml`; `crafthub app-folders` lists them with the apps in each, and `crafthub app-folders remove <folder>` takes one away.
 - **An app the launcher doesn't list yet:** the hub has its own short list, [`assets/extra-apps.toml`](assets/extra-apps.toml) (for now [ShapeCraft](https://github.com/jackharvest/shapecraft)). An entry steps aside by itself once its app joins the launcher; a pull request adding one is welcome.
 - **A fork or your own build**, as long as its command-line tool has an `mcp` command. In the panel: **Add a custom app…** in its **···** menu, then drop the tool on the window. Or:
 

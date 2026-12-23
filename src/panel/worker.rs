@@ -305,6 +305,7 @@ pub(super) fn run(job: Job, shared: &Mutex<Shared>, ctx: &egui::Context) {
             busy(None, tr!("Looking for the apps…"), "", None);
             // The launcher's newest list first, in case an app joined it; offline, the one there is.
             let _ = catalog::update();
+            discover::forget_all();
             refresh(shared);
             let found = lock(shared).rows.iter().filter(|r| model::present(r)).count();
             let note = match found {

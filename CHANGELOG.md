@@ -8,6 +8,8 @@
 - **Uninstalling leaves nothing behind.** `~/.crafthub/tool-help.json`, new in 1.2.0, was missing from what the uninstaller deletes, so the hub's folder stayed.
 - **A live server can be taken out after its app is uninstalled.** With LightCraft uninstalled while LightCraft Live was on, the hub no longer knew the live server: `crafthub off lightcraft-live` refused, and removing LightCraft or uninstalling the hub left it in your AI clients, where it failed in every chat. The hub keeps knowing it now, and takes it out.
 - **A live server opens its app without asking twice (Windows).** Before opening an app, the hub ran `tasklist` to see whether it was open already: a second's wait each time, many on a busy computer, and when it took too long the hub took the app for closed and opened it again. It asks Windows directly now, which answers at once.
+- **A folder named for your apps no longer keeps the disk working.** With a folder added under *Look in a folder…*, the panel read all of it, up to 5,000 folders, four times a minute for as long as it was open, and a click waited for it to end. It looks through it every five minutes now, and at once when an app found there has gone.
+- ***Look again* looks again.** Clicked within 15 seconds of the last look, as when you come back from installing an app, it gave the old answer: no app found yet. It forgets what it knew first now.
 
 ## 1.2.2
 

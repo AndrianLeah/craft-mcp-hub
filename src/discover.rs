@@ -10,7 +10,7 @@ use crate::{paths, sync};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 fn unique(items: impl IntoIterator<Item = String>) -> Vec<String> {
@@ -91,30 +91,80 @@ fn flatpak(_app: &CatalogApp) -> Option<Vec<String>> {
     None
 }
 
-/// How long what was found is kept. Looking through every install folder and PATH for every app
+/// How long an app's answer is kept. Looking through every install folder and PATH for every app
 /// adds up when the panel refreshes every couple of seconds, and apps aren't installed that often.
 const KEEP: Duration = Duration::from_secs(15);
+
+/// How long what is in the folders named for apps is kept: finding it can mean reading thousands of
+/// folders, on a disk that would never come to rest while the panel is open.
+const KEEP_FOLDERS: Duration = Duration::from_secs(5 * 60);
+
+/// What looking for something gave: when, with which folders named for apps, and what was found.
+struct Look<T> {
+    at: Instant,
+    folders: Vec<String>,
+    found: T,
+}
+
+impl<T> Look<T> {
+    /// Whether it still answers for these folders.
+    fn holds(&self, keep: Duration, folders: &[String], now: Instant) -> bool {
+        now.saturating_duration_since(self.at) < keep && self.folders == folders
+    }
+}
+
+/// What was found the last time it was looked for, until [`forget_all`].
+#[derive(Default)]
+struct Looked {
+    /// How to run each app's tool, by the app's id.
+    apps: HashMap<String, Look<Option<Vec<String>>>>,
+    /// The tools in the folders named for apps, as [`tools_under`] gives them.
+    folders: Option<Look<HashMap<String, PathBuf>>>,
+}
+
+static LOOKED: LazyLock<Mutex<Looked>> = LazyLock::new(Mutex::default);
 
 /// How to run the app's command-line tool, or `None` when the app isn't installed. `folders` are
 /// the folders the user named for apps (`app_folders` in the settings), looked in first.
 ///
 /// The answer is kept for a few seconds, for the same folders.
-type Found = HashMap<String, (Instant, Vec<String>, Option<Vec<String>>)>;
-static FOUND: Mutex<Option<Found>> = Mutex::new(None);
-
 pub fn find_cli(app: &CatalogApp, folders: &[String]) -> Option<Vec<String>> {
-    let mut found = sync::lock(&FOUND);
-    let found = found.get_or_insert_with(HashMap::new);
-    if let Some((at, looked_in, cli)) = found.get(&app.id) {
-        // A tool that was found must still be there; one that wasn't is looked for again later.
-        let still_valid = cli.as_ref().is_none_or(|cli| cli.first().is_some_and(|program| Path::new(program).is_file()));
-        if at.elapsed() < KEEP && still_valid && looked_in == folders {
-            return cli.clone();
+    sync::lock(&LOOKED).cli(app, folders, Instant::now())
+}
+
+impl Looked {
+    fn cli(&mut self, app: &CatalogApp, folders: &[String], now: Instant) -> Option<Vec<String>> {
+        if let Some(look) = self.apps.get(&app.id).filter(|look| look.holds(KEEP, folders, now)) {
+            // A tool that was found must still be there; one that wasn't is looked for again later.
+            if look.found.as_ref().is_none_or(|cli| cli.first().is_some_and(|program| Path::new(program).is_file())) {
+                return look.found.clone();
+            }
         }
+        // The folders the user named first: they said where their apps are.
+        let named = self.in_folders(app, folders, now).map(|file| vec![file.to_string_lossy().into_owned()]);
+        let cli = named.or_else(|| installed(app));
+        self.apps.insert(app.id.clone(), Look { at: now, folders: folders.to_vec(), found: cli.clone() });
+        cli
     }
-    let cli = search(app, folders);
-    found.insert(app.id.clone(), (Instant::now(), folders.to_vec(), cli.clone()));
-    cli
+
+    /// The app's tool in the folders the user named.
+    fn in_folders(&mut self, app: &CatalogApp, folders: &[String], now: Instant) -> Option<PathBuf> {
+        if folders.is_empty() {
+            return None;
+        }
+        if let Some(look) = self.folders.as_ref().filter(|look| look.holds(KEEP_FOLDERS, folders, now)) {
+            let tool = tool_among(app, &look.found);
+            // One that has gone may only have moved.
+            if tool.as_deref().is_none_or(Path::is_file) {
+                return tool;
+            }
+        }
+        tool_among(app, self.look_through(folders, now))
+    }
+
+    fn look_through(&mut self, folders: &[String], now: Instant) -> &HashMap<String, PathBuf> {
+        &self.folders.insert(Look { at: now, folders: folders.to_vec(), found: tools_under(folders) }).found
+    }
 }
 
 /// How far into a folder the user named the tools are looked for: the folder, and three levels
@@ -172,21 +222,6 @@ fn tools_under(folders: &[String]) -> HashMap<String, PathBuf> {
     found.into_iter().map(|(name, (_, _, _, path))| (name, path)).collect()
 }
 
-/// [`tools_under`], kept for a few seconds for the same folders: the panel asks for every app.
-fn tools_in(folders: &[String]) -> HashMap<String, PathBuf> {
-    type Index = (Instant, Vec<String>, HashMap<String, PathBuf>);
-    static INDEX: Mutex<Option<Index>> = Mutex::new(None);
-    let mut index = sync::lock(&INDEX);
-    if let Some((at, looked_in, tools)) = index.as_ref() {
-        if at.elapsed() < KEEP && looked_in == folders {
-            return tools.clone();
-        }
-    }
-    let tools = tools_under(folders);
-    *index = Some((Instant::now(), folders.to_vec(), tools.clone()));
-    tools
-}
-
 /// The app's tool among these, by the names it may have.
 fn tool_among(app: &CatalogApp, tools: &HashMap<String, PathBuf>) -> Option<PathBuf> {
     cli_names(app).iter().find_map(|name| tools.get(&paths::exe_name(name).to_lowercase()).cloned())
@@ -195,15 +230,14 @@ fn tool_among(app: &CatalogApp, tools: &HashMap<String, PathBuf>) -> Option<Path
 /// The ids of the apps whose command-line tool is in these folders or the folders in them, looked
 /// for now: to say what a folder holds when it is named.
 pub fn apps_under(folders: &[String], apps: &[CatalogApp]) -> Vec<String> {
-    let tools = tools_under(folders);
-    apps.iter().filter(|app| tool_among(app, &tools).is_some()).map(|app| app.id.clone()).collect()
+    let mut looked = sync::lock(&LOOKED);
+    let tools = looked.look_through(folders, Instant::now());
+    apps.iter().filter(|app| tool_among(app, tools).is_some()).map(|app| app.id.clone()).collect()
 }
 
 /// Forgets every tool found, so the next look sees the folders as they are now.
 pub fn forget_all() {
-    if let Ok(mut found) = FOUND.lock() {
-        *found = None;
-    }
+    *sync::lock(&LOOKED) = Looked::default();
 }
 
 /// The folder the hub downloads the app's command-line tool into.
@@ -213,11 +247,7 @@ pub fn tool_dir(app: &CatalogApp) -> PathBuf {
 
 /// Forgets what was found for the app, so the next look sees a tool that was just installed.
 pub fn forget(id: &str) {
-    if let Ok(mut found) = FOUND.lock() {
-        if let Some(found) = found.as_mut() {
-            found.remove(id);
-        }
-    }
+    sync::lock(&LOOKED).apps.remove(id);
 }
 
 /// The desktop app's bundle (`<Name>.app`) in /Applications or ~/Applications.
@@ -275,13 +305,8 @@ pub fn cli_fetchable(app: &CatalogApp) -> bool {
     !app.repo.is_empty() && mac_bundle(app).is_some()
 }
 
-fn search(app: &CatalogApp, folders: &[String]) -> Option<Vec<String>> {
-    // The folders the user named first: they said where their apps are.
-    if !folders.is_empty() {
-        if let Some(file) = tool_among(app, &tools_in(folders)) {
-            return Some(vec![file.to_string_lossy().into_owned()]);
-        }
-    }
+/// The app's tool where apps are installed, where the hub puts the ones it fetches, and on PATH.
+fn installed(app: &CatalogApp) -> Option<Vec<String>> {
     let names = cli_names(app);
     let fetched = tool_dir(app);
     for dir in install_dirs(app).into_iter().chain(std::iter::once(fetched)) {
@@ -339,8 +364,7 @@ mod tests {
         let apps: Vec<CatalogApp> =
             ["deckcraft", "pdfcraft", "gridcraft", "lightcraft", "wordcraft", "figcraft", "vectorcraft", "photocraft"].map(app).to_vec();
         assert_eq!(apps_under(&folders, &apps), ["deckcraft", "pdfcraft", "gridcraft", "lightcraft"]);
-        let found = search(&app("gridcraft"), &folders).expect("found");
-        assert_eq!(Path::new(&found[0]), dir.join("ArtCraft/GridCraft/bin").join(paths::exe_name("gridcraft-cli")));
+        assert_eq!(tool_among(&app("gridcraft"), &tools_under(&folders)), Some(dir.join("ArtCraft/GridCraft/bin").join(paths::exe_name("gridcraft-cli"))));
     }
 
     /// The tool nearest the top wins, and of two folders the first one's.
@@ -387,6 +411,43 @@ mod tests {
         assert_eq!(find_cli(&made_up, &[]), None);
         assert_eq!(find_cli(&made_up, &folders), Some(vec![dir.join(paths::exe_name("zz-portable-only-cli")).to_string_lossy().into_owned()]));
         assert_eq!(find_cli(&made_up, &[]), None);
+    }
+
+    /// The folders named are looked through once for every app and refresh of the panel, whatever is
+    /// put there meanwhile, until the hub is told to look again or a tool found there is gone.
+    #[test]
+    fn named_folders_are_looked_through_again_only_for_a_reason() {
+        let dir = Folder::new("looked-through");
+        let folders = vec![dir.to_string_lossy().into_owned()];
+        let place = |id: &str, folder: &str| {
+            let file = dir.join(folder).join(paths::exe_name(&format!("{id}-cli")));
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, b"").unwrap();
+            Some(vec![file.to_string_lossy().into_owned()])
+        };
+        let (first, second) = (app("zz-first"), app("zz-second"));
+        let (mut looked, start) = (Looked::default(), Instant::now());
+        let at = place("zz-first", "a");
+        assert_eq!(looked.cli(&first, &folders, start), at);
+        let new = place("zz-second", "b");
+        assert_eq!(looked.cli(&second, &folders, start + KEEP * 2), None, "not looked through for each app");
+        // After a few minutes it is, and at once when a tool found there has gone.
+        assert_eq!(looked.cli(&second, &folders, start + KEEP_FOLDERS), new);
+        fs::rename(dir.join("a"), dir.join("moved")).unwrap();
+        let moved = place("zz-first", "moved");
+        assert_eq!(looked.cli(&first, &folders, start + KEEP_FOLDERS + KEEP), moved);
+    }
+
+    /// "Look again" sees an app put in a folder a moment ago.
+    #[test]
+    fn once_told_to_forget_the_next_look_sees_what_is_there_now() {
+        let dir = Folder::new("forget");
+        let (folders, late) = (vec![dir.to_string_lossy().into_owned()], app("zz-late"));
+        assert_eq!(find_cli(&late, &folders), None);
+        let file = dir.join(paths::exe_name("zz-late-cli"));
+        fs::write(&file, b"").unwrap();
+        forget_all();
+        assert_eq!(find_cli(&late, &folders), Some(vec![file.to_string_lossy().into_owned()]));
     }
 
     #[test]
