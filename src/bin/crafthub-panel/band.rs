@@ -10,6 +10,7 @@ use crate::text::{apps, home_as_tilde};
 use crate::theme::{self, th};
 use crate::widgets::{galley, menu_heading, menu_item, paint_more, paint_turning, words, Flat, Look, Popup};
 use crate::windows::Window;
+use crafthub::config::Theme;
 use eframe::egui::{self, pos2, vec2, Align, Color32, CornerRadius, FontId, Layout, Margin, Rect, Sense, Ui, UiBuilder};
 
 const LAUNCHER_URL: &str = "https://getartcraft.com";
@@ -277,14 +278,13 @@ impl Panel {
             }
             ui.separator();
             menu_heading(ui, &tr!("THEME"));
-            let chosen = self.theme.clone();
-            for (value, label) in [(None, tr!("As the system")), (Some("light"), tr!("Light")), (Some("dark"), tr!("Dark"))] {
-                let is = chosen.as_deref() == value;
+            for (value, label) in [(None, tr!("As the system")), (Some(Theme::Light), tr!("Light")), (Some(Theme::Dark), tr!("Dark"))] {
+                let is = self.theme == value;
                 let color = if is { th().jade_text } else { th().text };
                 if menu_item(ui, &label, color, None, true).clicked() && !is {
-                    self.theme = value.map(str::to_string);
+                    self.theme = value;
                     ui.ctx().set_theme(theme::preference(value));
-                    self.send(Job::SetTheme(self.theme.clone()));
+                    self.send(Job::SetTheme(value));
                 }
             }
             ui.separator();

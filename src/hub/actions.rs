@@ -352,10 +352,10 @@ pub fn set_language(code: &str) -> Result<(), String> {
     })
 }
 
-/// Keeps the control panel's theme: `light`, `dark` or, for `None`, the system's.
-pub fn set_theme(theme: Option<&str>) -> Result<(), String> {
+/// Keeps the control panel's theme; `None` is the system's.
+pub fn set_theme(theme: Option<Theme>) -> Result<(), String> {
     config::update(|config| {
-        config.theme = theme.map(str::to_string);
+        config.theme = theme;
         Ok(())
     })
 }

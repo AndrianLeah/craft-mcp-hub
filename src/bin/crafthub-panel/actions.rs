@@ -3,6 +3,7 @@
 
 use crate::lang;
 use crate::shared::{Removal, Shared};
+use crafthub::config::Theme;
 use crafthub::control::{CheckError, CheckOk};
 use crafthub::doctor::{self, Check, Diagnosis};
 use crafthub::hub::{self, AddOptions, App, Hub};
@@ -37,7 +38,7 @@ pub trait Actions {
     /// Keeps the panel's language for next time, by its code.
     fn set_language(&self, code: &str) -> Result<(), String>;
     /// Keeps the panel's theme for next time; `None` is the system's.
-    fn set_theme(&self, theme: Option<&str>) -> Result<(), String>;
+    fn set_theme(&self, theme: Option<Theme>) -> Result<(), String>;
     fn diagnose(&self, id: &str, progress: &mut dyn FnMut(&[Check])) -> Diagnosis;
     /// Opens the folder for the languages people add, made if need be, in the system's file manager.
     fn open_language_folder(&self) -> Result<(), String>;
@@ -115,7 +116,7 @@ impl Actions for ThisHub {
         hub::set_language(code)
     }
 
-    fn set_theme(&self, theme: Option<&str>) -> Result<(), String> {
+    fn set_theme(&self, theme: Option<Theme>) -> Result<(), String> {
         hub::set_theme(theme)
     }
 

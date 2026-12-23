@@ -13,6 +13,7 @@ use crate::testing::{isolate, Folder};
 use crate::widgets::style_panel;
 use crate::windows::Window;
 use crate::{lang, model};
+use crafthub::config::Theme;
 use crafthub::hub::Origin;
 use crafthub::sync::lock;
 use crafthub::update_check;
@@ -49,7 +50,7 @@ impl Driver {
     fn with(scene: Scene, width: f32, height: f32, change: impl FnOnce(&mut Panel)) -> Driver {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
-        style_panel(&ctx, Some("light"));
+        style_panel(&ctx, Some(Theme::Light));
         let (mut panel, jobs) = Panel::with(&ctx, Some(scene));
         change(&mut panel);
         let mut driver = Driver {
@@ -778,7 +779,7 @@ fn the_hub_menu_acts_on_every_app() {
     // The theme: kept, and the panel changes at once.
     panel.click(Role::Button, "More");
     panel.click(Role::Button, "Dark");
-    assert_eq!(panel.jobs(), [r#"SetTheme(Some("dark"))"#]);
+    assert_eq!(panel.jobs(), ["SetTheme(Some(Dark))"]);
     assert_eq!(panel.ctx.theme(), egui::Theme::Dark);
     panel.click(Role::Button, "More");
     panel.click(Role::Button, "As the system");
@@ -869,8 +870,8 @@ fn a_button_clicked_twice_asks_for_one_job() {
     }
     assert_eq!(panel.jobs(), [r#"Restart("pdfcraft")"#, r#"Diagnose("pdfcraft")"#]);
     // What is over at once is always kept, so the last choice stays.
-    for theme in [Some("dark"), None, Some("dark")] {
-        panel.panel.send(Job::SetTheme(theme.map(str::to_string)));
+    for theme in [Some(Theme::Dark), None, Some(Theme::Dark)] {
+        panel.panel.send(Job::SetTheme(theme));
     }
     assert!(!panel.names().iter().any(|name| name.ends_with('…') && name.starts_with("Restarting")));
     assert_eq!(panel.jobs().len(), 3);

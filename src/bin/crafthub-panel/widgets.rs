@@ -3,6 +3,7 @@
 
 use crate::model::Badge;
 use crate::theme::{self, th};
+use crafthub::config::Theme;
 use crafthub::paths;
 use eframe::egui::{self, pos2, vec2, Align, Color32, CornerRadius, FontId, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, Ui, UiBuilder};
 use std::time::Duration;
@@ -18,7 +19,7 @@ const CAPTION_SIZE: f32 = 10.5;
 
 /// Puts Ink & Jade in place of egui's own look: the panel's text sizes and spacing, and egui's
 /// widgets in each theme's colours. The theme is the system's, or the one chosen in the panel.
-pub fn style_panel(ctx: &egui::Context, chosen: Option<&str>) {
+pub fn style_panel(ctx: &egui::Context, chosen: Option<Theme>) {
     for (which, palette, dark) in [(egui::Theme::Light, &theme::LIGHT, false), (egui::Theme::Dark, &theme::DARK, true)] {
         ctx.style_mut_of(which, |style| {
             use egui::TextStyle;

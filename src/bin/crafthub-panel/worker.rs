@@ -266,7 +266,7 @@ impl Work<'_> {
             }
             Job::SetLanguage(code) => self.hub.set_language(code).map(|()| None),
             Job::OpenLanguageFolder => self.hub.open_language_folder().map(|()| None),
-            Job::SetTheme(theme) => self.hub.set_theme(theme.as_deref()).map(|()| None),
+            Job::SetTheme(theme) => self.hub.set_theme(*theme).map(|()| None),
             // These have a window of their own, which says it all.
             Job::Diagnose(id) => {
                 self.diagnose(job, id, name);
@@ -483,6 +483,7 @@ mod tests {
     use crate::demo::{self, Scene};
     use crate::shared::{DiagnosisView, Removal, Tone};
     use crate::testing::Folder;
+    use crafthub::config::Theme;
     use crafthub::control::CheckOk;
     use crafthub::doctor::{Check, Diagnosis};
     use crafthub::paths;
@@ -584,7 +585,7 @@ mod tests {
         fn set_language(&self, code: &str) -> Result<(), String> {
             self.does(format!("language {code}"))
         }
-        fn set_theme(&self, theme: Option<&str>) -> Result<(), String> {
+        fn set_theme(&self, theme: Option<Theme>) -> Result<(), String> {
             self.does(format!("theme {theme:?}"))
         }
         fn diagnose(&self, id: &str, _: &mut dyn FnMut(&[Check])) -> Diagnosis {
@@ -923,10 +924,10 @@ mod tests {
     fn what_the_panel_keeps_for_next_time_is_saved_without_a_note() {
         in_a_scratch_hub("what_the_panel_keeps_for_next_time_is_saved_without_a_note", || {
             let shared = Mutex::new(Shared::default());
-            done(Job::SetTheme(Some("dark".into())), &shared);
+            done(Job::SetTheme(Some(Theme::Dark)), &shared);
             done(Job::SetLanguage("it".into()), &shared);
             let config = Config::load();
-            assert_eq!((config.theme.as_deref(), config.language.as_deref()), (Some("dark"), Some("it")));
+            assert_eq!((config.theme, config.language.as_deref()), (Some(Theme::Dark), Some("it")));
             let state = lock(&shared);
             assert!(state.note.is_none() && state.failure.is_none() && state.busy.is_none());
         });

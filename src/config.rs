@@ -3,7 +3,7 @@
 use crate::lock;
 use crate::profiles::Start;
 use crate::{files, paths};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
@@ -62,6 +62,31 @@ impl fmt::Display for PortOwner {
     }
 }
 
+/// The control panel's theme, when it isn't the system's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    Light,
+    Dark,
+}
+
+impl Theme {
+    /// The theme called this in the settings.
+    pub fn named(name: &str) -> Option<Theme> {
+        match name {
+            "light" => Some(Theme::Light),
+            "dark" => Some(Theme::Dark),
+            _ => None,
+        }
+    }
+}
+
+/// A theme this hub doesn't know spoils no other setting: the panel is as the system is, and the
+/// file keeps it.
+fn known_theme<'de, D: Deserializer<'de>>(value: D) -> Result<Option<Theme>, D::Error> {
+    String::deserialize(value).map(|name| Theme::named(&name))
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Config {
     /// Why the settings file couldn't be read, when it is there but isn't valid: the settings are
@@ -97,8 +122,8 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
     /// The control panel's theme: `light` or `dark`. Not set: the system's.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub theme: Option<String>,
+    #[serde(default, deserialize_with = "known_theme", skip_serializing_if = "Option::is_none")]
+    pub theme: Option<Theme>,
     /// What this hub doesn't know: a mistyped name, or a setting of a newer hub. Kept, and named by
     /// [`Config::unknown`].
     #[serde(flatten)]
@@ -491,12 +516,12 @@ control = 7730
             let text = "# mine\ntheme = \"dark\"\n";
             fs::write(file, text).unwrap();
             let failed = update_in(file, lock, |config| {
-                config.theme = Some("light".into());
+                config.theme = Some(Theme::Light);
                 Err::<(), _>("no".to_string())
             });
             assert_eq!(failed, Err("no".to_string()));
             update_in(file, lock, |config| {
-                config.theme = Some("dark".into());
+                config.theme = Some(Theme::Dark);
                 Ok::<_, String>(())
             })
             .unwrap();
@@ -504,7 +529,7 @@ control = 7730
             assert!(lock::take(lock, Duration::ZERO).unwrap().is_some(), "let go of when done");
 
             update_in(file, lock, |config| {
-                config.theme = Some("light".into());
+                config.theme = Some(Theme::Light);
                 Ok::<_, String>(())
             })
             .unwrap();
@@ -551,7 +576,7 @@ kept = 2026-11-16
 
             // A value of the hub's, one of an app's and one in an inline table: each in its place.
             let now = change(&|config| {
-                config.theme = Some("light".into());
+                config.theme = Some(Theme::Light);
                 config.apps.get_mut("photocraft").unwrap().port = 7811;
                 config.apps.get_mut("figcraft").unwrap().live = Some(LiveConfig { port: 7915, control: 7705 });
             });
@@ -580,6 +605,28 @@ kept = 2026-11-16
             let (before, after) = (text.find("# The one").unwrap(), text.find("[apps.figcraft]").unwrap());
             let expected = format!("{}{}", &text[..before], &text[after..]).replace("\"dark\"", "\"light\"").replace("7905", "7915");
             assert_eq!(now, expected);
+        });
+    }
+
+    /// A theme of a newer hub, or a mistyped one, is the system's here: everything else is read, and
+    /// it stays in the file until another is chosen.
+    #[test]
+    fn a_theme_the_hub_doesnt_know_spoils_nothing() {
+        in_a_folder("theme", |file, lock| {
+            fs::write(file, "theme = \"sepia\"\nlanguage = \"it\"\n").unwrap();
+            let config = Config::load_from(file);
+            assert_eq!((config.theme, config.language.as_deref(), config.unreadable), (None, Some("it"), None));
+            let set = |change: fn(&mut Config)| {
+                update_in(file, lock, |config| {
+                    change(config);
+                    Ok::<_, String>(())
+                })
+                .unwrap();
+                fs::read_to_string(file).unwrap()
+            };
+            assert_eq!(set(|config| config.language = Some("en".into())), "theme = \"sepia\"\nlanguage = \"en\"\n");
+            assert_eq!(set(|config| config.theme = Some(Theme::Dark)), "theme = \"dark\"\nlanguage = \"en\"\n");
+            assert_eq!(set(|config| config.theme = None), "language = \"en\"\n");
         });
     }
 

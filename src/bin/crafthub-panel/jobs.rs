@@ -2,6 +2,7 @@
 //! new one doesn't compile until all of it is said.
 
 use crate::shared::Row;
+use crafthub::config::Theme;
 use crafthub::hub::{AddOptions, StateKind};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -29,8 +30,8 @@ pub enum Job {
     SetLanguage(String),
     /// Opens the folder where people put the languages they add.
     OpenLanguageFolder,
-    /// Keeps the panel's theme (`light`, `dark`, or none for the system's) in the hub's settings.
-    SetTheme(Option<String>),
+    /// Keeps the panel's theme (none: the system's) in the hub's settings.
+    SetTheme(Option<Theme>),
     SetUpNew,
     AllOn,
     AllOff,

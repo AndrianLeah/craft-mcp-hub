@@ -10,7 +10,7 @@ use crate::theme::{self, th};
 use crate::widgets::{focus_ring, style_panel};
 use crate::windows::Window;
 use crate::worker::worker;
-use crafthub::config::Config;
+use crafthub::config::{Config, Theme};
 use crafthub::hub::{self, StateKind};
 use crafthub::sync::lock;
 use crafthub::update_check::{self, Newer};
@@ -114,8 +114,8 @@ pub struct Panel {
     /// lets every app through.
     pub details_show: Vec<model::Show>,
     pub details_by: Vec<String>,
-    /// The theme chosen in the panel: `light`, `dark`, or none for the system's.
-    pub theme: Option<String>,
+    /// The theme chosen in the panel; none is the system's.
+    pub theme: Option<Theme>,
     /// Port fields being edited, by app: what is typed so far.
     pub ports: HashMap<String, String>,
     /// The window opened over the panel.
@@ -143,7 +143,7 @@ pub struct Panel {
 impl Panel {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Panel {
         lang::choose(&lang::initial());
-        style_panel(&cc.egui_ctx, Config::load().theme.as_deref());
+        style_panel(&cc.egui_ctx, Config::load().theme);
         // Made-up apps for the pictures: nothing runs and nothing is saved.
         let scene = std::env::var("CRAFTHUB_PANEL_DEMO").ok().filter(|scene| !scene.is_empty()).map(|scene| Scene::named(&scene));
         let (mut panel, queue) = Panel::with(&cc.egui_ctx, scene);
@@ -184,7 +184,7 @@ impl Panel {
         }
         lock(&shared).languages = lang::available();
         let theme = match scene {
-            Some(_) => std::env::var("CRAFTHUB_PANEL_THEME").ok(),
+            Some(_) => std::env::var("CRAFTHUB_PANEL_THEME").ok().and_then(|name| Theme::named(&name)),
             None => Config::load().theme,
         };
         let mut panel = Panel {
@@ -212,7 +212,7 @@ impl Panel {
             shot_requested: false,
         };
         if let Some(scene) = scene {
-            ctx.set_theme(theme::preference(panel.theme.as_deref()));
+            ctx.set_theme(theme::preference(panel.theme));
             theme::follow(ctx);
             demo::arrange(&mut panel, ctx, scene);
         }
