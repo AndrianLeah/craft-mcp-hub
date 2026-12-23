@@ -18,6 +18,7 @@
 - **A form that is refused comes back as you filled it in.** *Save* and *Add and turn on* closed their window at once: when the hub then refused (a folder that isn't there, a tool it can't run) you had to start again from an empty one. The window comes back now with everything you typed, and says why.
 - **A language with a region stays chosen.** With a file such as `pt-br.toml` in the hub's `lang` folder, the panel took the language when you picked it and was back in English the next time it was opened. It is kept now, and your system's language finds such a file too.
 - **A language file you add shows up at once, and says when it has a mistake.** The panel read its `lang` folder only when it opened, and left out a file with an error in it without a word. A file put there appears in the menu while the panel is open now, and a broken one is listed greyed, with the line to look at. *Another language…* opens the folder also when its path has a space in it.
+- **An assistant's menu no longer says it is working in apps it only used.** Clicking an assistant on the map named every app it had used in the last half hour as one it was working in, even with nothing going on. It says which it works in now and which it used recently.
 
 ## 1.2.2
 

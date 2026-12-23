@@ -63,7 +63,12 @@ fn the_overview_shows_who_is_using_what() {
     assert_eq!(model::headline(&overview), "3 assistants are working in 3 apps");
     // FigCraft's chats last worked minutes ago: drawn, not working.
     assert_eq!(overview.in_use[1].state, model::CardState::Idle);
-    assert_eq!(model::assistant_words(&overview.assistants[2]), "working in 1 app");
+    let codex = &overview.assistants[2];
+    assert_eq!(model::assistant_words(codex), "working in 1 app");
+    assert_eq!(model::assistant_apps(codex), "Working in SolidCraft; used PhotoCraft recently.");
+    let with = |working: &[&str]| model::Assistant { working: working.iter().map(|app| app.to_string()).collect(), ..codex.clone() };
+    assert_eq!(model::assistant_apps(&with(&[])), "Used PhotoCraft and SolidCraft recently.");
+    assert_eq!(model::assistant_apps(&with(&["PhotoCraft", "SolidCraft"])), "Working in PhotoCraft and SolidCraft.");
     assert_eq!(model::in_words(&overview), "WordCraft isn't added to Codex yet and PdfCraft isn't working.");
     assert_eq!(overview.not_installed.len(), 11);
 }
@@ -79,6 +84,7 @@ fn a_chat_that_only_connected_or_went_quiet_long_ago_uses_nothing() {
     // The assistants are there, not working.
     assert!(overview.assistants.iter().all(|a| a.apps.is_empty()));
     assert_eq!(model::assistant_words(&overview.assistants[0]), "not working now");
+    assert_eq!(model::assistant_apps(&overview.assistants[0]), "Not working in an app now.");
 
     // A chat that never asked for anything (AI clients connect to every app they know) is
     // no use either; one working now is.

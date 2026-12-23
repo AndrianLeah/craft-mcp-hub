@@ -612,7 +612,7 @@ fn an_assistant_s_menu_takes_the_apps_out_of_it() {
         let mut panel = Driver::new("main", width, 900.0);
         panel.click(Role::Button, "Codex");
         assert!(panel.menu_open(), "at {width}");
-        assert!(panel.has(Role::Label, "Working in PhotoCraft and SolidCraft."), "{:?}", panel.names());
+        assert!(panel.has(Role::Label, "Working in SolidCraft; used PhotoCraft recently."), "{:?}", panel.names());
         panel.click(Role::Button, "Take the apps out of Codex");
         assert_eq!(panel.jobs(), [r#"SetClient("codex", false)"#], "at {width}");
         assert!(!panel.menu_open());

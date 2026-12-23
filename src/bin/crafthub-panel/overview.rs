@@ -6,7 +6,6 @@ use crate::jobs::Job;
 use crate::lang;
 use crate::model::{self, Card, CardLine, CardState, Problem, Tint};
 use crate::shared::{ClientRow, Note};
-use crate::text::and_list;
 use crate::theme::{self, th};
 use crate::widgets::{
     caption, describe, dot, fold, galley, in_the_middle, link, menu_heading, menu_item, paint_caption, paint_text, paint_turning, place_of, put_button, words,
@@ -303,15 +302,13 @@ impl Panel {
         if button.clicked() {
             ui.memory_mut(|memory| memory.toggle_popup(id));
         }
-        let in_apps = and_list(&assistant.apps.iter().map(String::as_str).collect::<Vec<_>>());
         let client = assistant.client;
         let name = assistant.name.clone();
         Popup { id, button, at, pivot: egui::Align2::LEFT_TOP, width: 300.0, stays: false }.show(ui, |ui| {
             menu_heading(ui, &name.to_uppercase());
-            let said = if in_apps.is_empty() { tr!("Not working in an app now.") } else { tr!("Working in {apps}.", apps = in_apps) };
             ui.horizontal(|ui| {
                 ui.add_space(12.0);
-                ui.add(egui::Label::new(words(said, 12.5, th().muted)).wrap());
+                ui.add(egui::Label::new(words(model::assistant_apps(assistant), 12.5, th().muted)).wrap());
             });
             ui.add_space(4.0);
             if let Some(id) = client {

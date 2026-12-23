@@ -563,6 +563,20 @@ pub fn assistant_words(assistant: &Assistant) -> String {
     }
 }
 
+/// What an assistant is doing in the apps, by name: those it works in now, and the others it used
+/// recently.
+pub fn assistant_apps(assistant: &Assistant) -> String {
+    let names = |apps: Vec<&String>| and_list(&apps.into_iter().map(String::as_str).collect::<Vec<_>>());
+    let working = names(assistant.working.iter().collect());
+    let used = names(assistant.apps.iter().filter(|app| !assistant.working.contains(app)).collect());
+    match (working.is_empty(), used.is_empty()) {
+        (true, true) => tr!("Not working in an app now."),
+        (false, true) => tr!("Working in {apps}.", apps = working),
+        (true, false) => tr!("Used {apps} recently.", apps = used),
+        (false, false) => tr!("Working in {apps}; used {others} recently.", apps = working, others = used),
+    }
+}
+
 /// An assistant's chats on one engine, as the Details list them.
 pub struct ChatGroup {
     pub client: Option<&'static str>,
