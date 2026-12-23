@@ -329,7 +329,8 @@ impl Client {
     /// of these apps: none of the hub's entries is in it then.
     fn cannot_have(&self, apps: &[&str]) -> bool {
         fs::read(self.settings_file()).is_ok_and(|bytes| {
-            let text = String::from_utf8_lossy(&bytes).to_lowercase();
+            // Without the zeros that are every other byte of a file in UTF-16, as Windows PowerShell writes.
+            let text = String::from_utf8_lossy(&bytes).replace('\0', "").to_lowercase();
             !text.contains("crafthub") && !apps.iter().any(|app| text.contains(app))
         })
     }

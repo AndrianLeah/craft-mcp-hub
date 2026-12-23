@@ -883,10 +883,14 @@ fn a_broken_file_that_cant_have_the_app_fails_nothing() {
     fs::write(&cursor, broken).unwrap();
     assert_eq!(hub.run(&["off", "fake"]).split_whitespace().collect::<Vec<_>>(), ["fake", "off"]);
     assert_eq!(servers_in(&client), json!({}));
-    // The app's name alone may be the hub's entry.
-    fs::write(&cursor, broken.replace("other", "fake")).unwrap();
-    let said = hub.run_failing(&["off", "fake"]);
-    assert!(said.contains("the fake entry may still be in it"), "{said}");
+    // The app's name alone may be the hub's entry, also in the letters of two bytes that Windows
+    // PowerShell writes (`crafthub snippet > mcp.json`).
+    let named = broken.replace("other", "fake");
+    for bytes in [named.clone().into_bytes(), named.encode_utf16().flat_map(u16::to_le_bytes).collect()] {
+        fs::write(&cursor, bytes).unwrap();
+        let said = hub.run_failing(&["off", "fake"]);
+        assert!(said.contains("the fake entry may still be in it"), "{said}");
+    }
 }
 
 /// A client described to the hub is forgotten also when its file can't be read any more: that is said
