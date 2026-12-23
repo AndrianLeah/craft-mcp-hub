@@ -42,6 +42,7 @@
 - **A private engine that is slow to start can be opened.** One that needed more than 25 seconds was ended just before it was ready, each time it was asked for.
 - **A library is opened again only once the engine that had it has closed it.** When a chat let go of its private engine and opened the same photo library in the shared one straight away, both could have it for a few seconds, which could spoil its catalog or make opening it fail for everyone.
 - **A server that stops delivers what it had answered.** A big answer, such as an image, that a chat was still reading when the app's server was restarted or stopped by itself could be cut in the middle.
+- **An engine that doesn't start always says why.** When an engine exited as soon as it started, the hub could report it before it had read the engine's last lines: "The engine exited (code 3)", without the reason or with an earlier line in its place. The reason is waited for now.
 
 ## 1.2.2
 

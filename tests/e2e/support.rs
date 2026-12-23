@@ -411,6 +411,12 @@ impl TestHub {
         fs::write(self.record.with_extension("refuse"), "").expect("the stand-in engine can be told not to start");
     }
 
+    /// Has the engine refuse to start from now on, saying many other things before why.
+    pub fn refuse_engine_starts_at_length(&self) {
+        let lines: String = (1..=400).map(|n| format!("fake-engine: thing {n}\n")).collect();
+        fs::write(self.record.with_extension("refuse"), lines).expect("the stand-in engine can be told not to start");
+    }
+
     /// Has the engines started from now on keep running when their desktop app goes away, as
     /// FigCraft's tool does, and reach it again on each call.
     pub fn engines_outlive_their_app(&self) {

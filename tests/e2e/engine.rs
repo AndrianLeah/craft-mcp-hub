@@ -13,7 +13,7 @@
 //! Every answer says which id the engine saw, its process id and the library it has open.
 //!
 //! While a file named like its record with the extension `refuse` exists, it won't start: it says
-//! so and exits with code 3. With one named `child`, it starts a program of its own that sleeps
+//! so, after what the file holds, and exits with code 3. With one named `child`, it starts a program of its own that sleeps
 //! until it is ended (this test program again, with `SLEEP_VAR` set), as an engine may start
 //! helpers, and writes it down as `{"child": pid, "of": its own pid}`. With one named `deaf`, it
 //! doesn't exit when its input closes, as an engine that hangs wouldn't. With one named `mute`, it
@@ -46,7 +46,7 @@
 //! `agent_folders` too.
 
 use serde_json::{json, Value};
-use std::fs::OpenOptions;
+use std::fs::{self, OpenOptions};
 use std::io::{BufRead, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
@@ -138,8 +138,8 @@ pub fn run(record: PathBuf) -> ExitCode {
             }
         }
     }
-    if record.with_extension("refuse").exists() {
-        eprintln!("fake-engine: told not to start");
+    if let Ok(first) = fs::read_to_string(record.with_extension("refuse")) {
+        eprintln!("{first}fake-engine: told not to start");
         return ExitCode::from(3);
     }
     let library = value_of(&args, "--library").map(str::to_string);

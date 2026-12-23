@@ -352,7 +352,9 @@ impl Workspace {
         });
 
         let shared = self.clone();
+        let (reading, all_read) = mpsc::channel::<()>();
         thread::spawn(move || {
+            let _reading = reading;
             let mut stderr = BufReader::new(stderr);
             while let Some(line) = read_line(&mut stderr) {
                 if line.trim().is_empty() {
@@ -409,6 +411,8 @@ impl Workspace {
         if let Some(why) = lock(&self.exit_note).take() {
             return Run { why, was_ready, reopening };
         }
+        // Why it ended is the last thing it said, which may still be on its way.
+        let _ = all_read.recv_timeout(LAST_LINES);
         let tail: Vec<String> = lock(&self.engine).stderr_tail.iter().rev().take(2).rev().cloned().collect();
         let code = code.map_or("unknown".to_string(), |c| c.to_string());
         let why = if tail.is_empty() { format!("The engine exited (code {code})") } else { format!("The engine exited (code {code}): {}", tail.join(" ")) };

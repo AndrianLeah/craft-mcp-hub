@@ -21,6 +21,7 @@ pub const ALL: &[Test] = &[
     ("a_library_opened_elsewhere_meanwhile_does_not_keep_chats_out", a_library_opened_elsewhere_meanwhile_does_not_keep_chats_out),
     ("an_engine_has_time_to_finish_when_its_library_changes", an_engine_has_time_to_finish_when_its_library_changes),
     ("a_request_made_as_the_engine_exits_waits_for_the_next_one", a_request_made_as_the_engine_exits_waits_for_the_next_one),
+    ("an_engine_that_ends_at_once_is_reported_with_its_reason", an_engine_that_ends_at_once_is_reported_with_its_reason),
     ("an_updated_engine_is_started_once_no_session_is_connected", an_updated_engine_is_started_once_no_session_is_connected),
     ("an_engine_started_since_the_update_is_left_running", an_engine_started_since_the_update_is_left_running),
     ("a_session_back_on_the_same_server_has_lost_nothing", a_session_back_on_the_same_server_has_lost_nothing),
@@ -399,6 +400,16 @@ fn an_engine_started_since_the_update_is_left_running() {
     thread::sleep(Duration::from_millis(700));
     assert_eq!(hub.status(port).expect("the server answers")["engine"]["restarts"], 0);
     assert_eq!(hub.engine_starts().len(), starts);
+}
+
+/// Why it ended is the last thing an engine says, and it may still be on its way when the engine
+/// has already exited.
+fn an_engine_that_ends_at_once_is_reported_with_its_reason() {
+    let hub = TestHub::new("an_engine_that_ends_at_once_is_reported_with_its_reason");
+    hub.add_app("fake");
+    hub.refuse_engine_starts_at_length();
+    let said = hub.run_failing(&["restart", "fake"]);
+    assert!(said.contains("The engine exited (code 3): fake-engine: thing 400 fake-engine: told not to start"), "{said}");
 }
 
 /// A connection that was lost, and the server that had it goes on: its session's documents are
