@@ -397,7 +397,7 @@ fn rows(made: &[Made], absent: &[&str]) -> Vec<Row> {
             saved.live = Some(LiveConfig { port: app.port, control });
         }
     }
-    let hub = Hub { config, catalog: catalog::load() };
+    let hub = Hub::made_up(config, catalog::load());
     let mut rows: Vec<Row> = made
         .iter()
         .filter_map(|made| {
@@ -421,14 +421,15 @@ fn rows(made: &[Made], absent: &[&str]) -> Vec<Row> {
                 state.status = Some(status(&app.id, made));
             }
             let live_set_up = made.live.is_none() && hub.config.apps.get(made.id).is_some_and(|saved| saved.live.is_some());
-            Some(Row { app, state, free_port: made.free_port, live_set_up })
+            let can_go_live = app.can_go_live();
+            Some(Row { app, state, free_port: made.free_port, live_set_up, can_go_live })
         })
         .collect();
-    let plain = Hub { config: Config::default(), catalog: catalog::load() };
+    let plain = Hub::made_up(Config::default(), catalog::load());
     for id in absent {
         if let Some(mut app) = plain.app(id) {
             (app.cli, app.fetchable, app.configured) = (None, false, false);
-            rows.push(Row { app, state: state(StateKind::NotInstalled), free_port: None, live_set_up: false });
+            rows.push(Row { app, state: state(StateKind::NotInstalled), free_port: None, live_set_up: false, can_go_live: false });
         }
     }
     rows

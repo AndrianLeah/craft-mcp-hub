@@ -338,6 +338,23 @@ pub(crate) fn alone_with(path: &str, env: &[(&str, &std::ffi::OsStr)], check: im
 
 const WIDTHS: [f32; 5] = [480.0, 640.0, 860.0, 1000.0, 1400.0];
 
+/// A made-up scene starts no program and saves nothing: drawn in a hub folder of its own, it
+/// leaves the folder empty. (Asking an app's tool what it can do does both.)
+#[test]
+fn the_scenes_run_and_save_nothing() {
+    let home = std::env::temp_dir().join(format!("crafthub-scenes-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    alone_with("ui_tests::the_scenes_run_and_save_nothing", &[("CRAFTHUB_HOME", home.as_os_str())], || {
+        for scene in ["main", "details", "many-details", "uninstalled"] {
+            Driver::new(scene, 860.0, 700.0).frames(3);
+        }
+        let left: Vec<_> = std::fs::read_dir(crafthub::paths::hub_home()).unwrap().flatten().map(|entry| entry.file_name()).collect();
+        assert!(left.is_empty(), "{left:?}");
+    });
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 // ---------------------------------------------------------------- how it looks, everywhere
 
 /// Every scene of the panel at every width from the narrowest: nothing covers anything else,

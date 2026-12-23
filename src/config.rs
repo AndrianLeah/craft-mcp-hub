@@ -231,7 +231,7 @@ impl Drop for Lock {
 /// Takes the settings' lock, waiting up to 10 seconds for whoever holds it. A lock older than 30
 /// seconds was left by a program that ended without letting it go, and is taken over.
 pub fn lock() -> Result<Lock, String> {
-    lock_file(&paths::config_file().with_extension("toml.lock"))
+    lock_file(&paths::config_lock())
 }
 
 fn lock_file(file: &std::path::Path) -> Result<Lock, String> {

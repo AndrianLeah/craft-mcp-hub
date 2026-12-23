@@ -3,6 +3,8 @@
 ## Unreleased
 
 - **The way back to your settings from before the hub.** The copies kept before an AI client's settings file is changed were named by the second, so turning several apps on in a client left only a copy that already had some of them in it, and after a few more changes the file as it was before the hub was gone. Each copy now has a name of its own, several apps make one change, and the newest copy from before the hub is always kept. A file that can't be copied isn't changed.
+- **Details opens at once.** The first time it was opened in a day, and after an app's update, the panel ran each app's tool to see whether it works in the app's window, and stood still meanwhile. It does that in the background now.
+- **Uninstalling leaves nothing behind.** `~/.crafthub/tool-help.json`, new in 1.2.0, was missing from what the uninstaller deletes, so the hub's folder stayed.
 
 ## 1.2.2
 

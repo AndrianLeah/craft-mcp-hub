@@ -8,6 +8,7 @@ use crate::control::{self, CheckOk, Probe, Status};
 use crate::profiles::{self, LiveProfile, Profile};
 use crate::{agent_link, discover, fetch, paths, proc, timefmt, VERSION};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -41,6 +42,8 @@ pub struct App {
     /// where the ArtCraft launcher installs only the desktop app).
     pub fetchable: bool,
     pub profile: Profile,
+    /// Whether the tool has the agent link, once asked (see [`App::agent_link`]).
+    agent_link: OnceLock<bool>,
     /// The port of the app's server: the configured one, else the default it would get.
     pub port: u16,
     /// Whether the app has been added to the hub.
@@ -128,6 +131,16 @@ impl App {
             && self.live.as_ref().is_none_or(|live| if live.window.is_some() { self.profile.root_required } else { live.attach.roots })
     }
 
+    /// [`App::can_go_live`] as far as it is known without running the app's tool; `None` when its
+    /// help has to be read first (see [`read_tools`]).
+    pub fn known_to_go_live(&self) -> Option<bool> {
+        if self.live.is_some() || self.profile.live.is_some() || !self.installed() {
+            return Some(self.live.is_none() && self.profile.live.is_some());
+        }
+        let known = self.agent_link.get().copied().or_else(|| profiles::known_agent_link(self.cli.as_deref()?))?;
+        Some(*self.agent_link.get_or_init(|| known))
+    }
+
     /// The app whose settings this server uses: the app itself, or the one this is the live server of.
     pub fn base_id(&self) -> &str {
         self.live.as_ref().map_or(&self.id, |live| &live.base)
@@ -138,9 +151,16 @@ impl App {
         self.live.is_none() && self.drives_window()
     }
 
+    /// Whether the tool has the agent link (see [`profiles::agent_link`]): its plain `mcp` works in
+    /// the app's open window. Asked once for each app listed, and the first time for a version of
+    /// the tool it runs it, which can take seconds: not for a window's drawing thread.
+    pub fn agent_link(&self) -> bool {
+        *self.agent_link.get_or_init(|| self.cli.as_deref().is_some_and(profiles::agent_link))
+    }
+
     /// Whether the app's tool can drive its open window: with the agent link, or the profile's way.
     pub fn drives_window(&self) -> bool {
-        self.profile.live.is_some() || self.cli.as_deref().is_some_and(profiles::agent_link)
+        self.profile.live.is_some() || self.agent_link()
     }
 
     /// The files the engine may use: `None` for an engine that can't be confined.
@@ -240,7 +260,7 @@ impl App {
         command.extend(self.profile.args.iter().cloned());
         // A tool with the agent link would send the calls to the app's open window, or open it,
         // once the person lets agents use the app: this server's engine is the windowless one.
-        if !self.profile.args.iter().any(|arg| arg == profiles::HEADLESS) && profiles::agent_link(cli) {
+        if self.agent_link() && !self.profile.args.iter().any(|arg| arg == profiles::HEADLESS) {
             command.push(profiles::HEADLESS.to_string());
         }
         command.extend(self.root_args());
@@ -298,11 +318,19 @@ fn color_for(id: &str) -> [u8; 3] {
 pub struct Hub {
     pub config: Config,
     pub catalog: Catalog,
+    /// Whether the apps' tools may be run, to read what their help says they can do.
+    runs_tools: bool,
 }
 
 impl Hub {
     pub fn load() -> Hub {
-        Hub { config: Config::load(), catalog: catalog::load() }
+        Hub { config: Config::load(), catalog: catalog::load(), runs_tools: true }
+    }
+
+    /// The hub as these settings and catalog make it, running none of the apps' tools: for made-up
+    /// apps, in the panel's scenes and in tests.
+    pub fn made_up(config: Config, catalog: Catalog) -> Hub {
+        Hub { config, catalog, runs_tools: false }
     }
 
     fn resolve(&self, id: &str) -> Option<App> {
@@ -315,9 +343,14 @@ impl Hub {
     /// An app's live server: there is one for every app whose tool can attach to its desktop app;
     /// it is configured once its ports have been given.
     fn resolve_live(&self, base: &str) -> Option<App> {
-        let app = self.resolve_app(base)?;
+        self.live_of(self.resolve_app(base)?)
+    }
+
+    /// The live server of this app.
+    fn live_of(&self, app: App) -> Option<App> {
+        let base = app.id.as_str();
         // A tool with the agent link drives the app's window, whatever its profile says.
-        let window = app.cli.as_deref().filter(|cli| profiles::agent_link(cli)).map(|_| agent_link::settings_dirs(&app.name, base));
+        let window = app.agent_link().then(|| agent_link::settings_dirs(&app.name, base));
         let attach = match app.profile.live.clone() {
             Some(attach) => attach,
             None if window.is_some() => LiveProfile::default(),
@@ -386,6 +419,7 @@ impl Hub {
             fetchable,
             port: saved.map(|s| s.port).or(profile.port).unwrap_or(0),
             profile,
+            agent_link: if self.runs_tools { OnceLock::new() } else { OnceLock::from(false) },
             configured: saved.is_some(),
             idle_stop: self.config.idle_stop(id),
             quiet_stop: self.config.quiet_stop(id),
@@ -410,11 +444,21 @@ impl Hub {
             .filter_map(|id| self.resolve_app(id))
             .flat_map(|app| {
                 let set_up = self.config.apps.get(&app.id).is_some_and(|saved| saved.live.is_some());
-                let live = if set_up { self.resolve_live(&app.id) } else { None };
+                let live = if set_up { self.live_of(app.clone()) } else { None };
                 std::iter::once(app).chain(live)
             })
             .collect()
     }
+}
+
+/// Asks these apps' tools for the agent link, side by side: the ones whose help hasn't been read
+/// yet are run for it. Asking an app after this is free.
+pub fn read_tools(apps: &[App]) {
+    thread::scope(|scope| {
+        for app in apps.iter().filter(|app| app.agent_link.get().is_none()) {
+            scope.spawn(|| app.agent_link());
+        }
+    });
 }
 
 fn cli_exists(cli: &[String]) -> bool {
@@ -488,6 +532,7 @@ mod tests {
             cli: Some(vec![format!("{id}-cli")]),
             fetchable: false,
             profile: profiles::builtin(id).unwrap().clone(),
+            agent_link: OnceLock::from(false),
             port: 7801,
             configured: true,
             idle_stop: None,
@@ -537,13 +582,33 @@ mod tests {
             assert!(vectorcraft.given_roots().is_empty());
         }
         // An engine that takes one folder gets the first.
-        let wordcraft = app_with("wordcraft", two_folders());
+        let mut wordcraft = app_with("wordcraft", two_folders());
         assert_eq!(wordcraft.engine_command().unwrap(), ["wordcraft-cli", "mcp", "--automation-read-root", "/photos", "--automation-write-root", "/photos"]);
+        // A tool with the agent link is told to stay out of the app's window, once.
+        (wordcraft.agent_link, vectorcraft.agent_link) = (OnceLock::from(true), OnceLock::from(true));
+        assert_eq!(wordcraft.engine_command().unwrap()[..3], ["wordcraft-cli", "mcp", "--headless"]);
+        assert_eq!(vectorcraft.engine_command().unwrap(), ["vectorcraft-cli", "mcp", "--headless"]);
         assert_eq!(wordcraft.files().unwrap().describe(), "only /photos");
         // An engine with no such option is left alone.
         let gridcraft = app_with("gridcraft", two_folders());
         assert_eq!(gridcraft.files(), None);
         assert_eq!(gridcraft.engine_command().unwrap(), ["gridcraft-cli", "mcp"]);
+    }
+
+    /// The panel draws an app it hasn't asked yet without running its tool.
+    #[test]
+    fn an_app_not_asked_yet_doesnt_say_whether_it_can_go_live() {
+        let mut gridcraft = app_with("gridcraft", None);
+        gridcraft.agent_link = OnceLock::new();
+        assert_eq!(gridcraft.known_to_go_live(), None);
+        gridcraft.agent_link = OnceLock::from(true);
+        assert_eq!((gridcraft.known_to_go_live(), gridcraft.can_go_live()), (Some(true), true));
+        // What the profile says needs no asking, nor does an app that isn't installed.
+        let mut figcraft = app_with("figcraft", None);
+        figcraft.agent_link = OnceLock::new();
+        assert_eq!(figcraft.known_to_go_live(), Some(true));
+        gridcraft.cli = None;
+        assert_eq!(gridcraft.known_to_go_live(), Some(false));
     }
 
     #[test]
@@ -588,7 +653,7 @@ root_required = false
         )
         .unwrap();
         let empty = || Catalog { apps: Vec::new(), source: String::new(), signed: false, skipped: Vec::new() };
-        let hub = Hub { config, catalog: empty() };
+        let hub = Hub::made_up(config, empty());
         let texturecraft = hub.resolve_app("texturecraft").unwrap();
         assert_eq!(&texturecraft.profile, profiles::builtin("texturecraft").unwrap());
         // A custom app keeps what was saved.
@@ -601,7 +666,7 @@ custom = true
         )
         .unwrap();
         config.apps.get_mut("texturecraft").unwrap().cli = vec!["texturecraft-cli".into()];
-        let hub = Hub { config, catalog: empty() };
+        let hub = Hub::made_up(config, empty());
         assert_eq!(hub.resolve_app("texturecraft").unwrap().profile.args, ["mcp", "--old"]);
     }
 

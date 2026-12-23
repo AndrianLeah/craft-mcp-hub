@@ -619,7 +619,7 @@ impl Panel {
         let on = state.is_on();
         let custom = app.origin == Origin::Custom;
         let live = app.live.is_some();
-        let can_go_live = app.can_go_live() && app.configured && app.installed() && !row.live_set_up;
+        let can_go_live = row.can_go_live && app.configured && app.installed() && !row.live_set_up;
         more_menu(ui, id, &more, |ui| {
             match state.kind {
                 StateKind::New => {

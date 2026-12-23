@@ -15,23 +15,6 @@ use crate::{clients, linuxapp, macapp, paths};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// What the hub keeps in its folder.
-const HUB_FILES: [&str; 14] = [
-    "config.toml",
-    "config.toml.lock",
-    "token",
-    "token.replacing",
-    "token.new",
-    "logs",
-    "backup",
-    "catalog.toml",
-    "catalog.toml.sig",
-    "tools",
-    "bin",
-    "update-check.json",
-    "live",
-    "run",
-];
 const PROGRAMS: [&str; 2] = ["crafthub", "crafthub-panel"];
 
 /// The folder the install script puts the programs in on macOS and Linux.
@@ -61,7 +44,7 @@ fn start_menu_shortcut() -> Option<PathBuf> {
 
 /// Whether the hub's folder holds anything the hub put there.
 fn hub_files_present(home: &Path) -> bool {
-    HUB_FILES.iter().any(|name| fs::symlink_metadata(home.join(name)).is_ok())
+    paths::HUB_FILES.iter().any(|name| fs::symlink_metadata(home.join(name)).is_ok())
 }
 
 /// What uninstalling would do, one line each, for people to read before they agree.
@@ -109,7 +92,7 @@ pub fn summary() -> Summary {
         || !linuxapp::installed_files().is_empty()
         || !installed_programs().is_empty()
         || start_menu_shortcut().is_some()
-        || (cfg!(windows) && paths::hub_home().join("bin").exists());
+        || (cfg!(windows) && paths::bin_dir().exists());
     Summary { apps, clients: clients::enabled(&config).iter().map(|client| client.name).collect(), programs, data: hub_files_present(&paths::hub_home()) }
 }
 
@@ -171,7 +154,7 @@ pub fn run_with(mut progress: impl FnMut(Stage)) -> Vec<(Stage, String, Result<(
     let home = paths::hub_home();
     if hub_files_present(&home) {
         let mut outcome = Ok(());
-        for name in HUB_FILES {
+        for name in paths::HUB_FILES {
             let path = home.join(name);
             // On Windows the program running this is in `bin`, and a running program can't be
             // deleted: what is left is said below.
@@ -186,7 +169,7 @@ pub fn run_with(mut progress: impl FnMut(Stage)) -> Vec<(Stage, String, Result<(
             }
         }
         // Languages the person added are theirs; an empty folder for them isn't.
-        let _ = fs::remove_dir(home.join("lang"));
+        let _ = fs::remove_dir(paths::lang_dir());
         // Half-written files a crash left behind.
         for entry in fs::read_dir(&home).into_iter().flatten().flatten() {
             if entry.file_name().to_string_lossy().contains(".crafthub-tmp-") {
@@ -211,7 +194,7 @@ pub fn run_with(mut progress: impl FnMut(Stage)) -> Vec<(Stage, String, Result<(
 
 /// What is left to do by hand after `run`, if anything.
 pub fn left_over() -> Option<String> {
-    let bin = paths::hub_home().join("bin");
+    let bin = paths::bin_dir();
     (cfg!(windows) && bin.exists()).then(|| {
         format!(
             "Delete {} once this window is closed, and take it out of your PATH (Settings → \"Edit environment variables for your account\").",

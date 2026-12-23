@@ -48,9 +48,11 @@ pub(super) fn refresh(shared: &Mutex<Shared>) {
             let state = hub::state(&app, &registered);
             let free_port = (state.kind == StateKind::PortBusy).then(|| hub::free_port(&hub.config, None));
             let live_set_up = hub.config.apps.get(&app.id).is_some_and(|saved| saved.live.is_some());
-            Row { app, state, free_port, live_set_up }
+            let can_go_live = app.known_to_go_live().unwrap_or(false);
+            Row { app, state, free_port, live_set_up, can_go_live }
         })
         .collect();
+    let to_ask: Vec<App> = rows.iter().filter(|row| row.app.known_to_go_live().is_none()).map(|row| row.app.clone()).collect();
     let enabled: Vec<&str> = registered.clients().map(|client| client.id).collect();
     let client_rows: Vec<ClientRow> = clients::all()
         .iter()
@@ -63,11 +65,21 @@ pub(super) fn refresh(shared: &Mutex<Shared>) {
             file: home_as_tilde(&client.settings_file()),
         })
         .collect();
-    let mut shared = lock(shared);
-    shared.rows = rows;
-    shared.clients = client_rows;
-    shared.app_folders = hub.config.app_folders.clone();
-    shared.loaded = true;
+    {
+        let mut shared = lock(shared);
+        shared.rows = rows;
+        shared.clients = client_rows;
+        shared.app_folders = hub.config.app_folders.clone();
+        shared.loaded = true;
+    }
+    // The tools whose help hasn't been read yet (once for each version) are run for it here, with
+    // the apps already on the screen: one that hangs takes its time limit.
+    if !to_ask.is_empty() {
+        hub::read_tools(&to_ask);
+        for row in &mut lock(shared).rows {
+            row.can_go_live = row.app.known_to_go_live().unwrap_or(false);
+        }
+    }
 }
 
 pub(super) fn worker(shared: Arc<Mutex<Shared>>, jobs: Receiver<Job>, ctx: egui::Context) {
@@ -529,7 +541,7 @@ mod tests {
     #[test]
     fn the_folders_to_look_in_are_kept_and_what_they_hold_said() {
         in_a_scratch_hub("the_folders_to_look_in_are_kept_and_what_they_hold_said", || {
-            let empty = paths::hub_home().join("portable apps");
+            let empty = paths::config_file().with_file_name("portable apps");
             std::fs::create_dir_all(&empty).unwrap();
             let shared = Mutex::new(Shared::default());
             done(Job::SetAppFolders(vec![empty.to_string_lossy().into_owned()]), &shared);

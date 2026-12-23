@@ -145,14 +145,10 @@ const HELP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 /// Whether the tool has the Craft suite's agent link (December 2026): its plain `mcp` sends each
 /// call to the app's open window while the person lets agents use the app, and works without a
 /// window otherwise; `--headless` keeps it there. Its help names `--when-closed` and `--headless`.
-/// The help is read once per version of the tool.
+/// The help is read once per version of the tool, which can take a while: see [`known_agent_link`].
 pub fn agent_link(cli: &[String]) -> bool {
     let Some((program, prefix)) = cli.split_first() else { return false };
-    // A program given by its name alone (`flatpak`) is the one on PATH.
-    let stamp = crate::paths::file_stamp(Path::new(program)).or_else(|| crate::paths::find_in_path(program).and_then(|found| crate::paths::file_stamp(&found)));
-    let key = cli.join(" ");
-    let cache = help_cache::file();
-    if let Some(known) = stamp.and_then(|stamp| help_cache::get(&cache, &key, stamp)) {
+    if let Some(known) = known_agent_link(cli) {
         return known;
     }
     let help = |extra: &[&str]| {
@@ -169,10 +165,21 @@ pub fn agent_link(cli: &[String]) -> bool {
     };
     // A help that couldn't be read (a tool that hangs or crashes) is asked again a few minutes later
     // rather than taken for an old tool for a day, and isn't run on every listing meanwhile.
-    if let Some(stamp) = stamp {
-        help_cache::put(&cache, &key, stamp, linked, !read);
+    if let Some(stamp) = stamp_of(program) {
+        help_cache::put(&crate::paths::tool_help_file(), &cli.join(" "), stamp, linked, !read);
     }
     linked
+}
+
+/// What [`agent_link`] found for this version of the tool, without running it; `None` when its
+/// help is still to be read.
+pub fn known_agent_link(cli: &[String]) -> Option<bool> {
+    help_cache::get(&crate::paths::tool_help_file(), &cli.join(" "), stamp_of(cli.first()?)?)
+}
+
+/// The stamp of a tool's program; one given by its name alone (`flatpak`) is the one on PATH.
+fn stamp_of(program: &str) -> Option<crate::paths::FileStamp> {
+    crate::paths::file_stamp(Path::new(program)).or_else(|| crate::paths::file_stamp(&crate::paths::find_in_path(program)?))
 }
 
 fn names_agent_link(help: &str) -> bool {
@@ -185,13 +192,17 @@ fn names_agent_link(help: &str) -> bool {
 /// be read after ten minutes.
 mod help_cache {
     use crate::paths::{self, FileStamp};
+    use crate::sync;
     use serde::{Deserialize, Serialize};
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     const MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
     const UNREAD_MAX_AGE: Duration = Duration::from_secs(10 * 60);
+    /// Answers about tools that are gone (an app uninstalled, or moved) leave the file after this.
+    const FORGOTTEN_AFTER: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
     #[derive(Serialize, Deserialize)]
     pub(super) struct Entry {
@@ -204,21 +215,27 @@ mod help_cache {
         pub(super) unread: bool,
     }
 
-    pub(super) fn file() -> PathBuf {
-        paths::hub_home().join("tool-help.json")
-    }
-
     fn since_epoch(time: SystemTime) -> Duration {
         time.duration_since(UNIX_EPOCH).unwrap_or_default()
     }
 
-    pub(super) fn load(file: &Path) -> BTreeMap<String, Entry> {
+    type Entries = BTreeMap<String, Entry>;
+
+    /// The answers as they were last read or written, with the file's stamp then: the panel asks
+    /// about every app, every other second. One that couldn't be written is remembered here.
+    static READ: Mutex<Option<(PathBuf, Option<FileStamp>, Entries)>> = Mutex::new(None);
+
+    pub(super) fn load(file: &Path) -> Entries {
         std::fs::read_to_string(file).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
     }
 
     pub(super) fn get(file: &Path, key: &str, (modified, len): FileStamp) -> Option<bool> {
-        let entries = load(file);
-        let entry = entries.get(key)?;
+        let now = paths::file_stamp(file);
+        let mut read = sync::lock(&READ);
+        if !read.as_ref().is_some_and(|(path, stamp, _)| path == file && *stamp == now) {
+            *read = Some((file.to_path_buf(), now, load(file)));
+        }
+        let entry = read.as_ref()?.2.get(key)?;
         let modified = since_epoch(modified);
         let max_age = if entry.unread { UNREAD_MAX_AGE } else { MAX_AGE };
         let fresh = since_epoch(SystemTime::now()).as_secs().saturating_sub(entry.checked) < max_age.as_secs();
@@ -226,14 +243,21 @@ mod help_cache {
     }
 
     pub(super) fn put(file: &Path, key: &str, (modified, len): FileStamp, agent_link: bool, unread: bool) {
-        let mut entries = load(file);
+        // One answer at a time: several tools' helps are read at once.
+        let mut read = sync::lock(&READ);
+        let mut entries = match read.take() {
+            Some((path, stamp, entries)) if path == file && stamp == paths::file_stamp(file) => entries,
+            _ => load(file),
+        };
         let modified = since_epoch(modified);
         let checked = since_epoch(SystemTime::now()).as_secs();
+        entries.retain(|_, entry| checked.saturating_sub(entry.checked) < FORGOTTEN_AFTER.as_secs());
         entries.insert(key.to_string(), Entry { modified: (modified.as_secs(), modified.subsec_nanos()), len, checked, agent_link, unread });
         if let Ok(text) = serde_json::to_string_pretty(&entries) {
             // Only a cache: an answer that can't be kept is worked out again next time.
             let _ = crate::files::write_atomic(file, text.as_bytes());
         }
+        *read = Some((file.to_path_buf(), paths::file_stamp(file), entries));
     }
 }
 

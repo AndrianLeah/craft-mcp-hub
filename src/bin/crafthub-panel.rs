@@ -70,6 +70,9 @@ struct Row {
     free_port: Option<u16>,
     /// The app's live server has been set up: it has a row of its own.
     live_set_up: bool,
+    /// The app's tool can drive its open window. Kept here because finding out may run the tool,
+    /// which the worker does.
+    can_go_live: bool,
 }
 
 /// What a check found: a few words for the row, and the whole answer for its tooltip.

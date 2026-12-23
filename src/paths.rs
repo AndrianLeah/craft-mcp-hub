@@ -65,35 +65,92 @@ pub fn hub_home() -> PathBuf {
     }
 }
 
+/// The name of everything the hub keeps in its folder: what uninstalling deletes there. Each has
+/// its path from a function below; the ones beside another (a lock, a signature, a file being
+/// written) are listed too. The languages people add (`lang`) are theirs.
+pub const HUB_FILES: [&str; 15] = [
+    "config.toml",
+    "config.toml.lock",
+    "token",
+    "token.replacing",
+    "token.new",
+    "logs",
+    "backup",
+    "catalog.toml",
+    "catalog.toml.sig",
+    "tools",
+    "bin",
+    "update-check.json",
+    "tool-help.json",
+    "live",
+    "run",
+];
+
+/// One of the hub's own files, by its name in [`HUB_FILES`].
+fn own(name: &str) -> PathBuf {
+    debug_assert!(HUB_FILES.contains(&name), "{name} isn't in HUB_FILES, so uninstalling would leave it behind");
+    hub_home().join(name)
+}
+
 pub fn config_file() -> PathBuf {
-    hub_home().join("config.toml")
+    own("config.toml")
+}
+
+/// The settings' lock (see `config::lock`).
+pub fn config_lock() -> PathBuf {
+    own("config.toml.lock")
 }
 
 pub fn token_file() -> PathBuf {
-    hub_home().join("token")
+    own("token")
 }
 
 pub fn log_dir() -> PathBuf {
-    hub_home().join("logs")
+    own("logs")
 }
 
 pub fn backup_dir() -> PathBuf {
-    hub_home().join("backup")
+    own("backup")
 }
 
 pub fn catalog_cache() -> PathBuf {
-    hub_home().join("catalog.toml")
+    own("catalog.toml")
 }
 
 /// What the live servers keep: the tools each desktop app had last time, and control tokens.
 pub fn live_dir() -> PathBuf {
-    hub_home().join("live")
+    own("live")
 }
 
 /// Where the hub keeps the command-line tools it downloaded itself, one folder per app. On macOS
 /// the ArtCraft launcher installs only the desktop app, so the hub fetches the tool that goes with it.
 pub fn tools_dir() -> PathBuf {
-    hub_home().join("tools")
+    own("tools")
+}
+
+/// Where the Windows install script puts the hub's programs.
+pub fn bin_dir() -> PathBuf {
+    own("bin")
+}
+
+/// What the servers note about themselves for the next one of their app.
+pub fn run_dir() -> PathBuf {
+    own("run")
+}
+
+/// What each tool's help said (see `profiles::agent_link`).
+pub fn tool_help_file() -> PathBuf {
+    own("tool-help.json")
+}
+
+/// When GitHub was last asked for a newer hub, and what it answered.
+pub fn update_check_file() -> PathBuf {
+    own("update-check.json")
+}
+
+/// Language files people put there for the panel. Theirs: uninstalling keeps them.
+pub fn lang_dir() -> PathBuf {
+    hub_home().join("lang")
 }
 
 fn env_dir(var: &str) -> Option<PathBuf> {
@@ -262,6 +319,26 @@ pub fn same_path(a: &str, b: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A file written into the hub's folder without a function here would be missing from
+    /// [`HUB_FILES`], and stay behind when the hub is uninstalled.
+    #[test]
+    fn only_this_file_names_what_is_in_the_hubs_folder() {
+        fn sources(dir: &Path, found: &mut Vec<PathBuf>) {
+            for entry in std::fs::read_dir(dir).expect("a source folder").flatten().map(|entry| entry.path()) {
+                if entry.is_dir() {
+                    sources(&entry, found);
+                } else if entry.extension().is_some_and(|ext| ext == "rs") && !entry.ends_with("paths.rs") {
+                    found.push(entry);
+                }
+            }
+        }
+        let mut files = Vec::new();
+        sources(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+        assert!(files.len() > 30, "{files:?}");
+        let naming: Vec<_> = files.iter().filter(|file| std::fs::read_to_string(file).unwrap().contains("hub_home().join(")).collect();
+        assert!(naming.is_empty(), "give these files' paths a function in src/paths.rs: {naming:?}");
+    }
 
     #[test]
     fn a_library_is_inside_a_folder_only_when_it_is_in_it() {

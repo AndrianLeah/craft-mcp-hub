@@ -68,7 +68,7 @@ static CURRENT: RwLock<Option<Catalog>> = RwLock::new(None);
 
 /// The folder where people put language files of their own: `<code>.toml`.
 pub fn folder() -> PathBuf {
-    paths::hub_home().join("lang")
+    paths::lang_dir()
 }
 
 fn read(code: &str) -> Option<File> {

@@ -19,7 +19,7 @@ mod unix {
     static FILE: Mutex<()> = Mutex::new(());
 
     fn file(app: &str) -> PathBuf {
-        paths::hub_home().join("run").join(format!("{app}.engines"))
+        paths::run_dir().join(format!("{app}.engines"))
     }
 
     /// The engines noted, as (process id, program).

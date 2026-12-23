@@ -29,10 +29,6 @@ struct Checked {
     latest: String,
 }
 
-fn cache_file() -> std::path::PathBuf {
-    paths::hub_home().join("update-check.json")
-}
-
 /// Whether the check is turned off (`CRAFTHUB_NO_UPDATE_CHECK` set to anything but empty or `0`).
 pub fn disabled() -> bool {
     std::env::var("CRAFTHUB_NO_UPDATE_CHECK").is_ok_and(|v| !v.is_empty() && v != "0")
@@ -85,7 +81,7 @@ fn newer_than_this(latest: &str) -> Option<Newer> {
 }
 
 fn read_cache() -> Option<Checked> {
-    serde_json::from_str(&fs::read_to_string(cache_file()).ok()?).ok()
+    serde_json::from_str(&fs::read_to_string(paths::update_check_file()).ok()?).ok()
 }
 
 /// A newer release, asking GitHub when the last answer is more than a day old (or always, with
@@ -102,7 +98,7 @@ pub fn newer(now: bool) -> Result<Option<Newer>, String> {
             // Kept only where the hub already has its folder: a check alone doesn't create it.
             if paths::hub_home().is_dir() {
                 let checked = serde_json::to_string(&Checked { at: timefmt::now_secs(), latest: latest.clone() }).unwrap_or_default();
-                let _ = files::write_atomic(&cache_file(), checked.as_bytes());
+                let _ = files::write_atomic(&paths::update_check_file(), checked.as_bytes());
             }
             latest
         }

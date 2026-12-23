@@ -167,7 +167,7 @@ const SESSION_QUEUE: usize = 1024;
 
 /// The file that keeps the number of the app's last private workspace, across its servers.
 fn workspace_counter(app: &str) -> PathBuf {
-    crate::paths::hub_home().join("run").join(format!("{app}.workspace"))
+    crate::paths::run_dir().join(format!("{app}.workspace"))
 }
 
 fn last_workspace(app: &str) -> u64 {

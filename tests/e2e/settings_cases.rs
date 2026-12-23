@@ -690,9 +690,8 @@ fn uninstall_takes_out_what_the_hub_put_there_and_nothing_else() {
     assert!(said.contains(&format!("The hub's files deleted from {} (other files in it were kept)", hub.home.display())), "{said}");
     assert_eq!(servers_in(&client), json!({}));
     wait_for("the server to stop", || (!port_in_use(port)).then_some(()));
-    for name in ["config.toml", "config.toml.lock", "token", "logs", "backup", "live", "config.toml.crafthub-tmp-1-2"] {
-        assert!(!hub.home.join(name).exists(), "{name} is still there");
-    }
+    let left: Vec<String> = fs::read_dir(&hub.home).unwrap().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(left, ["notes.txt"], "{said}");
     assert_eq!(fs::read_to_string(&notes).unwrap(), "mine");
 
     let said = hub.run(&["uninstall"]);
