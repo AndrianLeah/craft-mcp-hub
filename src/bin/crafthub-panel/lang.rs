@@ -417,7 +417,7 @@ mod tests {
 
     /// The panel's own text: what each `tr!` and `trn!` says, wherever its line breaks.
     fn panel_texts() -> Vec<String> {
-        let sources = sources("src/bin/crafthub-panel", &["ui_tests.rs", "tests.rs", "lang.rs"]);
+        let sources = sources("src/bin/crafthub-panel", &["ui_tests", "tests.rs", "lang.rs"]);
         assert!(sources.len() >= 20, "the panel's files: {}", sources.len());
         let mut texts = Vec::new();
         for source in &sources {
