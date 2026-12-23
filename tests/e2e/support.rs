@@ -2,7 +2,7 @@
 //! run the way a person or an AI client runs it, and waiting with a deadline rather than for a
 //! fixed time.
 
-use crate::common::isolate;
+use crate::common::{install_dir, isolate};
 use crate::engine;
 use crafthub::sync::lock;
 use serde_json::{json, Value};
@@ -987,4 +987,89 @@ pub fn library_at(dir: PathBuf) -> PathBuf {
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("catalog.snap"), "").unwrap();
     dir
+}
+
+/// The text of a tool's answer, read as JSON (the hub's library tools answer that way).
+pub fn text_json(result: &Value) -> Value {
+    let text = result["content"][0]["text"].as_str().unwrap_or_else(|| panic!("no text in {result}"));
+    serde_json::from_str(text).unwrap_or_else(|e| panic!("not JSON ({e}): {text}"))
+}
+
+pub fn pid(value: &Value) -> u64 {
+    value.as_u64().unwrap_or_else(|| panic!("not a process id: {value}"))
+}
+
+/// The process whose id this is, as it is now (see `Process`): taken when the test learns the id,
+/// while it surely is the one meant.
+pub fn seen(value: &Value) -> Process {
+    Process::seen(pid(value))
+}
+
+/// A session's first call while another works in the same app is answered with the one-time
+/// notice; returns it.
+pub fn told_another_is_working(session: &mut Session) -> Value {
+    let told = session.tool("echo", json!({ "text": "anyone here?" }));
+    assert_eq!(told["isError"], true, "{told}");
+    assert!(text(&told).starts_with("Another AI session ("), "{told}");
+    told
+}
+
+/// The stand-in engine's program at `to` too: a hard link, so that it is never a file just written.
+/// On Linux a program can't start while a file it was copied to is still open for writing, and
+/// with every test running at once, another test's new process may hold it open a moment.
+pub fn place_engine(hub: &TestHub, to: &Path) {
+    if fs::hard_link(hub.engine(), to).is_err() {
+        fs::copy(hub.engine(), to).unwrap();
+        thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// Puts the stand-in engine where PdfCraft's tool is installed. ArtCraft's list has the app under
+/// `pdfcraft`, with `printcraft` as the id it had before.
+pub fn install_pdfcraft(hub: &TestHub) -> PathBuf {
+    let program = install_dir(&hub.user, "PdfCraft").join(crafthub::paths::exe_name("pdfcraft-cli"));
+    fs::create_dir_all(program.parent().unwrap()).unwrap();
+    place_engine(hub, &program);
+    program
+}
+
+/// Describes a JSON client to the hub, with its settings file there, and enables it if asked.
+pub fn add_client(hub: &TestHub, id: &str, file: &Path, enable: bool) {
+    fs::create_dir_all(file.parent().expect("a settings file has a folder")).unwrap();
+    hub.run(&["clients", "add", id, "--file", arg(file)]);
+    if enable {
+        hub.run(&["clients", "on", id]);
+    }
+}
+
+pub fn config_file(hub: &TestHub) -> PathBuf {
+    hub.home.join("config.toml")
+}
+
+/// The hub's settings, parsed.
+pub fn settings(hub: &TestHub) -> toml::Table {
+    let text = fs::read_to_string(config_file(hub)).unwrap_or_default();
+    text.parse().unwrap_or_else(|e| panic!("the settings don't parse ({e}): {text}"))
+}
+
+/// An app's settings, parsed.
+pub fn app_settings(hub: &TestHub, id: &str) -> toml::Value {
+    settings(hub).get("apps").and_then(|apps| apps.get(id)).cloned().unwrap_or_else(|| panic!("{id} isn't in the settings"))
+}
+
+/// Whether `command` is the hub's own program, though perhaps by another path (macOS's temporary
+/// folder is behind a link, and Windows may give a short name for it).
+pub fn is_hub_program(hub: &TestHub, command: &str) -> bool {
+    let real = fs::canonicalize(command).ok();
+    real.is_some() && real == fs::canonicalize(hub.program()).ok()
+}
+
+pub fn same_folder(a: &Path, b: &Path) -> bool {
+    let a = fs::canonicalize(a).ok();
+    a.is_some() && a == fs::canonicalize(b).ok()
+}
+
+/// The stand-in engine's program name on this system.
+pub fn engine_name(hub: &TestHub) -> String {
+    hub.engine().file_name().expect("a program has a name").to_string_lossy().into_owned()
 }

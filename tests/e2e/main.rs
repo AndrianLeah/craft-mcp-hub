@@ -12,17 +12,23 @@
 
 #![allow(clippy::disallowed_methods)]
 
+mod app_cases;
 mod bridge_cases;
 mod claude;
+mod client_cases;
 #[path = "../common/mod.rs"]
 mod common;
 mod doctor_cases;
 mod engine;
 mod engine_cases;
+mod install_cases;
+mod lifetime_cases;
+mod live_cases;
 mod scenarios;
 mod session_cases;
 mod settings_cases;
 mod support;
+mod workspace_cases;
 
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -40,7 +46,21 @@ fn main() -> ExitCode {
     if let Some(record) = std::env::var_os(engine::RECORD_VAR) {
         return engine::run(record.into());
     }
-    let all: Vec<scenarios::Test> = [scenarios::ALL, settings_cases::ALL, session_cases::ALL, engine_cases::ALL, bridge_cases::ALL, doctor_cases::ALL].concat();
+    let all: Vec<scenarios::Test> = [
+        scenarios::ALL,
+        live_cases::ALL,
+        workspace_cases::ALL,
+        lifetime_cases::ALL,
+        settings_cases::ALL,
+        app_cases::ALL,
+        client_cases::ALL,
+        install_cases::ALL,
+        session_cases::ALL,
+        engine_cases::ALL,
+        bridge_cases::ALL,
+        doctor_cases::ALL,
+    ]
+    .concat();
     let outcome = run_tests(&all);
     support::clean_up();
     outcome
