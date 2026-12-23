@@ -4,7 +4,7 @@
 //! for good, another session hurt, an answer to a request the client gave up on.
 
 use crate::scenarios::Test;
-use crate::support::{kill_hard, port_in_use, use_test_client, wait_for, Program, Session, TestHub, DEADLINE};
+use crate::support::{content, initialize_request, kill_hard, log, port_in_use, use_test_client, wait_for, Program, Session, TestHub, DEADLINE};
 use serde_json::{json, Value};
 use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
@@ -38,16 +38,6 @@ pub const ALL: &[Test] = &[
     ("the_doctor_names_another_program_on_the_port_and_a_free_one", the_doctor_names_another_program_on_the_port_and_a_free_one),
 ];
 
-/// What the stand-in engine put in a tool's answer.
-fn content(result: &Value) -> &Value {
-    &result["structuredContent"]
-}
-
-/// An app's log (`fake`: its server's; `fake-client`: its bridges').
-fn log(hub: &TestHub, name: &str) -> String {
-    fs::read_to_string(hub.home.join("logs").join(format!("{name}.log"))).unwrap_or_default()
-}
-
 /// How many times a server for the stand-in app started in this test's hub, as its log says.
 fn server_starts(hub: &TestHub) -> usize {
     log(hub, "fake").lines().filter(|line| line.contains(" started on 127.0.0.1:")).count()
@@ -57,12 +47,6 @@ fn server_starts(hub: &TestHub) -> usize {
 /// come back shortly.
 fn echo_once_back(session: &mut Session, text: &str) -> Value {
     wait_for("the session to work again", || session.call("tools/call", json!({ "name": "echo", "arguments": { "text": text } })).get("result").cloned())
-}
-
-fn initialize_request(id: Value, client: &str) -> Value {
-    json!({ "jsonrpc": "2.0", "id": id, "method": "initialize", "params": {
-        "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": client, "version": "1.0" }
-    } })
 }
 
 /// A connection of the test's own to a server, which can send what no client would: lines that

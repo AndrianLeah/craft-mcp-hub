@@ -214,10 +214,6 @@ pub fn wait_gone(what: &str, processes: &[Process]) {
 
 /// Ends a process at once, giving it no chance to clean up: the way a crash ends it.
 pub fn kill_hard(pid: u64) {
-    kill(pid);
-}
-
-fn kill(pid: u64) {
     let pid = pid.to_string();
     let mut command = if cfg!(windows) {
         let mut taskkill = Command::new("taskkill");
@@ -634,7 +630,7 @@ impl TestHub {
     /// port to be free.
     pub fn close_app(&self, control: u16) {
         let pid = self.app_starts().last().and_then(|start| start["pid"].as_u64()).expect("the app was opened");
-        kill(pid);
+        kill_hard(pid);
         wait_for("the app to close", || (!port_in_use(control)).then_some(()));
     }
 
@@ -672,7 +668,7 @@ impl TestHub {
         // test's token with the same process id. The port may be another test's by now, and the
         // process id another program's, as Windows gives them out again quickly.
         if let Some(pid) = self.status(port).filter(|now| port_in_use(port) && now["pid"] == status["pid"]).and_then(|now| now["pid"].as_u64()) {
-            kill(pid);
+            kill_hard(pid);
         }
     }
 
@@ -699,7 +695,7 @@ impl Drop for TestHub {
         for start in self.app_starts() {
             if let (Some(pid), Some(started_at)) = (start["pid"].as_u64(), start["startedAt"].as_u64()) {
                 if crafthub::proc::running(pid as u32).is_some_and(|now| now.started_at == started_at && started_at != 0) {
-                    kill(pid);
+                    kill_hard(pid);
                 }
             }
         }
@@ -857,4 +853,38 @@ pub fn use_test_client(hub: &TestHub) -> PathBuf {
 pub fn servers_in(file: &Path) -> Value {
     let Ok(text) = fs::read_to_string(file) else { return json!({}) };
     serde_json::from_str::<Value>(&text).unwrap_or_else(|e| panic!("not JSON ({e}): {text}"))["mcpServers"].clone()
+}
+
+/// What `crafthub list <app> --json` says of the app.
+pub fn listed(hub: &TestHub, id: &str) -> Value {
+    let listed: Value = serde_json::from_str(&hub.run(&["list", id, "--json"])).expect("list --json prints JSON");
+    listed[0].clone()
+}
+
+/// An app's log (`fake`: its server's; `fake-client`: its bridges').
+pub fn log(hub: &TestHub, name: &str) -> String {
+    fs::read_to_string(hub.home.join("logs").join(format!("{name}.log"))).unwrap_or_default()
+}
+
+/// What the stand-in engine put in a tool's answer.
+pub fn content(result: &Value) -> &Value {
+    &result["structuredContent"]
+}
+
+/// The text of a tool's answer.
+pub fn text(result: &Value) -> &str {
+    result["content"][0]["text"].as_str().unwrap_or_else(|| panic!("no text in {result}"))
+}
+
+pub fn initialize_request(id: Value, client: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": client, "version": "1.0" }
+    } })
+}
+
+/// A photo library's folder: the hub knows one by its catalog.
+pub fn library_at(dir: PathBuf) -> PathBuf {
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("catalog.snap"), "").unwrap();
+    dir
 }

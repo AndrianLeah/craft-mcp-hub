@@ -5,7 +5,7 @@
 
 use crate::common::install_dir;
 use crate::scenarios::Test;
-use crate::support::{arg, free_port, port_in_use, servers_in, use_test_client, wait_for, Program, TestHub};
+use crate::support::{arg, free_port, library_at, listed, port_in_use, servers_in, text, use_test_client, wait_for, Program, TestHub};
 use serde_json::{json, Value};
 use std::fs;
 use std::io::Write;
@@ -65,8 +65,6 @@ pub const ALL: &[Test] = &[
 
 // ---------------------------------------------------------------- helpers
 
-/// Has the hub register its apps with an AI client of the test's own, `e2e`, instead of the real
-/// ones. Returns that client's settings file (not made yet).
 /// The stand-in engine's program at `to` too: a hard link, so that it is never a file just written.
 /// On Linux a program can't start while a file it was copied to is still open for writing, and
 /// with every test running at once, another test's new process may hold it open a moment.
@@ -134,17 +132,6 @@ fn is_hub_program(hub: &TestHub, command: &str) -> bool {
 fn same_folder(a: &Path, b: &Path) -> bool {
     let a = fs::canonicalize(a).ok();
     a.is_some() && a == fs::canonicalize(b).ok()
-}
-
-/// What `crafthub list <app> --json` says of the app.
-fn listed(hub: &TestHub, id: &str) -> Value {
-    let listed: Value = serde_json::from_str(&hub.run(&["list", id, "--json"])).expect("list --json prints JSON");
-    listed[0].clone()
-}
-
-/// The text of a tool's answer.
-fn text(result: &Value) -> &str {
-    result["content"][0]["text"].as_str().unwrap_or_else(|| panic!("no text in {result}"))
 }
 
 /// The stand-in engine's program name on this system.
@@ -936,9 +923,7 @@ fn a_server_on_an_apps_port_is_asked_only_if_it_is_the_apps() {
         settings = settings.replace(&format!("port = {own}"), &format!("port = {now}"));
     }
     fs::write(&file, settings).unwrap();
-    let library = hub.user.join("Photos").join("Spain");
-    fs::create_dir_all(&library).unwrap();
-    fs::write(library.join("catalog.snap"), "").unwrap();
+    let library = library_at(hub.user.join("Photos").join("Spain"));
     let mut session = hub.connect("a");
     session.initialize("client-a");
     assert_eq!(session.tool("library_open", json!({ "path": arg(&library) }))["isError"], false);
@@ -1308,9 +1293,7 @@ fn paths_with_spaces_and_accents_reach_the_engine_whole() {
     not_stale(&hub, "spaced");
 
     // A library in such a folder, opened by a session: one argument too.
-    let library = docs.join("Photos é").join("Holiday 2026");
-    fs::create_dir_all(&library).unwrap();
-    fs::write(library.join("catalog.snap"), "").unwrap();
+    let library = library_at(docs.join("Photos é").join("Holiday 2026"));
     let library = arg(&library);
     let mut session = hub.connect("spaced");
     session.initialize("client-a");
