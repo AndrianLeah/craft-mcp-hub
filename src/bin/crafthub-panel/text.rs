@@ -44,11 +44,6 @@ pub fn home_as_tilde(path: &Path) -> String {
     format!("…{tail}")
 }
 
-/// The last part of a path, or all of it when it has none.
-pub fn file_name(path: &str) -> String {
-    Path::new(path).file_name().map_or_else(|| path.to_string(), |name| name.to_string_lossy().into_owned())
-}
-
 /// "412 MB", "1.2 GB"; a dash for none.
 pub fn bytes(count: u64) -> String {
     const MB: f64 = 1024.0 * 1024.0;

@@ -450,7 +450,7 @@ fn program(app: &App) -> Finding {
     let version = proc::run(Path::new(program), &args).text.lines().next().unwrap_or("").to_string();
     // The version's first words ("photocraft-cli 0.23.1"), else the program's name.
     let short = version.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
-    let name = Path::new(program).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = paths::file_name(Path::new(program));
     Finding::new(Mark::Ok, "Program", format!("{}  ({})", proc::display_command(cli), clip(&version, 60))).listed(
         Topic::Program,
         "Program",
@@ -524,7 +524,7 @@ fn not_open(app: &App, live: &Live) -> Finding {
 
 fn window_is_open(live: &Live) -> bool {
     let program = live.desktop.as_ref().and_then(|desktop| desktop.first());
-    program.and_then(|program| Path::new(program).file_name()).is_some_and(|file| proc::is_running(&file.to_string_lossy()))
+    program.is_some_and(|program| proc::is_running(&paths::file_name(Path::new(program))))
 }
 
 /// Which files the engine may use: it applies whether or not a server is running.

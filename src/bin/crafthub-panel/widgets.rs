@@ -2,8 +2,8 @@
 //! pieces every window and menu is made of.
 
 use crate::model::Badge;
-use crate::text::file_name;
 use crate::theme::{self, th};
+use crafthub::paths;
 use eframe::egui::{self, pos2, vec2, Align, Color32, CornerRadius, FontId, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, Ui, UiBuilder};
 use std::time::Duration;
 
@@ -753,7 +753,7 @@ pub fn chosen_file(ui: &mut Ui, cli: &str, recognized: Option<bool>) -> bool {
                     ui.spacing_mut().item_spacing.y = 3.0;
                     ui.set_max_width(ui.available_width() - change_width - 12.0);
                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-                    ui.label(RichText::new(file_name(cli)).font(FontId::monospace(BODY_SIZE)).color(th().strong));
+                    ui.label(RichText::new(paths::file_name(cli.as_ref())).font(FontId::monospace(BODY_SIZE)).color(th().strong));
                     let (verdict, color) = match recognized {
                         Some(true) => (tr!("It has an mcp command, so the hub can run it."), th().jade_text),
                         Some(false) => (tr!("It has no mcp command: the hub can't run it."), th().red_text),

@@ -7,7 +7,7 @@ use crate::jobs::Job;
 use crate::lang;
 use crate::model::{self, chat_groups, ChatGroup, Overview};
 use crate::shared::{ClientRow, Note, Row};
-use crate::text::{bytes, figures_in_words, file_name, since};
+use crate::text::{bytes, figures_in_words, since};
 use crate::theme::{self, th};
 use crate::widgets::{
     caption, cell, galley, label_up_to, link, menu_item, name_field, paint_check, paint_fold, paint_more, paint_text, paint_turning, place_of, words, Flat,
@@ -495,7 +495,8 @@ impl Panel {
                 Some(library) => {
                     let release = button(tr!("Release"));
                     let room = ui.available_width() - release.size(ui).x - 8.0;
-                    label_up_to(ui, room, RichText::new(tr!("Library: {name}", name = file_name(library))).color(th().text)).on_hover_text(library);
+                    label_up_to(ui, room, RichText::new(tr!("Library: {name}", name = paths::file_name(library.as_ref()))).color(th().text))
+                        .on_hover_text(library);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.add_enabled(!busy, release).on_hover_text(tr!("Close it, so the desktop app can open it")).clicked() {
                             self.send(Job::CloseLibrary(app.id.clone()));

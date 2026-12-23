@@ -3,11 +3,12 @@
 
 use crate::lang;
 use crate::shared::{Busy, CheckResult, ClientRow, DiagnosisView, Row};
-use crate::text::{and_list, apps, file_name, sentence};
+use crate::text::{and_list, apps, sentence};
 use crafthub::clients;
 use crafthub::control::Status;
 use crafthub::doctor::{Check, Fix, Mark, Topic};
 use crafthub::hub::{self, App, Origin, StateKind};
+use crafthub::paths;
 use crafthub::server::BUSY_WINDOW;
 use std::collections::HashMap;
 
@@ -515,7 +516,7 @@ pub fn card_line(card: &Card, busy: Option<&Busy>, checks: &HashMap<String, Chec
     }
     let mut said = state_word(card.state);
     if let Some(library) = card.library.as_ref().filter(|_| !card.chats.is_empty()) {
-        said = tr!("Library: {name}", name = file_name(library)) + " · " + &said.to_lowercase();
+        said = tr!("Library: {name}", name = paths::file_name(library.as_ref())) + " · " + &said.to_lowercase();
     }
     line(
         said,

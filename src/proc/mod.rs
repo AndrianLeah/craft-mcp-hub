@@ -1,6 +1,6 @@
 //! Running other programs: quietly, captured, owned with everything they start, or detached.
 
-use crate::sync;
+use crate::{paths, sync};
 use std::io::{self, Read};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -69,7 +69,7 @@ pub fn run_for<S: AsRef<std::ffi::OsStr>>(program: &Path, args: &[S], timeout: D
     owned.end_tree();
     let Some(status) = status else {
         let _ = owned.child.wait();
-        let name = program.file_name().map_or_else(|| program.display().to_string(), |name| name.to_string_lossy().into_owned());
+        let name = paths::file_name(program);
         return Output { ok: false, stdout: String::new(), text: format!("{name} did not finish within {}: it was ended", crate::timefmt::span(timeout)) };
     };
     let (stdout, stderr) = (stdout.text(), stderr.text());
