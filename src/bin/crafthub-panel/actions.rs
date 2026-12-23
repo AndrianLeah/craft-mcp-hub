@@ -111,7 +111,7 @@ impl Actions for ThisHub {
     fn update_catalog(&self) -> Result<usize, ActionError> {
         let listed = catalog::update();
         discover::forget_all();
-        Ok(listed?)
+        listed
     }
 
     fn set_app_folders(&self, folders: &[String]) -> Result<Vec<String>, ActionError> {

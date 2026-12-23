@@ -8,6 +8,7 @@ use crate::text::sentence;
 use crafthub::config::{PortOwner, ServerId, SettingsError, Unreadable, LIVE_SUFFIX};
 use crafthub::control::{CheckError, StartError, Stranger};
 use crafthub::doctor::{Found, Topic};
+use crafthub::download::DownloadError;
 use crafthub::hub::{live_id, ActionError, AppState, Done, Files, PortConflict, Problem, StateTip};
 use crafthub::linuxapp;
 use crafthub::uninstall::{LeftOver, Step, Undone};
@@ -268,6 +269,8 @@ fn problem(problem: &Problem) -> String {
         Problem::EngineFailed { app, why } => tr!("The server is up, but the {name} engine does not start: {why}", name = app, why = why),
         Problem::NoServer(why) => no_start(why),
         Problem::Settings(why) => settings_error(why),
+        Problem::Download(DownloadError::NoCurl) => tr!("curl was not found on this computer"),
+        Problem::Download(DownloadError::Failed { url, why }) => tr!("could not download {url}: {why}", url = url, why = why),
         Problem::Other(why) => why.clone(),
         Problem::Check(why) => check_error(why),
         Problem::NoFile(path) => tr!("There is no file at {path}.", path = path),
@@ -557,6 +560,8 @@ mod tests {
             Problem::Port(PortConflict::Given { port: 7801, to: PortOwner::Desktop(id()) }),
         ];
         problems.extend(everyone().map(|by| Problem::Port(PortConflict::Used { port: 7801, by })));
+        let failed = DownloadError::Failed { url: owned("https://example.com/a"), why: owned("no such host") };
+        problems.extend([DownloadError::NoCurl, failed].map(Problem::Download));
         problems.extend(start_errors().map(Problem::NoServer));
         problems.extend(settings_errors().map(Problem::Settings));
         problems.extend(check_errors().into_iter().map(Problem::Check));
