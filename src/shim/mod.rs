@@ -46,6 +46,12 @@ pub fn run(app_id: &str) -> i32 {
         return 1;
     };
     let log = Logger::new(&format!("{app_id}-client"));
+    if !app.available() {
+        let why = format!("{} is not installed: its command-line tool was not found", app.name);
+        log.write(&format!("Connection failed: {why}"));
+        eprintln!("crafthub {app_id}: {why}");
+        return 1;
+    }
     // A server that nothing used may be exiting just as this session arrives: then it is started
     // again (`ensure_server` waits a moment for a port such a server still holds). What can't
     // change by trying again (another program on the port, a server that doesn't start) is said

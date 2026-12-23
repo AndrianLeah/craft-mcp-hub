@@ -4,10 +4,13 @@
 use crate::scenarios::Test;
 use crate::support::{kill_hard, use_test_client, wait_for, Session, TestHub};
 use serde_json::{json, Value};
+use std::fs;
+use std::time::{Duration, Instant};
 
 pub const ALL: &[Test] = &[
     ("every_request_of_a_batch_is_answered_also_when_the_server_goes", every_request_of_a_batch_is_answered_also_when_the_server_goes),
     ("a_question_left_open_when_the_server_goes_is_withdrawn", a_question_left_open_when_the_server_goes_is_withdrawn),
+    ("a_chat_with_an_app_that_was_uninstalled_is_told_so_at_once", a_chat_with_an_app_that_was_uninstalled_is_told_so_at_once),
 ];
 
 fn call(id: &str, tool: &str, text: &str) -> Value {
@@ -69,4 +72,20 @@ fn a_question_left_open_when_the_server_goes_is_withdrawn() {
     assert_eq!(withdrawn["params"]["requestId"], open, "{withdrawn}");
     echo_once_back(&mut a);
     assert_eq!(a.notifications("notifications/cancelled"), Vec::<Value>::new());
+}
+
+/// Still registered in the clients, as nothing told the hub that the app was uninstalled: each new
+/// chat used to wait 20 seconds for a server that had ended at once, and wasn't told why.
+fn a_chat_with_an_app_that_was_uninstalled_is_told_so_at_once() {
+    let hub = TestHub::new("a_chat_with_an_app_that_was_uninstalled_is_told_so_at_once");
+    let tool = hub.user.join(format!("own-tool{}", std::env::consts::EXE_SUFFIX));
+    fs::copy(hub.engine(), &tool).unwrap();
+    hub.add_app_with_tool("fake", &tool, "figcraft");
+    fs::remove_file(&tool).unwrap();
+    for id in ["fake", "fake-live"] {
+        let began = Instant::now();
+        let said = hub.run_failing(&["connect", id]);
+        assert!(said.contains("is not installed"), "{said}");
+        assert!(began.elapsed() < Duration::from_secs(10), "{id} waited {:?}", began.elapsed());
+    }
 }

@@ -1,6 +1,7 @@
 use super::Running;
 use std::ffi::c_void;
 
+const PROCESS_TERMINATE: u32 = 0x0001;
 const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
 const PROCESS_VM_READ: u32 = 0x0010;
 const SYNCHRONIZE: u32 = 0x0010_0000;
@@ -44,6 +45,7 @@ extern "system" {
     fn Process32FirstW(snapshot: *mut c_void, entry: *mut ProcessEntry) -> i32;
     fn Process32NextW(snapshot: *mut c_void, entry: *mut ProcessEntry) -> i32;
     fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+    fn TerminateProcess(process: *mut c_void, exit_code: u32) -> i32;
     fn CloseHandle(handle: *mut c_void) -> i32;
     fn WaitForSingleObject(handle: *mut c_void, millis: u32) -> u32;
     fn K32GetProcessMemoryInfo(process: *mut c_void, counters: *mut MemoryCounters, size: u32) -> i32;
@@ -87,19 +89,43 @@ pub fn is_running(file_name: &str) -> bool {
 }
 
 pub fn start_mark(pid: u32) -> Option<u64> {
-    // SAFETY: plain values and pointers to live locals; the handle is ours and closed before
-    // returning.
+    // SAFETY: the handle is ours and closed before returning.
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, 0, pid);
         if handle.is_null() {
             return None;
         }
-        let (mut creation, mut exit, mut kernel, mut user) = (0u64, 0u64, 0u64, 0u64);
-        // An ended process can still be opened for as long as anyone holds a handle of it.
-        let runs = WaitForSingleObject(handle, 0) == WAIT_TIMEOUT;
-        let known = runs && GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user) != 0;
+        let mark = mark_of(handle);
         CloseHandle(handle);
-        known.then_some(creation)
+        mark
+    }
+}
+
+/// When a process started, while it runs.
+///
+/// # Safety
+/// `process` is a handle that may query the process and wait for it.
+unsafe fn mark_of(process: *mut c_void) -> Option<u64> {
+    let (mut creation, mut exit, mut kernel, mut user) = (0u64, 0u64, 0u64, 0u64);
+    // An ended process can still be opened for as long as anyone holds a handle of it.
+    let runs = WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
+    let known = runs && GetProcessTimes(process, &mut creation, &mut exit, &mut kernel, &mut user) != 0;
+    known.then_some(creation)
+}
+
+/// Ends the process with this number, if it is the one that started then.
+pub fn end(pid: u32, started: u64) {
+    // SAFETY: the handle is ours and closed before returning. It stays the same process's, also
+    // when its number is given to another.
+    unsafe {
+        let handle = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, 0, pid);
+        if handle.is_null() {
+            return;
+        }
+        if mark_of(handle) == Some(started) {
+            TerminateProcess(handle, 1);
+        }
+        CloseHandle(handle);
     }
 }
 

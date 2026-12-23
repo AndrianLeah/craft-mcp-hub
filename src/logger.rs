@@ -57,6 +57,21 @@ pub fn server_log(app: &str) -> PathBuf {
     paths::log_dir().join(format!("{app}.log"))
 }
 
+/// How long a log is now.
+pub fn length(log: &Path) -> u64 {
+    fs::metadata(log).map_or(0, |log| log.len())
+}
+
+/// The last line written to a log since it was `before` long, without its time.
+pub fn last_line(log: &Path, before: u64) -> Option<String> {
+    let text = fs::read(log).ok()?;
+    // A log started afresh meanwhile is all new.
+    let new = text.get(before as usize..).unwrap_or(&text);
+    let new = String::from_utf8_lossy(new);
+    let line = new.lines().rev().find(|line| !line.trim().is_empty())?;
+    Some(line.split_once("  ").map_or(line, |(_time, said)| said).trim().to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

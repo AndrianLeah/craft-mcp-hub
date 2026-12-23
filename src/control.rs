@@ -8,6 +8,7 @@ use serde_json::{json, Map, Value};
 use std::fmt;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -38,6 +39,8 @@ pub enum Stranger {
     /// Something that says nothing: another program, or the app's own server, stopping or too
     /// busy to answer.
     Silent,
+    /// The system, which lets no program use it.
+    System,
     /// Something that isn't a hub server we can talk to; the text says what.
     Program(String),
 }
@@ -47,15 +50,29 @@ impl fmt::Display for Stranger {
         match self {
             Stranger::App(app) => write!(f, "the hub server of {app}"),
             Stranger::Silent => f.write_str("a program that does not answer"),
+            Stranger::System => f.write_str("the system, which keeps it for itself"),
             Stranger::Program(what) => f.write_str(what),
         }
     }
 }
 
-/// Whether something has the port. Asked by trying to take it ourselves, which answers at once:
-/// connecting to a closed local port takes Windows about two seconds to give up on.
+/// Whether the port can't be taken: something has it, or the system keeps it for itself. Asked by
+/// trying to take it ourselves, which answers at once: connecting to a closed local port takes
+/// Windows about two seconds to give up on. To wait for a program that is about to take the port,
+/// see [`listens`].
 pub fn port_in_use(port: u16) -> bool {
-    TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_err()
+    take(port).is_err()
+}
+
+fn take(port: u16) -> std::io::Result<TcpListener> {
+    TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+}
+
+/// Whether a program takes connections on the port. Asked by connecting, which never has the port
+/// ourselves in the instant a program that is starting tries to take it.
+pub fn listens(port: u16) -> bool {
+    // The system itself takes a connection on this computer, however busy the program is.
+    TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), Duration::from_millis(300)).is_ok()
 }
 
 /// The longest line taken for an answer. A hub server's are far shorter, and what comes from
@@ -209,31 +226,34 @@ fn occupant_within(app: &str, port: u16, wait: Duration) -> Occupant {
 /// What is on the port, if anything: a hub server's status, or what else it is, as far as it says
 /// within `wait`.
 fn on_port(port: u16, wait: Duration) -> Option<Result<Box<Status>, Stranger>> {
-    if !port_in_use(port) {
-        return None;
-    }
-    // Another status check may have been holding the port for an instant: look twice before
-    // deciding that something else owns it.
-    let mut conn = Conn::open(port, Duration::from_millis(700));
-    if conn.is_none() {
-        thread::sleep(Duration::from_millis(150));
-        if !port_in_use(port) {
-            return None;
-        }
-        conn = Conn::open(port, Duration::from_millis(700));
-    }
-    let Some(mut conn) = conn else { return Some(Err(Stranger::Silent)) };
     let program = |what: &str| Some(Err(Stranger::Program(what.to_string())));
-    let answer = match conn.exchange("hub-status", HubMethod::Status.as_str(), None, wait) {
-        Ok(answer) if protocol::is_denied(&answer) => return program("a hub server started from another hub folder (its token differs)"),
-        Ok(answer) => answer,
-        Err(Unanswered::Silence | Unanswered::Closed) => return Some(Err(Stranger::Silent)),
-        Err(Unanswered::Gibberish) => return program("another program"),
-    };
-    match answer.get("result").cloned().and_then(|result| serde_json::from_value::<Status>(result).ok()) {
-        Some(status) if !status.app.is_empty() => Some(Ok(Box::new(status))),
-        _ => program("another program"),
+    // Another status check may have been holding the port for an instant, or a server may just be
+    // stopping: look twice before deciding that something else owns it.
+    for look in 0..2 {
+        if look > 0 {
+            thread::sleep(Duration::from_millis(150));
+        }
+        match take(port) {
+            Ok(_) => return None,
+            // What Windows says of a port it keeps for itself, and of one a program has asked to be
+            // alone on. No program can take connections on the first.
+            Err(e) if e.kind() == ErrorKind::PermissionDenied && !listens(port) => return Some(Err(Stranger::System)),
+            Err(_) => {}
+        }
+        let Some(mut conn) = Conn::open(port, Duration::from_millis(700)) else { continue };
+        let answer = match conn.exchange("hub-status", HubMethod::Status.as_str(), None, wait) {
+            Ok(answer) if protocol::is_denied(&answer) => return program("a hub server started from another hub folder (its token differs)"),
+            Ok(answer) => answer,
+            Err(Unanswered::Closed) => continue,
+            Err(Unanswered::Silence) => break,
+            Err(Unanswered::Gibberish) => return program("another program"),
+        };
+        return match answer.get("result").cloned().and_then(|result| serde_json::from_value::<Status>(result).ok()) {
+            Some(status) if !status.app.is_empty() => Some(Ok(Box::new(status))),
+            _ => program("another program"),
+        };
     }
+    Some(Err(Stranger::Silent))
 }
 
 /// Who has this app's port, looking again for a few seconds while it says nothing: a server that
@@ -251,38 +271,61 @@ fn settled_occupant(app: &str, port: u16, wait: Duration) -> Occupant {
 
 /// Starts the app's server unless it is already up, and waits until it answers.
 pub fn ensure_server(app: &str, port: u16, wait: Duration) -> Result<Status, String> {
-    let running = |found: Occupant| match found {
-        Occupant::Ours(status) => Ok(Some(*status)),
-        Occupant::Other(who) => Err(format!("port {port} is already used by {who}")),
-        Occupant::Free => Ok(None),
-    };
-    if let Some(status) = running(settled_occupant(app, port, GLANCE))? {
-        return Ok(status);
+    match settled_occupant(app, port, GLANCE) {
+        Occupant::Ours(status) => return Ok(*status),
+        Occupant::Other(who) => return Err(taken(port, &who)),
+        Occupant::Free => {}
     }
+    let log = logger::server_log(app);
+    let before = logger::length(&log);
     let exe = paths::hub_exe();
-    proc::spawn_detached(&exe, &["serve".to_string(), app.to_string()]).map_err(|e| format!("could not start {}: {e}", exe.display()))?;
+    let started = proc::spawn_detached(&exe, &["serve".to_string(), app.to_string()]).map_err(|e| format!("could not start {}: {e}", exe.display()))?;
+    wait_for_server(app, port, started, wait, &log, before)
+}
+
+fn taken(port: u16, by: &Stranger) -> String {
+    format!("port {port} is already used by {by}")
+}
+
+/// Waits until the server that was `started` answers, or another of the app that was quicker to
+/// take the port. When it has ended, what it has written in its log, which was `before` long, says why.
+fn wait_for_server(app: &str, port: u16, mut started: proc::Detached, wait: Duration, log: &Path, before: u64) -> Result<Status, String> {
     let deadline = Instant::now() + wait;
     while Instant::now() < deadline {
         thread::sleep(Duration::from_millis(150));
-        if let Some(status) = running(occupant(app, port))? {
-            return Ok(status);
+        // Asked before the port: one that ended as another has the port leaves that one there.
+        let ended = started.ended();
+        match occupant(app, port) {
+            Occupant::Ours(status) => return Ok(*status),
+            // The server itself, still too busy to answer.
+            Occupant::Free | Occupant::Other(Stranger::Silent) => {}
+            Occupant::Other(who) => return Err(taken(port, &who)),
+        }
+        if ended {
+            let why = logger::last_line(log, before).map(|why| format!(": {why}")).unwrap_or_default();
+            return Err(format!("the server ended as it started{why} (log: {})", log.display()));
         }
     }
-    Err(format!("the server did not start on port {port} within {} s (log: {})", wait.as_secs(), logger::server_log(app).display()))
+    Err(format!("the server did not start on port {port} within {} s (log: {})", wait.as_secs(), log.display()))
 }
 
 /// Stops the app's server if it is the one on the port. Returns whether a server was stopped.
 pub fn shutdown(app: &str, port: u16) -> bool {
     let Occupant::Ours(running) = occupant(app, port) else { return false };
+    // While it is there: its number may be another program's once it has ended.
+    let server = proc::Seen::now(running.pid);
     if let Some(mut conn) = Conn::open(port, Duration::from_millis(700)) {
         conn.call("hub-stop", HubMethod::Shutdown.as_str(), None, Duration::from_secs(3));
     }
     let deadline = Instant::now() + Duration::from_secs(5);
-    while port_in_use(port) && Instant::now() < deadline {
+    while port_in_use(port) {
+        if Instant::now() >= deadline {
+            if let Some(server) = server {
+                server.end();
+            }
+            break;
+        }
         thread::sleep(Duration::from_millis(100));
-    }
-    if port_in_use(port) {
-        proc::kill(running.pid);
     }
     true
 }
@@ -412,6 +455,7 @@ fn checking(app: &str, port: u16) -> Result<(Conn, Map<String, Value>), CheckErr
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Folder;
     use std::sync::mpsc;
 
     /// A connection to a server that takes one line at a time and answers each with the next of
@@ -500,5 +544,51 @@ mod tests {
     fn a_line_no_server_would_send_is_not_kept_in_memory() {
         let mut conn = server_that_never_ends(vec![b'x'; 1 << 20], Duration::ZERO);
         assert!(matches!(conn.exchange("1", "hub/status", None, Duration::from_secs(60)), Err(Unanswered::Gibberish)));
+    }
+
+    /// What takes each connection on a port of its own and closes it, a number of times, then goes.
+    fn closing(times: usize) -> u16 {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        thread::spawn(move || (0..times).for_each(|_| drop(listener.accept())));
+        port
+    }
+
+    /// The look another part of the hub took at the port, or a server that was just stopping.
+    #[test]
+    fn what_lets_go_of_the_port_without_a_word_does_not_have_it() {
+        assert_eq!(occupant("fake", closing(1)), Occupant::Free);
+        assert_eq!(occupant("fake", closing(100)), Occupant::Other(Stranger::Silent));
+    }
+
+    #[test]
+    fn a_server_that_ends_as_it_starts_is_not_waited_for_and_says_why() {
+        let dir = Folder::new("server-ends");
+        let log = dir.join("fake.log");
+        std::fs::write(&log, "2026-12-23 10:00:00  Server 1.0 started\n").unwrap();
+        let before = logger::length(&log);
+        let port = closing(0);
+        let (program, args) = if cfg!(windows) { ("cmd", ["/C", "exit 2"]) } else { ("sh", ["-c", "exit 2"]) };
+        let start = || proc::spawn_detached(Path::new(program), &args.map(String::from)).unwrap();
+        let began = Instant::now();
+        let wait = |started| wait_for_server("fake", port, started, Duration::from_secs(60), &log, before).unwrap_err();
+        assert_eq!(wait(start()), format!("the server ended as it started (log: {})", log.display()), "what the log said before is of another one");
+
+        let mut text = std::fs::read_to_string(&log).unwrap();
+        text.push_str("2026-12-23 10:00:01  Something\n2026-12-23 10:00:01  fake is not installed: its tool was not found\n");
+        std::fs::write(&log, text).unwrap();
+        assert_eq!(wait(start()), format!("the server ended as it started: fake is not installed: its tool was not found (log: {})", log.display()));
+        assert!(began.elapsed() < Duration::from_secs(20), "it waited {:?}", began.elapsed());
+    }
+
+    /// Below 1024 a port is the system's, on Linux.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_port_the_system_keeps_is_said_to_be_that() {
+        // SAFETY: it only asks who runs this.
+        if unsafe { libc::geteuid() } != 0 {
+            assert_eq!(occupant("fake", 1), Occupant::Other(Stranger::System));
+        }
+        assert_eq!(Stranger::System.to_string(), "the system, which keeps it for itself");
     }
 }

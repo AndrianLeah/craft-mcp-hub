@@ -232,7 +232,7 @@ impl Server {
         let deadline = Instant::now() + live.open_timeout;
         while Instant::now() < deadline {
             thread::sleep(Duration::from_millis(250));
-            if control::port_in_use(live.control) {
+            if control::listens(live.control) {
                 self.common.log.write(&format!("{} is open, with its control server on port {}", live.name, live.control));
                 return Ok(true);
             }
