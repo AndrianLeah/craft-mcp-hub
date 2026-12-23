@@ -67,6 +67,10 @@ pub enum Problem {
     OwnProfile {
         id: String,
     },
+    /// How this app is started isn't known for sure, so no other can be started like it.
+    NoProfile {
+        like: String,
+    },
     NoPort {
         id: String,
     },
@@ -97,6 +101,8 @@ pub enum Problem {
     Library(CloseError),
     NoFile(String),
     NoFolder(String),
+    /// The hub doesn't look for apps in this folder, so it can't stop.
+    NotLookedIn(String),
     /// The engine can't be kept to folders.
     AnyFile {
         app: String,
@@ -128,8 +134,6 @@ pub enum Problem {
     Settings(SettingsError),
     /// The list of apps is the one there was.
     Catalog(UpdateError),
-    /// In the words of what failed.
-    Other(String),
 }
 
 impl fmt::Display for Problem {
@@ -157,6 +161,7 @@ impl fmt::Display for Problem {
                 f,
                 "The hub knows how to start {id}, so it can't be started like another app. A build of your own is added under an id of its own: `crafthub add my-{id} --cli <path> --like {id}`."
             ),
+            Problem::NoProfile { like } => write!(f, "`{like}` has no verified profile to copy."),
             Problem::NoPort { id } => write!(f, "{id} has no port: `crafthub port {id} <port>` gives it one."),
             Problem::Port(conflict) | Problem::ControlPort(conflict) => conflict.fmt(f),
             Problem::NoClient => f.write_str(&no_client_hint()),
@@ -168,11 +173,13 @@ impl fmt::Display for Problem {
             Problem::NoServer(why) => why.fmt(f),
             Problem::Settings(why) => why.fmt(f),
             Problem::Catalog(why) => why.fmt(f),
-            Problem::Other(why) => f.write_str(why),
             Problem::Check(why) => why.fmt(f),
             Problem::Library(why) => why.fmt(f),
             Problem::NoFile(path) => write!(f, "There is no file at {path}."),
             Problem::NoFolder(path) => write!(f, "There is no folder at {path}."),
+            Problem::NotLookedIn(folder) => {
+                write!(f, "The hub doesn't look for apps in {folder}: `crafthub app-folders` lists the folders it looks in.")
+            }
             Problem::AnyFile { app } => write!(f, "The {app} engine can't be restricted to a folder: its command-line tool has no option for it."),
             Problem::OneFolder { app } => write!(f, "The {app} engine takes one folder only. Give it a folder that holds everything it should reach."),
             Problem::SavesAnywhere { app } => write!(f, "The {app} engine saves wherever it may use files: it has no folder of its own to save into."),
@@ -242,12 +249,6 @@ impl From<PortConflict> for ActionError {
     }
 }
 
-impl From<String> for ActionError {
-    fn from(why: String) -> ActionError {
-        Problem::Other(why).into()
-    }
-}
-
 impl From<SettingsError> for ActionError {
     fn from(why: SettingsError) -> ActionError {
         Problem::Settings(why).into()
@@ -311,6 +312,11 @@ mod tests {
         assert_eq!(
             Problem::NoTool { app: "FigCraft".to_string() }.to_string(),
             "FigCraft is not installed (its command-line tool was not found). If it is somewhere unusual, as a portable app is, add its folder with `crafthub app-folders add <folder>`, or pass --cli <path>."
+        );
+        assert_eq!(Problem::NoProfile { like: "fork".to_string() }.to_string(), "`fork` has no verified profile to copy.");
+        assert_eq!(
+            Problem::NotLookedIn("D:/x".to_string()).to_string(),
+            "The hub doesn't look for apps in D:/x: `crafthub app-folders` lists the folders it looks in."
         );
         assert_eq!(two, "The server is up, but the FigCraft engine does not start: no licence\nport 7805 is already used by another program");
     }

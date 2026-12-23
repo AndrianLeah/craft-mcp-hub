@@ -25,6 +25,8 @@ pub enum Wrong {
     Each(Vec<(String, ActionError)>),
     /// The custom app is added, by this id, but it couldn't be turned on.
     Added { id: String, error: ActionError },
+    /// It asked something of the system, not of the hub, which says this.
+    System(String),
 }
 
 impl From<ActionError> for Wrong {
@@ -42,11 +44,12 @@ impl Wrong {
         let done = match self {
             Wrong::One(error) => in_part(error, name),
             Wrong::Each(errors) if errors.iter().all(|(_, error)| error.done.is_some()) => job.done_in_part(),
-            Wrong::Each(_) => None,
+            Wrong::Each(_) | Wrong::System(_) => None,
             Wrong::Added { error, .. } => in_part(error, name).or_else(|| Some(tr!("{name} is added, but couldn't turn on.", name = name))),
         };
         let why = match self {
             Wrong::One(error) | Wrong::Added { error, .. } => words::problems(error),
+            Wrong::System(why) => why.clone(),
             Wrong::Each(errors) => {
                 let of_each = |(name, error): &(String, ActionError)| match in_part(error, name) {
                     Some(done) => format!("{done}\n{}", words::problems(error)),
@@ -60,14 +63,14 @@ impl Wrong {
         let app = match self {
             // What is out of the hub has no diagnosis.
             Wrong::One(ActionError { done: Some(Done::Removed { .. }), .. }) | Wrong::Each(_) => None,
-            Wrong::One(_) => job.about().map(str::to_string),
+            Wrong::One(_) | Wrong::System(_) => job.about().map(str::to_string),
             Wrong::Added { id, .. } => Some(id.clone()),
         };
         let mut failure = Failure { in_part, app, ..Failure::of(job, &said, why) };
         // A free port is offered to the app that was to be turned on.
         let turning_on = match self {
             Wrong::One(error) => job.turns_on().then_some(error),
-            Wrong::Each(_) => None,
+            Wrong::Each(_) | Wrong::System(_) => None,
             Wrong::Added { error, .. } => Some(error),
         };
         let taken = |problem: &Problem| match problem {
@@ -314,7 +317,7 @@ impl Work<'_> {
                 off.map(|()| Some(Note::done(tr!("{client} no longer has your apps.", client = name), ""))).map_err(Wrong::One)
             }
             Job::SetLanguage(code) => self.hub.set_language(code).map(|()| None).map_err(Wrong::One),
-            Job::OpenLanguageFolder => self.hub.open_language_folder().map(|()| None).map_err(Wrong::One),
+            Job::OpenLanguageFolder => self.hub.open_language_folder().map(|()| None).map_err(Wrong::System),
             Job::SetTheme(theme) => self.hub.set_theme(*theme).map(|()| None).map_err(Wrong::One),
             // These have a window of their own, which says it all.
             Job::Diagnose(id) => {
@@ -535,7 +538,7 @@ mod tests {
     use crate::testing::Folder;
     use crafthub::clients::ClientError;
     use crafthub::config::{Config, PortOwner, Theme};
-    use crafthub::control::{CheckOk, Stranger};
+    use crafthub::control::{CheckError, CheckOk, Stranger};
     use crafthub::doctor::{Check, Diagnosis};
     use crafthub::paths;
     use crafthub::uninstall::LeftOver;
@@ -583,7 +586,7 @@ mod tests {
 
         /// One that fails at this.
         fn failing(what: &str) -> PretendHub {
-            PretendHub::with(what, format!("{what} failed"))
+            PretendHub::with(what, CheckError::Failed(format!("{what} failed")))
         }
 
         fn does(&self, what: String) -> Result<(), ActionError> {
@@ -663,8 +666,8 @@ mod tests {
             let _ = self.does(format!("diagnose {id}"));
             Diagnosis { checks: Vec::new(), report: format!("the report of {id}") }
         }
-        fn open_language_folder(&self) -> Result<(), ActionError> {
-            self.does("open languages".into())
+        fn open_language_folder(&self) -> Result<(), String> {
+            Ok(self.does("open languages".into())?)
         }
         fn removal(&self) -> Removal {
             let _ = self.does("removal".into());
@@ -830,6 +833,15 @@ mod tests {
         }
     }
 
+    /// Opening it is asked of the system, so what the system says is shown.
+    #[test]
+    fn a_languages_folder_that_cant_be_opened_says_why() {
+        let shared = worked(&PretendHub::failing("open languages"), demo::shared(Scene::Main), &[Job::OpenLanguageFolder]);
+        let failure = shared.failure.expect("the window");
+        assert_eq!((failure.title.as_str(), failure.text.as_str()), ("The folder for the languages couldn't be opened", "open languages failed"));
+        assert!(failure.badge() == Badge::Problem && failure.fix.is_none() && failure.app.is_none());
+    }
+
     #[test]
     fn a_job_on_every_app_goes_on_when_one_fails() {
         let on = |shared: &Shared| -> Vec<String> { shared.rows.iter().filter(|row| row.state.is_on()).map(|row| row.app.id.clone()).collect() };
@@ -914,7 +926,7 @@ mod tests {
         assert_eq!(failure.text, each.join("\n\n"));
         // One of them is still on: that is what the title says.
         let mut one_on = all;
-        one_on[0].1 = Problem::Other("it broke".to_string()).into();
+        one_on[0].1 = CheckError::Failed("it broke".to_string()).into();
         let failure = worked(&PretendHub { fails: one_on, ..Default::default() }, demo::shared(Scene::Main), &[Job::AllOff]).failure.expect("the window");
         assert_eq!((failure.title.as_str(), failure.in_part), ("Not every app could turn off", false));
         assert!(failure.text.starts_with(&format!("{}: it broke\n\n", on[0].1)), "{}", failure.text);

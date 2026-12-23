@@ -432,6 +432,7 @@ fn problem(problem: &Problem) -> String {
             "The hub knows how to start {id}, so it can't be started like another app. A build of your own is added under an id of its own, such as my-{id}.",
             id = id
         ),
+        Problem::NoProfile { like } => tr!("The hub isn't sure how `{id}` is started, so no other app can be started like it.", id = like),
         Problem::NoPort { id } => tr!("{id} has no port: give it one in Details.", id = id),
         Problem::Port(conflict) | Problem::ControlPort(conflict) => port_conflict(conflict),
         Problem::NoClient => tr!("No AI assistant is on, so there is nowhere to add the app: add an assistant in the Overview first."),
@@ -443,11 +444,11 @@ fn problem(problem: &Problem) -> String {
         Problem::NoServer(why) => no_start(why),
         Problem::Settings(why) => settings_error(why),
         Problem::Catalog(why) => catalog_error(why),
-        Problem::Other(why) => why.clone(),
         Problem::Check(why) => check_error(why),
         Problem::Library(why) => close_error(why),
         Problem::NoFile(path) => tr!("There is no file at {path}.", path = path),
         Problem::NoFolder(path) => tr!("There is no folder at {path}.", path = path),
+        Problem::NotLookedIn(folder) => tr!("The hub doesn't look for apps in {folder}.", folder = folder),
         Problem::AnyFile { app } => {
             tr!("The {name} engine can't be restricted to a folder: its command-line tool has no option for it.", name = app)
         }
@@ -791,11 +792,13 @@ mod tests {
             Problem::LiveId(owned("x-live")),
             Problem::NoEngine { tool: owned("figcraft.exe") },
             Problem::OwnProfile { id: id() },
+            Problem::NoProfile { like: owned("fork") },
             Problem::NoPort { id: id() },
             Problem::NoClient,
             Problem::EngineFailed { app: app(), why: owned("no licence") },
             Problem::NoFile(owned("D:/x")),
             Problem::NoFolder(owned("D:/x")),
+            Problem::NotLookedIn(owned("D:/x")),
             Problem::AnyFile { app: app() },
             Problem::OneFolder { app: app() },
             Problem::SavesAnywhere { app: app() },
@@ -892,7 +895,6 @@ mod tests {
         let clients = || Problem::Clients(vec![("Claude Code", ClientError::Refused(owned("not allowed"))), ("Codex", ClientError::NoClaude)]);
         let of_each = format!("Claude Code: Claude Code did not accept the server: not allowed\nCodex: {}", client_error(&ClientError::NoClaude));
         assert_eq!(problem(&clients()), of_each);
-        assert_eq!(problem(&Problem::Other(owned("no network"))), "no network");
         let engine = || Problem::EngineFailed { app: owned("PhotoCraft"), why: owned("no licence") };
         assert_eq!(
             problems(&ActionError { done: None, problems: vec![engine(), clients()] }),

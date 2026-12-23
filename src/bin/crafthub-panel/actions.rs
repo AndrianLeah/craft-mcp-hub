@@ -43,7 +43,8 @@ pub trait Actions {
     fn set_theme(&self, theme: Option<Theme>) -> Result<(), ActionError>;
     fn diagnose(&self, id: &str, progress: &mut dyn FnMut(&[Check])) -> Diagnosis;
     /// Opens the folder for the languages people add, made if need be, in the system's file manager.
-    fn open_language_folder(&self) -> Result<(), ActionError>;
+    /// Why it couldn't is in the words of the system.
+    fn open_language_folder(&self) -> Result<(), String>;
     /// Finds out what uninstalling would do.
     fn removal(&self) -> Removal;
     /// Returns what was done, and what is left to do by hand.
@@ -130,7 +131,7 @@ impl Actions for ThisHub {
         doctor::diagnose(id, progress)
     }
 
-    fn open_language_folder(&self) -> Result<(), ActionError> {
+    fn open_language_folder(&self) -> Result<(), String> {
         let folder = lang::folder();
         std::fs::create_dir_all(&folder).map_err(|error| format!("{}: {error}", folder.display()))?;
         let opener = if cfg!(windows) {
@@ -140,7 +141,7 @@ impl Actions for ThisHub {
         } else {
             "xdg-open"
         };
-        Ok(Command::new(opener).arg(&folder).spawn().map(drop).map_err(|error| format!("{opener}: {error}"))?)
+        Command::new(opener).arg(&folder).spawn().map(drop).map_err(|error| format!("{opener}: {error}"))
     }
 
     fn removal(&self) -> Removal {
