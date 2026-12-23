@@ -52,6 +52,6 @@ Some mistakes are easy to make again, so there is one way to do each of these th
 - **What can go wrong is a type, not a sentence**: the library returns what happened (`hub::ActionError`, `doctor::Found`, `control::CheckError`), the command line prints it, and the panel says it in its own words ([`words.rs`](src/bin/crafthub-panel/words.rs)), in its language. A new case doesn't compile until it has them.
 - **A session is never left without an answer**: every request ends with one, or with the session's own cancellation, also when the engine or the server goes away meanwhile.
 
-Text the control panel shows is written as `tr!("…")`, with the words to fill in named (`tr!("{name} is on.", name = app.name)`), or with a count in it as `trn!("1 app", "{n} apps", n)`, and needs its Italian line in [`assets/lang/it.toml`](assets/lang/it.toml): the tests check that every one has it, and that the file has no line nothing says any more.
+Text the control panel shows is written as `tr!("…")`, with the words to fill in named (`tr!("{name} is on.", name = app.name)`), or with a count in it as `trn!("1 app", "{n} apps", n)`, and needs its Italian line in [`assets/lang/it.toml`](assets/lang/it.toml): the tests check that every one has it, and that no language's file has a line nothing says any more.
 
 For a security problem, don't open an issue: see [SECURITY.md](SECURITY.md).

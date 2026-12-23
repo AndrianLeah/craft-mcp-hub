@@ -25,6 +25,7 @@ const BUILT_IN: &[(&str, &str)] = &[("it", include_str!("../../../assets/lang/it
 
 /// A language file.
 #[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 struct File {
     #[serde(default)]
     name: String,
@@ -37,6 +38,7 @@ struct File {
 /// The form some numbers have in a language, besides the two English has: in Polish, 2, 3, 4, 22
 /// and so on, but not 12, 13 and 14. The first form a number fits is its own.
 #[derive(Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
 struct Form {
     /// The endings of these numbers.
     ends_in: Vec<u32>,
@@ -286,6 +288,10 @@ mod tests {
             assert_eq!((language.name.as_str(), language.usable()), (name, usable));
             assert!(language.broken.as_ref().is_some_and(|broken| broken.line == 3 && !broken.why.is_empty()), "{language:?}");
         }
+        // A part the panel doesn't know, as one misspelt, would leave its texts in English.
+        fs::write(folder.join("de.toml"), "name = \"Deutsch\"\n[texts]\n\"Off\" = \"Aus\"\n").unwrap();
+        let misspelt = available_in(&folder).into_iter().find(|language| language.code == "de").and_then(|language| language.broken);
+        assert!(misspelt.as_ref().is_some_and(|broken| broken.line == 2 && broken.why.contains("texts")), "{misspelt:?}");
         // Mended, and one more added: both are found the next time.
         fs::write(folder.join("de.toml"), broken.replace(" \"\n", "\n")).unwrap();
         fs::write(folder.join("fr.toml"), "name = \"Français\"\n").unwrap();
@@ -302,14 +308,50 @@ mod tests {
         words
     }
 
-    #[test]
-    fn italian_fills_in_the_same_words() {
-        let file = italian();
-        assert_eq!(file.name, "Italiano");
-        for (english, translation) in &file.text {
-            assert!(!translation.is_empty(), "no Italian for {english:?}");
-            assert_eq!(words_in(english), words_in(translation), "the words in braces differ: {english:?} and {translation:?}");
+    /// What is wrong with the file of a language that comes with the panel. It may leave texts out,
+    /// which are in English then, but a line nothing says any more would be work for nothing.
+    fn mistakes(file: &str) -> Vec<String> {
+        let file: File = match toml::from_str(file) {
+            Ok(file) => file,
+            Err(why) => return vec![why.message().to_string()],
+        };
+        let said: Vec<String> = panel_texts().into_iter().chain(taglines()).collect();
+        let mut found = Vec::new();
+        if file.name.is_empty() {
+            found.push("it has no name".to_string());
         }
+        for (english, translation) in file.text.iter().chain(file.forms.iter().flat_map(|form| &form.text)) {
+            if !said.contains(english) {
+                found.push(format!("nothing says {english:?}"));
+            } else if translation.is_empty() {
+                found.push(format!("{english:?} has no translation"));
+            } else if words_in(english) != words_in(translation) {
+                found.push(format!("the words in braces differ: {english:?} and {translation:?}"));
+            }
+        }
+        found.sort();
+        found
+    }
+
+    #[test]
+    fn the_languages_that_come_with_the_panel_have_no_mistakes() {
+        for (code, file) in BUILT_IN {
+            assert_eq!(*code, code_of(code), "it is looked for by this code");
+            let mistakes = mistakes(file);
+            assert!(mistakes.is_empty(), "assets/lang/{code}.toml:\n{}", mistakes.join("\n"));
+        }
+        // It would find one, in the further forms of a language too.
+        let wrong = "[text]\n\"Off\" = \"\"\n\"{n} apps\" = \"{m} aplikacji\"\n\"Of\" = \"Nie\"\n\
+                     [[forms]]\nends_in = [2]\n[forms.text]\n\"{n} apps\" = \"aplikacje\"\n";
+        let expected = [
+            "\"Off\" has no translation",
+            "it has no name",
+            "nothing says \"Of\"",
+            "the words in braces differ: \"{n} apps\" and \"aplikacje\"",
+            "the words in braces differ: \"{n} apps\" and \"{m} aplikacji\"",
+        ];
+        assert_eq!(mistakes(wrong), expected);
+        assert!(mistakes("name = \"Polski\"\n[texts]\n\"Off\" = \"Nie\"\n")[0].contains("unknown field `texts`"));
     }
 
     /// A state and the link that brings it about read differently, not only by a capital: in the
@@ -405,16 +447,6 @@ mod tests {
             apps.iter().filter_map(|app| app.get("tagline")?.as_str().map(str::to_string)).collect()
         };
         lists.into_iter().flat_map(list).collect()
-    }
-
-    /// The file is the model for every new language: a line nothing says any more would be work for
-    /// nothing.
-    #[test]
-    fn italian_has_no_text_that_nothing_says() {
-        let said: Vec<String> = panel_texts().into_iter().chain(taglines()).collect();
-        let mut dead: Vec<String> = italian().text.into_keys().filter(|english| !said.contains(english)).collect();
-        dead.sort();
-        assert!(dead.is_empty(), "nothing says these texts of assets/lang/it.toml:\n{}", dead.join("\n"));
     }
 
     /// A language's own forms: the one a number takes, whichever text; the many's where it has none.
