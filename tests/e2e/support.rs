@@ -407,10 +407,23 @@ impl TestHub {
 
     /// Runs `crafthub` with these arguments, which must fail, and returns what it said.
     pub fn run_failing(&self, args: &[&str]) -> String {
-        let output = self.command().args(args).output().expect("crafthub runs");
-        let said = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-        assert!(!output.status.success(), "`crafthub {}` should have failed: {said}", args.join(" "));
+        let (worked, said) = self.ask(args);
+        assert!(!worked, "`crafthub {}` should have failed: {said}", args.join(" "));
         said
+    }
+
+    /// Runs `crafthub` with these arguments, which must do well, and returns all it said, its
+    /// warnings too.
+    pub fn said(&self, args: &[&str]) -> String {
+        let (worked, said) = self.ask(args);
+        assert!(worked, "`crafthub {}` failed: {said}", args.join(" "));
+        said
+    }
+
+    /// Runs `crafthub`: whether it did well, and what it said, on its two outputs.
+    fn ask(&self, args: &[&str]) -> (bool, String) {
+        let output = self.command().args(args).output().expect("crafthub runs");
+        (output.status.success(), format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)))
     }
 
     /// Adds the stand-in engine as a custom app, the way a person adds one, on a free port. It is

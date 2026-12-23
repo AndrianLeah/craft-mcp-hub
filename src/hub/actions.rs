@@ -5,7 +5,7 @@ use super::*;
 
 /// The app that a command or the panel names. ArtCraft may have renamed it since it was added, and
 /// then it has two names: what is done to it goes by the one it has here, `app.id`.
-pub(super) fn known(id: &str) -> Result<App, String> {
+pub fn known(id: &str) -> Result<App, String> {
     Hub::load().app(id).ok_or_else(|| unknown(id))
 }
 

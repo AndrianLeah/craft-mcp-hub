@@ -13,6 +13,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 mod actions;
+mod all;
 mod app;
 mod assistants;
 mod folders;
@@ -23,6 +24,7 @@ mod servers;
 mod state;
 mod tools;
 pub use actions::*;
+pub use all::*;
 pub use app::*;
 pub use assistants::*;
 pub use folders::*;

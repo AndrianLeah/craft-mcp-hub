@@ -3,7 +3,6 @@
 use clap::{Parser, Subcommand};
 use crafthub::clients::Snapshot;
 use crafthub::config::{self, Config};
-use crafthub::control::{self, Occupant};
 use crafthub::hub::{self, AddOptions, App, Hub, Origin, StateKind};
 use crafthub::{catalog, clients, doctor, guide, linuxapp, macapp, paths, shim, token, uninstall, update_check};
 use serde_json::json;
@@ -204,8 +203,8 @@ fn main() -> ExitCode {
         Command::Setup => setup(),
         Command::Add { id, cli, desktop, name, like, port, settings, off } => add(&id, AddOptions { cli, desktop, name, like, port, settings }, off),
         Command::Remove { id } => done(hub::remove(&id), &format!("{id}: removed")),
-        Command::On { app } => each(&app, "on", hub::turn_on),
-        Command::Off { app } => each(&app, "off", hub::turn_off),
+        Command::On { app } => turn_on(&app),
+        Command::Off { app } => turn_off(&app),
         Command::Port { id, port } => done(hub::set_port(&id, port), &format!("{id}: port {port}")),
         Command::Control { id, port } => control_port(&id, port),
         Command::Root { id, dirs, anywhere, save } => root(&id, dirs, anywhere, save),
@@ -228,6 +227,7 @@ fn main() -> ExitCode {
         }
         Command::Clients { action: Some(ClientAction::Remove { id }), .. } => done(hub::remove_client(&id), &format!("{id}: removed.")),
         Command::Guide => {
+            warn_unreadable(&Config::load());
             print!("{}", guide::text());
             true
         }
@@ -272,36 +272,51 @@ fn report(outcome: Result<String, String>) -> bool {
     }
 }
 
-/// The ids `which` stands for: one app, or with `all` every app that has been added (that can
-/// still be started, unless `even_gone`: turning off reaches an app whose tool is gone too).
-fn targets(which: &str, even_gone: bool) -> Vec<String> {
-    if which == "all" {
-        Hub::load().apps().into_iter().filter(|a| a.configured && (even_gone || a.available())).map(|a| a.id).collect()
-    } else {
-        vec![which.to_string()]
+/// Says why there are no settings to show, for the commands that only show them, when their file
+/// can't be read.
+fn warn_unreadable(config: &Config) {
+    if let Some(why) = &config.unreadable {
+        eprintln!("Warning: {why}. Until it is fixed the hub shows no settings, and saves none.");
     }
 }
 
-fn each(which: &str, word: &str, action: fn(&str) -> Result<(), String>) -> bool {
-    let ids = targets(which, word == "off");
-    if ids.is_empty() {
-        println!("No apps have been added yet: `crafthub setup` adds every installed one.");
+/// The apps `which` names: one, by its id, or with `all` those that `all` finds.
+fn targets(which: &str, all: fn() -> Result<Vec<App>, String>) -> Result<Vec<String>, String> {
+    if which == "all" {
+        Ok(all()?.into_iter().map(|app| app.id).collect())
+    } else {
+        Ok(vec![which.to_string()])
     }
-    each_of(ids, word, action)
 }
+
+fn turn_on(which: &str) -> bool {
+    each(targets(which, hub::all_added), NONE_ADDED, "on", hub::turn_on)
+}
+
+fn turn_off(which: &str) -> bool {
+    each(targets(which, hub::all_added_even_gone), NONE_ADDED, "off", hub::turn_off)
+}
+
+const NONE_ADDED: &str = "No apps have been added yet: `crafthub setup` adds every installed one.";
 
 /// Restarts every server that is running. After an update they are still the previous version;
 /// an app that is on with no server running needs nothing, its next session starts the new one.
 fn restart_running() -> bool {
-    let running = |app: &App| app.configured && matches!(control::occupant(&app.id, app.port), Occupant::Ours(_));
-    let ids: Vec<String> = Hub::load().apps().into_iter().filter(running).map(|app| app.id).collect();
-    if ids.is_empty() {
-        println!("No server is running.");
-    }
-    each_of(ids, "restarted", hub::restart)
+    each(targets("all", hub::all_running), "No server is running.", "restarted", hub::restart)
 }
 
-fn each_of(ids: Vec<String>, word: &str, action: fn(&str) -> Result<(), String>) -> bool {
+/// Does the same to each of these apps, and says how each went, or `none` when there are none.
+fn each(ids: Result<Vec<String>, String>, none: &str, word: &str, action: fn(&str) -> Result<(), String>) -> bool {
+    let ids = match ids {
+        Ok(ids) => ids,
+        Err(why) => {
+            eprintln!("{why}");
+            return false;
+        }
+    };
+    if ids.is_empty() {
+        println!("{none}");
+    }
     let mut ok = true;
     for id in ids {
         match action(&id) {
@@ -345,7 +360,9 @@ fn app_folders(action: Option<FolderAction>) -> bool {
         })),
         Some(FolderAction::Remove { folder }) => done(hub::remove_app_folder(&folder), &format!("{folder}: no longer looked in for apps")),
         None => {
-            let folders = Hub::load().config.app_folders;
+            let config = Config::load();
+            warn_unreadable(&config);
+            let folders = config.app_folders;
             if folders.is_empty() {
                 println!("The hub looks for apps where they are installed. For portable apps, or apps somewhere unusual:");
                 println!("  crafthub app-folders add <folder>    (it looks in the folders inside it too)");
@@ -375,9 +392,7 @@ fn origin(app: &App) -> &'static str {
 
 fn list(only: Option<&str>, as_json: bool) -> bool {
     let hub = Hub::load();
-    if let Some(why) = &hub.config.unreadable {
-        eprintln!("Warning: {why}. Until it is fixed the hub shows no settings, and saves none.");
-    }
+    warn_unreadable(&hub.config);
     // By its name in ArtCraft's list too, when that has changed since it was added.
     let only = only.map(|id| hub.app(id).map_or_else(|| id.to_string(), |app| app.id));
     let apps: Vec<App> = hub.apps().into_iter().filter(|app| only.as_ref().is_none_or(|id| app.id == *id)).collect();
@@ -474,6 +489,10 @@ fn update_check_now() -> bool {
 }
 
 fn setup() -> bool {
+    if let Err(why) = config::ensure_writable() {
+        eprintln!("{why}");
+        return false;
+    }
     let enabled = clients::enabled(&Config::load());
     if enabled.is_empty() {
         eprintln!("{}", hub::no_client_hint());
@@ -514,9 +533,13 @@ fn root(id: &str, dirs: Vec<String>, anywhere: bool, save: Option<String>) -> bo
             return false;
         }
     }
-    let Some(app) = Hub::load().app(id) else {
-        eprintln!("`{id}` is not an app the hub knows.");
-        return false;
+    warn_unreadable(&Config::load());
+    let app = match hub::known(id) {
+        Ok(app) => app,
+        Err(why) => {
+            eprintln!("{why}");
+            return false;
+        }
     };
     let shown = |app: &App| match app.files() {
         None => format!("{id}: this engine can't be restricted to a folder (its command-line tool has no option for it)."),
@@ -553,21 +576,7 @@ fn control_port(id: &str, port: u16) -> bool {
 
 /// `crafthub snippet`: the servers as text, for a client whose settings the hub can't edit.
 fn snippet(app: Option<String>, format: &str) -> bool {
-    let apps: Vec<String> = match app {
-        Some(app) => vec![app],
-        None => {
-            let hub = Hub::load();
-            let registered = Snapshot::take(&hub.config);
-            let on: Vec<String> = hub.apps().iter().filter(|app| hub::is_on(app, &registered)).map(|app| app.id.clone()).collect();
-            // Nothing is on yet: every app that has been added, so there is something to paste.
-            if on.is_empty() {
-                hub.apps().into_iter().filter(|app| app.configured && app.available()).map(|app| app.id).collect()
-            } else {
-                on
-            }
-        }
-    };
-    match clients::snippet(&apps, format) {
+    match servers_to_paste(app, format) {
         Ok(text) => {
             print!("{text}");
             true
@@ -579,9 +588,23 @@ fn snippet(app: Option<String>, format: &str) -> bool {
     }
 }
 
+fn servers_to_paste(app: Option<String>, format: &str) -> Result<String, String> {
+    let apps: Vec<String> = match app {
+        Some(app) => vec![app],
+        None => {
+            let on = hub::all_on()?;
+            // Nothing is on yet: every app that has been added, so there is something to paste.
+            let apps = if on.is_empty() { hub::all_added()? } else { on };
+            apps.into_iter().map(|app| app.id).collect()
+        }
+    };
+    clients::snippet(&apps, format)
+}
+
 /// `crafthub clients`: the AI clients the hub knows, which are on this computer, which are enabled.
 fn list_clients(as_json: bool) -> bool {
     let config = Config::load();
+    warn_unreadable(&config);
     let enabled = clients::enabled(&config);
     let is_enabled = |id: &str| enabled.iter().any(|e| e.id == id);
     if as_json {
@@ -652,12 +675,12 @@ fn add(id: &str, options: AddOptions, stay_off: bool) -> bool {
 }
 
 fn check(which: &str) -> bool {
-    let ids: Vec<String> = if which == "all" {
-        let hub = Hub::load();
-        let registered = Snapshot::take(&hub.config);
-        hub.apps().into_iter().filter(|app| hub::is_on(app, &registered)).map(|a| a.id).collect()
-    } else {
-        vec![which.to_string()]
+    let ids = match targets(which, hub::all_on) {
+        Ok(ids) => ids,
+        Err(why) => {
+            eprintln!("{why}");
+            return false;
+        }
     };
     if ids.is_empty() {
         println!("No app is on.");

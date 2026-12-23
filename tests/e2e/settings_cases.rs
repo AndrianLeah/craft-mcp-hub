@@ -195,17 +195,30 @@ fn settings_that_cant_be_read_are_never_changed() {
     let why = format!("{} can't be read: ", file.display());
     let what_to_do = ". Fix it, or move it away to start afresh: nothing was saved, so what it holds isn't lost.";
 
-    // `list` shows no settings, and says why.
-    let said = hub.run_failing(&["list", "fake"]);
-    assert!(said.contains(&format!("Warning: {why}")) && said.contains("Until it is fixed the hub shows no settings, and saves none."), "{said}");
+    // What only shows them says why there are none.
+    let warns = |said: String| {
+        assert!(said.contains(&format!("Warning: {why}")) && said.contains("Until it is fixed the hub shows no settings, and saves none."), "{said}");
+    };
+    warns(hub.run_failing(&["list", "fake"]));
+    warns(hub.run_failing(&["root", "fake"]));
+    for shows in [&["clients"][..], &["clients", "--json"], &["guide"], &["app-folders"]] {
+        warns(hub.said(shows));
+    }
 
     let docs = hub.user.join("Docs");
     fs::create_dir_all(&docs).unwrap();
     let other = hub.user.join("other-client").join("mcp.json");
     fs::create_dir_all(other.parent().unwrap()).unwrap();
     let (moved, added) = (free_port().to_string(), free_port().to_string());
-    let commands: [&[&str]; 12] = [
+    let commands: [&[&str]; 18] = [
         &["on", "fake"],
+        // Which apps they are for isn't known: there is no "nothing to do".
+        &["on", "all"],
+        &["off", "all"],
+        &["restart", "all"],
+        &["check"],
+        &["setup"],
+        &["snippet"],
         &["port", "fake", &moved],
         &["remove", "fake"],
         &["clients", "on", "e2e"],
