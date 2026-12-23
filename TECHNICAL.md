@@ -240,6 +240,9 @@ port = 7801
 idle_stop_minutes = 0
 ```
 
+The hub's own changes to the file keep your comments. A setting it doesn't know, such as a mistyped
+one, stays too and does nothing: `crafthub list` and `crafthub doctor` name it.
+
 ## Live servers
 
 The servers are windowless, so what the AI makes is seen only when it is saved and opened. To

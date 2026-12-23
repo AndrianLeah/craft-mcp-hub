@@ -57,6 +57,7 @@
 - **The diagnosis lists only the errors of the last day.** Claude Code writes to one file for as long as a chat is open, and errors of days before in it were listed as recent.
 - **Uninstalling says all that it does.** With settings that can't be read, the list to agree to named no assistant and said that the settings would be deleted; then every app was taken out of every assistant, and the settings were kept. The list says so now, and which assistants have them.
 - **Uninstalling finds the programs in the folder you chose.** Installed with `CRAFTHUB_INSTALL_DIR`, they stayed where they were, and on Windows nothing said so. They are deleted from there now, or named for you to delete on Windows. A `bin` folder of your own in the hub's folder stays.
+- **What you write in `config.toml` stays there.** The next change from the panel, even of the theme, took away your comments and every setting the hub didn't know: a mistyped one, or one of a newer version. A change touches only its own lines now, and `crafthub list` and the diagnosis name the settings that do nothing.
 
 ## 1.2.2
 

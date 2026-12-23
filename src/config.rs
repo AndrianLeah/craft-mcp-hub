@@ -9,6 +9,7 @@ use std::fmt;
 use std::fs;
 use std::path::Path;
 use std::time::Duration;
+use toml_edit::{DocumentMut, Item, TableLike};
 
 /// How many minutes an engine may sit with no session before its server stops it, unless the
 /// settings say otherwise. Also how long a server with nothing connected waits before it exits.
@@ -98,6 +99,10 @@ pub struct Config {
     /// The control panel's theme: `light` or `dark`. Not set: the system's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub theme: Option<String>,
+    /// What this hub doesn't know: a mistyped name, or a setting of a newer hub. Kept, and named by
+    /// [`Config::unknown`].
+    #[serde(flatten)]
+    pub other: toml::Table,
 }
 
 /// Where an AI client keeps its MCP servers, for a client the hub has no built-in knowledge of.
@@ -165,6 +170,9 @@ pub struct AppConfig {
     /// The app's live server (`<app>-live`), once it has been set up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live: Option<LiveConfig>,
+    /// What this hub doesn't know, as in [`Config`].
+    #[serde(flatten)]
+    pub other: toml::Table,
 }
 
 /// The ports of an app's live server, which drives the desktop app open on the person's screen.
@@ -246,8 +254,22 @@ impl Config {
         }
     }
 
-    fn save_to(&self, file: &Path) -> Result<(), String> {
-        let text = toml::to_string_pretty(self).map_err(|e| e.to_string())?;
+    /// The settings in the file that this hub doesn't know, and so doesn't use, as people read them:
+    /// "`idle_stop_minute` in [apps.photocraft]". Of every app, or of this one.
+    pub fn unknown(&self, app: Option<&str>) -> Vec<String> {
+        let own = self.apps.iter().filter(|(id, _)| app.is_none_or(|app| app == id.as_str()));
+        let in_apps = own.flat_map(|(id, saved)| saved.other.keys().map(move |name| format!("`{name}` in [apps.{id}]")));
+        self.other.keys().map(|name| format!("`{name}`")).chain(in_apps).collect()
+    }
+
+    /// Writes what has changed since `before` into the file, whose other lines stay as they are, with
+    /// the comments. A file that isn't there yet is written whole.
+    fn save_to(&self, file: &Path, before: &Config) -> Result<(), String> {
+        let whole = toml::to_string_pretty(self).map_err(|e| e.to_string())?;
+        let text = match fs::read_to_string(file) {
+            Ok(text) if !text.trim().is_empty() => edited(files::without_bom(&text), before, self, &whole).unwrap_or(whole),
+            _ => whole,
+        };
         files::write_atomic(file, text.as_bytes()).map_err(|e| format!("cannot write {}: {e}", file.display()))
     }
 
@@ -267,8 +289,62 @@ impl Config {
     }
 }
 
+/// This settings file with what has changed from `before` to `after` changed in it. `whole` is `after`
+/// as it is written the first time: what is new is taken from there. `None` when the file doesn't
+/// then read as `after`.
+fn edited(text: &str, before: &Config, after: &Config, whole: &str) -> Option<String> {
+    let mut file: DocumentMut = text.parse().ok()?;
+    if file.is_empty() {
+        // Only comments.
+        return Some(format!("{}\n\n{whole}", text.trim_end()));
+    }
+    let new: DocumentMut = whole.parse().ok()?;
+    let values = |config: &Config| toml::Table::try_from(config).ok();
+    edit_table(file.as_table_mut(), &values(before)?, &values(after)?, new.as_table());
+    let text = file.to_string();
+    (Config::parse(&text).as_ref() == Ok(after)).then_some(text)
+}
+
+fn edit_table(file: &mut dyn TableLike, before: &toml::Table, after: &toml::Table, new: &dyn TableLike) {
+    for name in before.keys().filter(|name| !after.contains_key(*name)) {
+        file.remove(name);
+    }
+    for (name, value) in after.iter().filter(|(name, value)| before.get(*name) != Some(value)) {
+        let Some(new) = new.get(name) else { continue };
+        if let (Some(toml::Value::Table(before)), toml::Value::Table(after), Some(new)) = (before.get(name), value, new.as_table_like()) {
+            if let Some(table) = file.get_mut(name).and_then(Item::as_table_like_mut) {
+                edit_table(table, before, after, new);
+                continue;
+            }
+        }
+        let mut new = placed(new);
+        let Some(there) = file.get_mut(name) else {
+            file.insert(name, new);
+            continue;
+        };
+        // The comment beside a value stays with it.
+        if let (Some(old), Some(new)) = (there.as_value(), new.as_value_mut()) {
+            *new.decor_mut() = old.decor().clone();
+        }
+        *there = new;
+    }
+}
+
+/// A table of another document, to put after the tables that are there: it knows its place in its
+/// own, which is no place here.
+fn placed(item: &Item) -> Item {
+    let Item::Table(from) = item else { return item.clone() };
+    let mut table = toml_edit::Table::new();
+    table.set_implicit(from.is_implicit());
+    table.decor_mut().set_prefix("\n");
+    for (name, item) in from {
+        table.insert(name, placed(item));
+    }
+    Item::Table(table)
+}
+
 /// Changes the settings: the only way to. `change` gets them as they are now, and what it leaves is
-/// written; when it fails, or changes nothing, nothing is. The lock is held all along, so that the
+/// written into the file; when it fails, or changes nothing, nothing is. The lock is held all along, so that the
 /// panel and a command changing them at the same moment don't undo each other's change: what takes
 /// long (a download, a tool's help) is done before, and `change` doesn't call this again.
 pub fn update<T>(change: impl FnOnce(&mut Config) -> Result<T, String>) -> Result<T, String> {
@@ -284,7 +360,7 @@ fn update_in<T>(file: &Path, lock: &Path, change: impl FnOnce(&mut Config) -> Re
     let before = config.clone();
     let changed = change(&mut config)?;
     if config != before {
-        config.save_to(file)?;
+        config.save_to(file, &before)?;
     }
     Ok(changed)
 }
@@ -406,7 +482,7 @@ control = 7730
         in_a_folder("update", |file, lock| {
             assert_eq!(update_in(file, lock, |config| Ok(config.apps.len())), Ok(0));
             assert!(!file.exists(), "nothing to keep: no file");
-            // Written by hand, with a comment the hub doesn't keep when it writes.
+            // Written by hand, with a comment.
             let text = "# mine\ntheme = \"dark\"\n";
             fs::write(file, text).unwrap();
             let failed = update_in(file, lock, |config| {
@@ -427,8 +503,105 @@ control = 7730
                 Ok(())
             })
             .unwrap();
-            assert_eq!(Config::load_from(file).theme.as_deref(), Some("light"));
+            assert_eq!(fs::read_to_string(file).unwrap(), "# mine\ntheme = \"light\"\n");
         });
+    }
+
+    /// People edit the file by hand, as TECHNICAL.md says: a change touches its own lines only.
+    #[test]
+    fn a_change_leaves_the_rest_of_the_file_as_it_is() {
+        let text = "# My settings.
+theme = \"dark\" # easier on the eyes
+clients = [\"codex\"]
+
+# The one I use most.
+[apps.photocraft]
+idle_stop_minute = 0
+port = 7801   # not 7800
+roots = [
+    'D:\\Photos', # the disk
+]
+new_in_version_nine = { a = 1 }
+
+[apps.figcraft] # and this
+port = 7805
+live = { port = 7905, control = 7705 }
+
+[something.of.a.newer.hub]
+kept = 2026-11-16
+";
+        in_a_folder("edited", |file, lock| {
+            fs::write(file, text).unwrap();
+            let change = |change: &dyn Fn(&mut Config)| {
+                update_in(file, lock, |config| {
+                    change(config);
+                    Ok(())
+                })
+                .unwrap();
+                fs::read_to_string(file).unwrap()
+            };
+            let said = Config::load_from(file).unknown(None);
+            assert_eq!(said, ["`something`", "`idle_stop_minute` in [apps.photocraft]", "`new_in_version_nine` in [apps.photocraft]"]);
+            assert_eq!(Config::load_from(file).unknown(Some("figcraft")), ["`something`"]);
+
+            // A value of the hub's, one of an app's and one in an inline table: each in its place.
+            let now = change(&|config| {
+                config.theme = Some("light".into());
+                config.apps.get_mut("photocraft").unwrap().port = 7811;
+                config.apps.get_mut("figcraft").unwrap().live = Some(LiveConfig { port: 7915, control: 7705 });
+            });
+            let expected = text.replace("\"dark\"", "\"light\"").replace("7801", "7811").replace("7905", "7915");
+            assert_eq!(now, expected);
+
+            // A new app, and the live server of one that was there, after the apps that are there; a
+            // new setting of the hub's before the tables.
+            let now = change(&|config| {
+                config.language = Some("it".into());
+                config.apps.insert("wordcraft".into(), AppConfig { port: 7806, ..AppConfig::default() });
+                config.apps.get_mut("photocraft").unwrap().live = Some(LiveConfig { port: 7901, control: 7701 });
+            });
+            let expected = expected
+                .replace("[\"codex\"]\n", "[\"codex\"]\nlanguage = \"it\"\n")
+                .replace("{ a = 1 }\n", "{ a = 1 }\n\n[apps.photocraft.live]\nport = 7901\ncontrol = 7701\n")
+                .replace("control = 7705 }\n", "control = 7705 }\n\n[apps.wordcraft]\nport = 7806\n");
+            assert_eq!(now, expected);
+
+            // Taken out: its lines go, and only those.
+            let now = change(&|config| {
+                config.apps.remove("wordcraft");
+                config.apps.remove("photocraft");
+                config.language = None;
+            });
+            let (before, after) = (text.find("# The one").unwrap(), text.find("[apps.figcraft]").unwrap());
+            let expected = format!("{}{}", &text[..before], &text[after..]).replace("\"dark\"", "\"light\"").replace("7905", "7915");
+            assert_eq!(now, expected);
+        });
+    }
+
+    /// The first time, and whatever was in the file before, the settings that are read back are
+    /// those that were saved.
+    #[test]
+    fn a_first_app_is_written_as_ever() {
+        let photocraft = |config: &mut Config| {
+            config.apps.insert("photocraft".into(), AppConfig { port: 7801, roots: Some(vec!["/a".into(), "/b".into()]), ..AppConfig::default() });
+            Ok(())
+        };
+        let app = "[apps.photocraft]\nport = 7801\nroots = [\n    \"/a\",\n    \"/b\",\n]\n";
+        for (was, now) in [
+            (None, app.to_string()),
+            (Some("\n"), app.to_string()),
+            (Some("theme = \"dark\"\n\n[apps]\n"), format!("theme = \"dark\"\n\n[apps]\n\n{app}")),
+            (Some("# none yet\n"), format!("# none yet\n\n{app}")),
+            (Some("apps = {}\n"), "apps = { photocraft = { port = 7801, roots = [\n    \"/a\",\n    \"/b\",\n] } }\n".to_string()),
+        ] {
+            in_a_folder("first", |file, lock| {
+                if let Some(was) = was {
+                    fs::write(file, was).unwrap();
+                }
+                update_in(file, lock, photocraft).unwrap();
+                assert_eq!(fs::read_to_string(file).unwrap(), now, "{was:?}");
+            });
+        }
     }
 
     #[test]

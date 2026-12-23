@@ -378,6 +378,10 @@ fn list(only: Option<&str>, as_json: bool) -> bool {
     if let Some(why) = &hub.config.unreadable {
         eprintln!("Warning: {why}. Until it is fixed the hub shows no settings, and saves none.");
     }
+    let unknown = hub.config.unknown(None);
+    if !unknown.is_empty() {
+        eprintln!("Warning: config.toml has settings this version doesn't know, which do nothing: {}.", unknown.join(", "));
+    }
     // By its name in ArtCraft's list too, when that has changed since it was added.
     let only = only.map(|id| hub.app(id).map_or_else(|| id.to_string(), |app| app.id));
     let apps: Vec<App> = hub.apps().into_iter().filter(|app| only.as_ref().is_none_or(|id| app.id == *id)).collect();

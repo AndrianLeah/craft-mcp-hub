@@ -340,7 +340,9 @@ pub fn diagnose(id: &str, mut progress: impl FnMut(&[Check])) -> Diagnosis {
     let Some(app) = hub.app(id) else {
         return Diagnosis { checks: Vec::new(), report: format!("`{id}` is not an app the hub knows. `crafthub list` shows them.") };
     };
-    let mut found = vec![catalog(&hub.catalog), program(&app)];
+    let mut found = vec![catalog(&hub.catalog)];
+    found.extend(unknown_settings(&hub.config, &app));
+    found.push(program(&app));
     found.extend(fetched_by_hub(&app));
     found.extend(desktop(&app));
     progress(&checklist(&found));
@@ -410,6 +412,16 @@ fn catalog(catalog: &Catalog) -> Finding {
     } else {
         finding
     }
+}
+
+/// What is written in the settings, for the hub or for this app, that the hub doesn't know.
+fn unknown_settings(config: &Config, app: &App) -> Option<Finding> {
+    let base = app.live.as_ref().map_or(&app.id, |live| &live.base);
+    let names = config.unknown(Some(base)).join(", ");
+    (!names.is_empty()).then(|| {
+        Finding::new(Mark::Warn, "Settings", format!("config.toml has settings this version doesn't know, which do nothing: {names}"))
+            .advice(format!("Look at how these are spelled in {}: {names}.", paths::config_file().display()))
+    })
 }
 
 fn program(app: &App) -> Finding {

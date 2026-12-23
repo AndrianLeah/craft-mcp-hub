@@ -9,6 +9,7 @@ use std::fs;
 pub const ALL: &[Test] = &[
     ("the_doctors_report_reads_as_ever", the_doctors_report_reads_as_ever),
     ("the_doctor_says_what_to_do_about_a_client_it_cant_read", the_doctor_says_what_to_do_about_a_client_it_cant_read),
+    ("the_doctor_names_a_mistyped_setting_and_a_change_keeps_it", the_doctor_names_a_mistyped_setting_and_a_change_keeps_it),
 ];
 
 /// The report with what is different on each run, or computer, named instead.
@@ -128,4 +129,26 @@ fn the_doctor_says_what_to_do_about_a_client_it_cant_read() {
     assert!(report.contains(&format!("[??]  Client    e2e: its settings ({}) could not be read", client.display())), "{report}");
     assert!(report.contains(&format!("   • Put right or move away {}", client.display())), "{report}");
     assert!(!report.contains("all is well"), "{report}");
+}
+
+/// Written by hand under an app's table, with a letter missing: it does nothing, and nothing else
+/// would say so. The hub's own changes to the file leave it there, with its comment.
+fn the_doctor_names_a_mistyped_setting_and_a_change_keeps_it() {
+    let hub = TestHub::new("the_doctor_names_a_mistyped_setting_and_a_change_keeps_it");
+    let port = hub.add_app("fake");
+    let file = hub.home.join("config.toml");
+    let line = format!("port = {port}");
+    let text = fs::read_to_string(&file).unwrap().replace(&line, &format!("{line}\n# It stays on.\nidle_stop_minute = 0"));
+    fs::write(&file, &text).unwrap();
+
+    let report = hub.run(&["doctor", "fake"]);
+    assert!(
+        report.contains("[!!]  Settings  config.toml has settings this version doesn't know, which do nothing: `idle_stop_minute` in [apps.fake]"),
+        "{report}"
+    );
+    assert!(report.contains(&format!("Look at how these are spelled in {}: `idle_stop_minute` in [apps.fake].", file.display())), "{report}");
+
+    hub.run(&["clients", "off", "claude-code"]);
+    let now = fs::read_to_string(&file).unwrap();
+    assert_eq!(now.lines().filter(|line| !line.starts_with("clients = ")).collect::<Vec<_>>(), text.lines().collect::<Vec<_>>(), "{now}");
 }
