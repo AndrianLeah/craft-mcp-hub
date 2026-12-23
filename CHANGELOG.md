@@ -113,6 +113,7 @@
 
 ### Settings, folders and commands
 
+- **A catalog that can't be kept says in which file.** `crafthub catalog --update` said only "Access is denied" when the new catalog couldn't be written.
 - **What you write in `config.toml` stays there.** The next change from the panel, even of the theme, took away your comments and every setting the hub didn't know: a mistyped one, or one of a newer version. A change touches only its own lines now, and `crafthub list` and the diagnosis name the settings that do nothing.
 - **Two changes to the settings at once are both kept.** `crafthub app-folders add` twice at the same moment, as an assistant may run it, kept one folder and said both were added; and folders chosen for an app while it was being added again, which can take a while, were put back to the ones of before. On Windows one of the two could also fail with "access denied", at the moment the other finished; it waits its turn now.
 - **Settings that can't be read say what is wrong with them.** The message gave the line of `config.toml` and no reason. It gives the reason too now: a port that is missing, an app that is there twice. `crafthub off`, `restart`, `check` and `close-library` say it as well, where they took an app you added yourself for one the hub doesn't know.

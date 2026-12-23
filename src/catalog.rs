@@ -372,7 +372,7 @@ impl fmt::Display for UpdateError {
         match self {
             UpdateError::Download(why) => why.fmt(f),
             UpdateError::Refused(why) => write!(f, "The catalog from {CATALOG_URL} was not kept: {why}."),
-            UpdateError::NotWritten { why, .. } => why.fmt(f),
+            UpdateError::NotWritten { file, why } => write!(f, "could not write {}: {why}", file.display()),
         }
     }
 }
@@ -560,7 +560,8 @@ former_names = ["D:Sneaky", "Fine"]
         let nowhere = file.join("catalog.toml");
         let UpdateError::NotWritten { file, why } = keep(SNAPSHOT, &sign(&key, SNAPSHOT), &nowhere, &public).unwrap_err() else { panic!("it was written") };
         assert_eq!(file, signature_file(&nowhere));
-        assert_eq!(UpdateError::NotWritten { file, why: why.clone() }.to_string(), why.to_string(), "in the words of the system");
+        let said = format!("could not write {}: {why}", file.display());
+        assert_eq!(UpdateError::NotWritten { file, why }.to_string(), said);
 
         let said = |why: Refusal| UpdateError::Refused(why).to_string();
         let not_kept = |why: &str| format!("The catalog from https://getartcraft.com/launcher-catalog.toml was not kept: {why}.");
