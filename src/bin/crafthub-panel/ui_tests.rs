@@ -593,6 +593,33 @@ fn an_assistant_s_menu_takes_the_apps_out_of_it() {
     }
 }
 
+/// An assistant's lines stand out on the map while the pointer is over it, and while its menu is
+/// open, wherever the pointer goes.
+#[test]
+fn an_assistant_s_lines_stand_out_while_its_menu_is_open() {
+    let mut panel = Driver::new("main", 1000.0, 900.0);
+    let codex = panel.find(Role::Button, "Codex").expect("on the map");
+    let other = panel.find(Role::Button, "Claude Code").expect("on the map");
+    let away = pos2(980.0, 880.0);
+    panel.pointer_at(codex);
+    assert_eq!(panel.panel.focus.as_deref(), Some("codex"));
+    panel.pointer_at(away);
+    assert_eq!(panel.panel.focus, None);
+
+    panel.click_at(codex);
+    for at in [away, other] {
+        panel.pointer_at(at);
+        assert!(panel.menu_open());
+        assert_eq!(panel.panel.focus.as_deref(), Some("codex"), "with the pointer at {at:?}");
+    }
+    panel.pointer_at(away);
+    panel.key(egui::Key::Escape, egui::Modifiers::NONE);
+    assert_eq!(panel.panel.focus, None, "closed, no assistant's stand out");
+
+    // The picture of an assistant's menu shows it.
+    assert_eq!(Driver::new("assistant", 1000.0, 900.0).panel.focus.as_deref(), Some("claude-code"));
+}
+
 #[test]
 fn adding_an_assistant_registers_the_apps_with_it() {
     for width in [480.0, 1000.0] {

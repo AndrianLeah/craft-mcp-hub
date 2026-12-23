@@ -654,7 +654,6 @@ pub fn arrange(panel: &mut Panel, ctx: &egui::Context, scene: &str) {
             ctx.memory_mut(|memory| memory.open_popup(egui::Id::new(("more", "photocraft"))));
         }
         "assistant" => {
-            panel.focus = Some("claude-code".to_string());
             ctx.memory_mut(|memory| memory.open_popup(egui::Id::new(("assistant", "claude-code")).with("menu")));
         }
         "clients-more" | "clients-none" | "clients-hidden" => ctx.memory_mut(|memory| memory.open_popup(egui::Id::new("add an assistant"))),

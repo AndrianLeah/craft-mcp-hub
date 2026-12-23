@@ -7,6 +7,7 @@
 - **`--like photocraft` starts an app exactly like PhotoCraft.** A build added like PhotoCraft or AniCraft lost that they save into one folder: it was given several, and its save folder couldn't be chosen. Add it again to correct one added before. A PhotoCraft build whose help is read is started right too, and *Start it like* in the panel offers every app the hub knows. `--like` for an app the hub already knows had no effect and is refused now, saying what to do; `--settings` is kept for every app.
 - **Uninstalling leaves nothing behind.** `~/.crafthub/tool-help.json`, new in 1.2.0, was missing from what the uninstaller deletes, so the hub's folder stayed.
 - **What turns no longer keeps the processor busy.** While Diagnose checked an app, the hub was being uninstalled or a custom app's file was looked at, the panel drew itself again at the screen's full rate for a small turning mark. It does so twenty times a second now, as everywhere else, and the mark is the same one.
+- **An assistant's lines keep standing out while its menu is open.** On the map they went back to the others as soon as the pointer moved from the assistant to its menu, which is where you look to see what it is working in.
 
 ## 1.2.2
 

@@ -90,7 +90,8 @@ pub struct Panel {
     pub icon: Option<egui::TextureHandle>,
     /// The tab open under the band.
     pub tab: Tab,
-    /// The assistant under the pointer on the map, whose lines stand out.
+    /// The assistant whose lines stand out on the map: the one under the pointer, or whose menu is
+    /// open.
     pub focus: Option<String>,
     /// The app the Details open on, when a card was clicked.
     pub details_focus: Option<String>,

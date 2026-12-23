@@ -160,8 +160,8 @@ impl Panel {
         let card_rect = |i: usize| Rect::from_min_size(pos2(app_x, apps_top + i as f32 * (CARD_HEIGHT + CARD_GAP)), vec2(app_width, CARD_HEIGHT));
 
         // One line per chat, from its assistant into the hub and out to its app. Thick while it
-        // works, thin when idle, dashed when the app failed; the assistant under the pointer's
-        // stand out.
+        // works, thin when idle, dashed when the app failed; those of the assistant under
+        // the pointer, or whose menu is open, stand out.
         let focus = self.focus.clone();
         let strands: Vec<(usize, usize, &model::Chat)> = cards
             .iter()
@@ -220,14 +220,15 @@ impl Panel {
         }
 
         // The assistants: under the pointer, its lines stand out; clicked, its menu.
-        let mut hovered = None;
+        let (mut hovered, mut opened) = (None, None);
         for (i, assistant) in shown.iter().enumerate() {
             let rect = assistant_rect(i);
             let id = egui::Id::new(("assistant", assistant.key()));
             let response = ui.interact(rect, id, Sense::click());
             response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &assistant.name));
             let dim = focus.as_ref().is_some_and(|focus| *focus != assistant.key());
-            let fill = if response.hovered() || ui.memory(|m| m.is_popup_open(id.with("menu"))) { th().popup } else { th().surface };
+            let menu = ui.memory(|memory| memory.is_popup_open(id.with("menu")));
+            let fill = if response.hovered() || menu { th().popup } else { th().surface };
             ui.painter().rect_filled(rect, CornerRadius::same(12), fill);
             let alpha = if dim { 0.45 } else { 1.0 };
             ui.painter().circle_filled(pos2(rect.left() + 21.0, rect.center().y), 7.0, theme::client_color(assistant.client).gamma_multiply(alpha));
@@ -245,14 +246,13 @@ impl Panel {
             if response.hovered() {
                 hovered = Some(assistant.key());
             }
+            if menu {
+                opened = Some(assistant.key());
+            }
             let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
             self.assistant_menu(ui, assistant, &response, response.rect.right_top() + vec2(8.0, 0.0), now);
         }
-        if ui.rect_contains_pointer(area) || hovered.is_some() {
-            self.focus = hovered;
-        } else {
-            self.focus = None;
-        }
+        self.focus = opened.or(hovered);
         // + Add an assistant, under them.
         let last = assistant_rect(shown.len().saturating_sub(1));
         let add_rect = Rect::from_min_size(pos2(area.left() + 6.0, if shown.is_empty() { area.top() + 10.0 } else { last.bottom() + 10.0 }), vec2(150.0, 24.0));
