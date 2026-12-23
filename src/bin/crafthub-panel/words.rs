@@ -5,13 +5,18 @@
 //! as it is.
 
 use crate::text::sentence;
+use crafthub::catalog::{Refusal, UpdateError};
+use crafthub::clients::{ClientError, Format, Unfit};
 use crafthub::config::{PortOwner, ServerId, SettingsError, Unreadable, LIVE_SUFFIX};
-use crafthub::control::{CheckError, StartError, Stranger};
+use crafthub::control::{CheckError, CloseError, StartError, Stranger};
 use crafthub::doctor::{Found, Topic};
 use crafthub::download::DownloadError;
-use crafthub::hub::{live_id, ActionError, AppState, Done, Files, PortConflict, Problem, StateTip};
+use crafthub::fetch::FetchError;
+use crafthub::files::WriteError;
+use crafthub::hub::{live_id, ActionError, AppState, DescriptionError, Done, Files, PortConflict, Problem, StateTip};
 use crafthub::linuxapp;
 use crafthub::uninstall::{LeftOver, Step, Undone};
+use std::path::Path;
 use std::time::Duration;
 
 /// How an app is, at length: over its state in the Details, and on its card when it failed. One that
@@ -159,6 +164,18 @@ pub fn check_error(why: &CheckError) -> String {
     }
 }
 
+/// Why the library an app's engine has open wasn't closed.
+fn close_error(error: &CloseError) -> String {
+    match error {
+        CloseError::Server(why) => check_error(why),
+        CloseError::NoConnection => tr!("the server does not answer"),
+        CloseError::NoAnswer => tr!("no answer from the server"),
+        CloseError::Refused => tr!("the server refused the request"),
+        CloseError::NotClosed(None) => tr!("the library could not be closed"),
+        CloseError::NotClosed(Some(why)) => why.clone(),
+    }
+}
+
 /// Why a check couldn't be made or passed, in a few words, for the card. The whole answer goes in
 /// its tooltip.
 pub fn check_in_short(error: &ActionError, took: Duration) -> String {
@@ -208,12 +225,162 @@ fn settings_error(error: &SettingsError) -> String {
             tr!("the hub's settings are being changed by another program (lock {lock}): try again", lock = lock.display())
         }
         SettingsError::NoLock { lock, why } => tr!("cannot take the settings' lock {lock}: {why}", lock = lock.display(), why = why),
-        SettingsError::NotWritten { file, why } => tr!("cannot write {file}: {why}", file = file.display(), why = why),
+        SettingsError::NotWritten { file, why } => not_written(file, why),
     }
+}
+
+/// Why the list of apps is still the one there was.
+fn catalog_error(error: &UpdateError) -> String {
+    match error {
+        UpdateError::Download(why) => download_error(why),
+        UpdateError::Refused(why) => {
+            let why = match why {
+                Refusal::TooLarge => tr!("it is larger than it may be"),
+                Refusal::NoSignature => tr!("it has no signature"),
+                Refusal::NotASignature => tr!("its signature can't be read"),
+                Refusal::OtherSignature => tr!("its signature isn't ArtCraft's"),
+                Refusal::NoApp => tr!("it has no app the hub can read"),
+            };
+            tr!("The list of apps was downloaded, but not kept: {why}.", why = why)
+        }
+        UpdateError::NotWritten { file, why } => not_written(file, why),
+    }
+}
+
+/// Why an app's command-line tool wasn't fetched.
+fn fetch_error(error: &FetchError) -> String {
+    match error {
+        FetchError::ComesWithApp { app } => tr!("{name}'s command-line tool comes with its installer on this system.", name = app),
+        FetchError::NotInstalled { app } => tr!("{name} is not installed: install it with the ArtCraft launcher first.", name = app),
+        FetchError::NotPublished { app } => {
+            tr!("The list of apps doesn't say where {name} is published, so its command-line tool can't be downloaded.", name = app)
+        }
+        FetchError::NoVersion { app } => tr!("Could not read which version of {name} is installed.", name = app),
+        FetchError::Busy { app } => tr!("{name}'s command-line tool is already being downloaded.", name = app),
+        FetchError::Download(why) => download_error(why),
+        FetchError::NotInRelease { app, version, asset } => {
+            tr!("The {name} {version} release has no {file}.", name = app, version = version, file = asset)
+        }
+        FetchError::OtherSum { asset } => tr!("The download of {file} does not match its checksum; nothing was installed.", file = asset),
+        FetchError::NoProgram { asset, program } => tr!("{file} has no {program} in it.", file = asset, program = program),
+        FetchError::NoDeveloper { app, program } => tr!(
+            "The list of apps names no developer for {name}, so who signed {program} can't be checked; nothing was installed.",
+            name = app,
+            program = program
+        ),
+        FetchError::NotSigned { app, asset, program } => {
+            tr!("{program} in {file} is not signed by {name}'s developer; nothing was installed.", program = program, file = asset, name = app)
+        }
+        FetchError::Disk { folder, why } => tr!("could not write in {folder}: {why}", folder = folder.display(), why = why),
+    }
+}
+
+fn download_error(error: &DownloadError) -> String {
+    match error {
+        DownloadError::NoCurl => tr!("curl was not found on this computer"),
+        DownloadError::Failed { url, why } => tr!("could not download {url}: {why}", url = url, why = why),
+    }
+}
+
+fn not_written(file: &Path, why: &WriteError) -> String {
+    let why = match why {
+        WriteError::ReadOnly(_) => tr!("it is read-only"),
+        WriteError::System(why) => why.clone(),
+    };
+    tr!("cannot write {file}: {why}", file = file.display(), why = why)
 }
 
 fn unreadable(settings: &Unreadable) -> String {
     tr!("{file} can't be read: {why}", file = settings.file.display(), why = settings.why)
+}
+
+/// Why an assistant's settings couldn't be read or changed.
+fn client_error(error: &ClientError) -> String {
+    match error {
+        ClientError::NotRead { file, why } => tr!("{file} can't be read: {why}", file = file.display(), why = why),
+        ClientError::NotWritten { file, why } => not_written(file, why),
+        ClientError::NotDeleted { file, why } => tr!("could not delete {file}: {why}", file = file.display(), why = why),
+        ClientError::NotCopied { file, folder, why } => tr!(
+            "could not keep a copy of {file} in {folder} ({why}), so it was left as it is.",
+            file = file.display(),
+            folder = folder.display(),
+            why = why
+        ),
+        ClientError::Unfit { file, why } => {
+            tr!("{file} {why}, so it was left as it is. Fix it, then try again.", file = file.display(), why = unfit(why))
+        }
+        ClientError::Busy { file, lock } => {
+            tr!("{file} is being changed by another program (lock {lock}): try again", file = file.display(), lock = lock.display())
+        }
+        ClientError::NoLock { lock, why } => tr!("cannot take the lock {lock}: {why}", lock = lock.display(), why = why),
+        ClientError::AlwaysWritten { file } => {
+            tr!("{file} is being written by another program all the time: try again", file = file.display())
+        }
+        ClientError::MayHave { file, app: Some(app) } => {
+            tr!("{file} can't be read, so it may still have {app}", file = file.display(), app = app)
+        }
+        ClientError::MayHave { file, app: None } => tr!("{file} can't be read, so it may still have your apps", file = file.display()),
+        ClientError::UnknownFormat { client, format } => {
+            tr!("the hub's settings say that {client} keeps its own in `{format}`, a format the hub doesn't know", client = client, format = format)
+        }
+        ClientError::NoClaude => tr!(
+            "Claude Code's `claude` program was not found on this computer, and the hub adds apps to Claude Code through it: set CRAFTHUB_CLAUDE to the program's path"
+        ),
+        ClientError::Refused(why) => tr!("Claude Code did not accept the server: {why}", why = why),
+        ClientError::NotRemoved(why) => tr!("Claude Code could not remove the server: {why}", why = why),
+        ClientError::ServerNotCopied { app, folder, why } => tr!(
+            "could not keep a copy of Claude Code's {app} server in {folder} ({why}), so it was left as it is.",
+            app = app,
+            folder = folder.display(),
+            why = why
+        ),
+        ClientError::NotReplaced { app, why, left_in } => {
+            let before = match left_in {
+                None => tr!("The {app} server it had is as it was.", app = app),
+                Some(copy) => tr!("The {app} server it had could not be put back: it is in {file}.", app = app, file = copy.display()),
+            };
+            format!("{}\n{before}", client_error(why))
+        }
+        ClientError::Each(apps) => of_each(apps.iter().map(|(app, why)| (app.as_str(), why))),
+    }
+}
+
+/// Why each of these couldn't be done, on a line of its own.
+fn of_each<'a>(errors: impl Iterator<Item = (&'a str, &'a ClientError)>) -> String {
+    errors.map(|(name, why)| format!("{name}: {}", client_error(why))).collect::<Vec<_>>().join("\n")
+}
+
+/// What is in a settings file that the hub can't change: these words follow the file's name.
+fn unfit(why: &Unfit) -> String {
+    match why {
+        Unfit::Invalid { format: Format::Json, why } => tr!("is not plain JSON ({why})", why = why),
+        Unfit::Invalid { format: Format::Jsonc, why } => tr!("is not valid JSON with comments ({why})", why = why),
+        Unfit::Invalid { format: Format::Toml, why } => tr!("is not valid TOML ({why})", why = why),
+        Unfit::NoObject => tr!("does not hold a JSON object"),
+        Unfit::OtherUnderKey { format: Format::Json | Format::Jsonc, key } => tr!("has a `{key}` that is not an object", key = key),
+        Unfit::OtherUnderKey { format: Format::Toml, key } => tr!("has a `{key}` that is not a table", key = key),
+        Unfit::KeyTwice { key } => tr!("has `{key}` in it twice", key = key),
+        Unfit::AppTwice { app, key } => tr!("has `{app}` twice in its `{key}`", app = app, key = key),
+    }
+}
+
+/// Why an assistant can't be described to the hub, or be forgotten.
+fn description_error(error: &DescriptionError) -> String {
+    match error {
+        DescriptionError::BadId(id) => tr!("`{id}` can't be an assistant's id: use lowercase letters, digits and dashes.", id = id),
+        DescriptionError::AlreadyKnown(id) => tr!("The hub already knows `{id}`: add it in the Overview.", id = id),
+        DescriptionError::BuiltIn(id) => tr!("The hub knows `{id}` by itself, so it can't be forgotten: it can only be turned off.", id = id),
+        DescriptionError::NotFullPath(file) => tr!("Give the settings file as a full path, not `{file}`.", file = file),
+        DescriptionError::NoFolder(file) => {
+            tr!("The folder of {file} does not exist. Check where the assistant really keeps its settings.", file = file.display())
+        }
+        DescriptionError::HasComments(file) => {
+            tr!("{file} is not plain JSON, but it can be read as JSON with comments: describe it as that.", file = file.display())
+        }
+        DescriptionError::OtherFormat { file, format } => {
+            tr!("{file} could not be read as {format}, so the hub can't change it.", file = file.display(), format = format)
+        }
+    }
 }
 
 /// What an action did, though not all of it worked. `name` is its app's or its assistant's.
@@ -225,6 +392,8 @@ pub fn in_part(done: &Done, name: &str) -> String {
         Done::Changed => tr!("The change is kept, but {name} couldn't restart.", name = name),
         Done::ClientOn => tr!("{client} is on, but your apps couldn't be added to it.", client = name),
         Done::ClientOff => tr!("{client} is off, but it may still have your apps.", client = name),
+        Done::DescribedAnew { .. } => tr!("{client} is described anew, but it may not have your apps yet.", client = name),
+        Done::Forgotten { .. } => tr!("{client} is forgotten, but it may still have your apps.", client = name),
     }
 }
 
@@ -247,6 +416,11 @@ fn problem(problem: &Problem) -> String {
         Problem::NotAdded { id, live: false } => tr!("{id} has not been added yet: turn it on to add it.", id = id),
         Problem::NotAdded { id, live: true } => tr!("{id} has not been set up yet: turn it on to set it up.", id = id),
         Problem::NotInstalled { app } => tr!("{name} is not installed.", name = app),
+        Problem::NoTool { app } => tr!(
+            "{name} is not installed: its command-line tool was not found. If it is somewhere unusual, as a portable app is, add its folder in \"Where to look for apps\".",
+            name = app
+        ),
+        Problem::Fetch(why) => fetch_error(why),
         Problem::BadId(id) => tr!("`{id}` can't be an app id: use lowercase letters, digits and dashes.", id = id),
         Problem::LiveId(id) => {
             tr!("`{id}` can't be an app id: names ending in {suffix} are for the apps' live servers.", id = id, suffix = LIVE_SUFFIX)
@@ -258,19 +432,23 @@ fn problem(problem: &Problem) -> String {
             "The hub knows how to start {id}, so it can't be started like another app. A build of your own is added under an id of its own, such as my-{id}.",
             id = id
         ),
+        Problem::NoProfile { like } => tr!("The hub isn't sure how `{id}` is started, so no other app can be started like it.", id = like),
         Problem::NoPort { id } => tr!("{id} has no port: give it one in Details.", id = id),
         Problem::Port(conflict) | Problem::ControlPort(conflict) => port_conflict(conflict),
         Problem::NoClient => tr!("No AI assistant is on, so there is nowhere to add the app: add an assistant in the Overview first."),
-        Problem::Clients(clients) => clients.iter().map(|(client, why)| format!("{client}: {why}")).collect::<Vec<_>>().join("\n"),
+        Problem::Clients(clients) => of_each(clients.iter().map(|(client, why)| (*client, why))),
+        Problem::Client(why) => client_error(why),
+        Problem::OldPlace(why) => tr!("your apps may still be where they were: {why}", why = client_error(why)),
+        Problem::Description(why) => description_error(why),
         Problem::EngineFailed { app, why } => tr!("The server is up, but the {name} engine does not start: {why}", name = app, why = why),
         Problem::NoServer(why) => no_start(why),
         Problem::Settings(why) => settings_error(why),
-        Problem::Download(DownloadError::NoCurl) => tr!("curl was not found on this computer"),
-        Problem::Download(DownloadError::Failed { url, why }) => tr!("could not download {url}: {why}", url = url, why = why),
-        Problem::Other(why) => why.clone(),
+        Problem::Catalog(why) => catalog_error(why),
         Problem::Check(why) => check_error(why),
+        Problem::Library(why) => close_error(why),
         Problem::NoFile(path) => tr!("There is no file at {path}.", path = path),
         Problem::NoFolder(path) => tr!("There is no folder at {path}.", path = path),
+        Problem::NotLookedIn(folder) => tr!("The hub doesn't look for apps in {folder}.", folder = folder),
         Problem::AnyFile { app } => {
             tr!("The {name} engine can't be restricted to a folder: its command-line tool has no option for it.", name = app)
         }
@@ -445,12 +623,80 @@ mod tests {
         Unreadable { file: "D:/config.toml".into(), why: owned("line 3: a comma too many") }
     }
 
-    fn settings_errors() -> [SettingsError; 4] {
+    fn settings_errors() -> [SettingsError; 5] {
         [
             SettingsError::Unreadable(broken()),
             SettingsError::Busy { lock: "D:/config.toml.lock".into() },
             SettingsError::NoLock { lock: "D:/config.toml.lock".into(), why: owned("access denied") },
-            SettingsError::NotWritten { file: "D:/config.toml".into(), why: owned("the disk is full") },
+            SettingsError::NotWritten { file: "D:/config.toml".into(), why: WriteError::ReadOnly("D:/config.toml".into()) },
+            SettingsError::NotWritten { file: "D:/config.toml".into(), why: WriteError::System(owned("the disk is full")) },
+        ]
+    }
+
+    fn download_errors() -> [DownloadError; 2] {
+        [DownloadError::NoCurl, DownloadError::Failed { url: owned("https://example.com/a"), why: owned("no such host") }]
+    }
+
+    fn fetch_errors() -> Vec<FetchError> {
+        let (app, asset, program) = (|| owned("PhotoCraft"), || owned("photocraft-cli-0.23.1.zip"), || owned("photocraft-cli"));
+        let mut errors = vec![
+            FetchError::ComesWithApp { app: app() },
+            FetchError::NotInstalled { app: app() },
+            FetchError::NotPublished { app: app() },
+            FetchError::NoVersion { app: app() },
+            FetchError::Busy { app: app() },
+            FetchError::NotInRelease { app: app(), version: owned("0.23.1"), asset: asset() },
+            FetchError::OtherSum { asset: asset() },
+            FetchError::NoProgram { asset: asset(), program: program() },
+            FetchError::NoDeveloper { app: app(), program: program() },
+            FetchError::NotSigned { app: app(), asset: asset(), program: program() },
+            FetchError::Disk { folder: "D:/tools".into(), why: owned("the disk is full") },
+        ];
+        errors.extend(download_errors().map(FetchError::Download));
+        errors
+    }
+
+    /// Every way an assistant's settings can't be read or changed.
+    fn client_errors() -> Vec<ClientError> {
+        let (file, folder, why) = (|| "D:/mcp.json".into(), || "D:/backup".into(), || owned("access denied"));
+        let (app, key) = (|| owned("photocraft"), || owned("mcpServers"));
+        let refused = || Box::new(ClientError::Refused(owned("not allowed")));
+        let mut errors = vec![
+            ClientError::NotRead { file: file(), why: why() },
+            ClientError::NotWritten { file: file(), why: WriteError::ReadOnly(file()) },
+            ClientError::NotDeleted { file: file(), why: why() },
+            ClientError::NotCopied { file: file(), folder: folder(), why: why() },
+            ClientError::Busy { file: file(), lock: "D:/clients.lock".into() },
+            ClientError::NoLock { lock: "D:/clients.lock".into(), why: why() },
+            ClientError::AlwaysWritten { file: file() },
+            ClientError::MayHave { file: file(), app: Some(app()) },
+            ClientError::MayHave { file: file(), app: None },
+            ClientError::UnknownFormat { client: "mine", format: owned("yaml") },
+            ClientError::NoClaude,
+            *refused(),
+            ClientError::NotRemoved(owned("not allowed")),
+            ClientError::ServerNotCopied { app: app(), folder: folder(), why: why() },
+            ClientError::NotReplaced { app: app(), why: refused(), left_in: None },
+            ClientError::NotReplaced { app: app(), why: refused(), left_in: Some("D:/copy.json".into()) },
+            ClientError::Each(vec![(app(), ClientError::NoClaude), (owned("figcraft"), *refused())]),
+        ];
+        let formats = [Format::Json, Format::Jsonc, Format::Toml];
+        let unfit = formats.into_iter().flat_map(|format| [Unfit::Invalid { format, why: owned("line 2") }, Unfit::OtherUnderKey { format, key: key() }]);
+        let unfit = unfit.chain([Unfit::NoObject, Unfit::KeyTwice { key: key() }, Unfit::AppTwice { app: app(), key: key() }]);
+        errors.extend(unfit.map(|why| ClientError::Unfit { file: file(), why }));
+        errors
+    }
+
+    fn description_errors() -> [DescriptionError; 7] {
+        let (id, file) = (|| owned("mine"), || "D:/mcp.json".into());
+        [
+            DescriptionError::BadId(id()),
+            DescriptionError::AlreadyKnown(id()),
+            DescriptionError::BuiltIn(id()),
+            DescriptionError::NotFullPath(owned("mcp.json")),
+            DescriptionError::NoFolder(file()),
+            DescriptionError::HasComments(file()),
+            DescriptionError::OtherFormat { file: file(), format: Format::Toml },
         ]
     }
 
@@ -546,11 +792,13 @@ mod tests {
             Problem::LiveId(owned("x-live")),
             Problem::NoEngine { tool: owned("figcraft.exe") },
             Problem::OwnProfile { id: id() },
+            Problem::NoProfile { like: owned("fork") },
             Problem::NoPort { id: id() },
             Problem::NoClient,
             Problem::EngineFailed { app: app(), why: owned("no licence") },
             Problem::NoFile(owned("D:/x")),
             Problem::NoFolder(owned("D:/x")),
+            Problem::NotLookedIn(owned("D:/x")),
             Problem::AnyFile { app: app() },
             Problem::OneFolder { app: app() },
             Problem::SavesAnywhere { app: app() },
@@ -562,17 +810,35 @@ mod tests {
             Problem::Port(PortConflict::Given { port: 7801, to: PortOwner::Desktop(id()) }),
         ];
         problems.extend(everyone().map(|by| Problem::Port(PortConflict::Used { port: 7801, by })));
-        let failed = DownloadError::Failed { url: owned("https://example.com/a"), why: owned("no such host") };
-        problems.extend([DownloadError::NoCurl, failed].map(Problem::Download));
+        problems.push(Problem::NoTool { app: app() });
+        problems.extend(fetch_errors().into_iter().map(Problem::Fetch));
+        problems.extend(download_errors().map(|why| Problem::Catalog(UpdateError::Download(why))));
+        let refusals = [Refusal::TooLarge, Refusal::NoSignature, Refusal::NotASignature, Refusal::OtherSignature, Refusal::NoApp];
+        problems.extend(refusals.map(|why| Problem::Catalog(UpdateError::Refused(why))));
+        problems.push(Problem::Catalog(UpdateError::NotWritten { file: "D:/catalog.toml".into(), why: WriteError::System(owned("the disk is full")) }));
+        problems.extend(client_errors().into_iter().flat_map(|why| [Problem::Client(why.clone()), Problem::OldPlace(why)]));
+        problems.extend(description_errors().map(Problem::Description));
         problems.extend(start_errors().map(Problem::NoServer));
         problems.extend(settings_errors().map(Problem::Settings));
         problems.extend(check_errors().into_iter().map(Problem::Check));
+        let asked = CloseError::Server(CheckError::Unreachable { port: 7801 });
+        let closing = [asked, CloseError::NoConnection, CloseError::NoAnswer, CloseError::Refused, CloseError::NotClosed(None)];
+        problems.extend(closing.map(Problem::Library));
         problems
     }
 
-    fn done_in_part() -> [Done; 6] {
+    fn done_in_part() -> [Done; 8] {
         let app = || owned("PhotoCraft");
-        [Done::TurnedOn { app: app() }, Done::TurnedOff, Done::Removed { id: app() }, Done::Changed, Done::ClientOn, Done::ClientOff]
+        [
+            Done::TurnedOn { app: app() },
+            Done::TurnedOff,
+            Done::Removed { id: app() },
+            Done::Changed,
+            Done::ClientOn,
+            Done::ClientOff,
+            Done::DescribedAnew { id: owned("mine") },
+            Done::Forgotten { id: owned("mine") },
+        ]
     }
 
     /// Everything the panel says for the hub's own types.
@@ -604,6 +870,11 @@ mod tests {
                 undone(&Undone::KeepSettings(broken())),
                 "D:/config.toml non si può leggere: line 3: a comma too many: potrebbe nominare app personalizzate ancora in un assistente AI"
             );
+            let clients = vec![("Codex", ClientError::Unfit { file: "D:/config.toml".into(), why: Unfit::KeyTwice { key: owned("mcp_servers") } })];
+            assert_eq!(
+                problem(&Problem::Clients(clients)),
+                "Codex: D:/config.toml contiene due volte `mcp_servers`, quindi è stato lasciato com'è. Correggilo, poi riprova."
+            );
             let older = AppState { stale: true, tip: Some(StateTip::AppClosed), ..demo_state() };
             assert_eq!(tip(&older), "L'app è stata chiusa. La riapre il prossimo comando che ne ha bisogno. Riavviala per applicare le impostazioni attuali.");
         });
@@ -619,14 +890,15 @@ mod tests {
         assert_eq!(state_tip(&StateTip::Failed(owned("no licence"))), "no licence");
         assert_eq!(found(&Found::Tool(owned("photocraft-cli 0.23.1"))), "photocraft-cli 0.23.1");
         assert_eq!(check_error(&CheckError::Failed(owned("no licence"))), "no licence");
+        assert_eq!(close_error(&CloseError::NotClosed(Some(owned("no licence")))), "no licence");
         assert_eq!(undone(&Undone::Other(owned("the disk is full"))), "The disk is full");
-        let clients = || Problem::Clients(vec![("Codex", owned("it is read-only")), ("Cursor", owned("it is gone"))]);
-        assert_eq!(problem(&clients()), "Codex: it is read-only\nCursor: it is gone");
-        assert_eq!(problem(&Problem::Other(owned("no network"))), "no network");
+        let clients = || Problem::Clients(vec![("Claude Code", ClientError::Refused(owned("not allowed"))), ("Codex", ClientError::NoClaude)]);
+        let of_each = format!("Claude Code: Claude Code did not accept the server: not allowed\nCodex: {}", client_error(&ClientError::NoClaude));
+        assert_eq!(problem(&clients()), of_each);
         let engine = || Problem::EngineFailed { app: owned("PhotoCraft"), why: owned("no licence") };
         assert_eq!(
             problems(&ActionError { done: None, problems: vec![engine(), clients()] }),
-            "The server is up, but the PhotoCraft engine does not start: no licence\nIt could not be registered everywhere either.\nCodex: it is read-only\nCursor: it is gone"
+            format!("The server is up, but the PhotoCraft engine does not start: no licence\nIt could not be registered everywhere either.\n{of_each}")
         );
         assert_eq!(check_in_short(&engine().into(), Duration::ZERO), problem(&engine()), "a server that didn't start for the check");
     }

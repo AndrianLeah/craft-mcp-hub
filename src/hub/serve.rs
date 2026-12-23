@@ -68,7 +68,7 @@ impl App {
             roots: self.given_roots(),
             library_tools: self.profile.library && self.live.is_none(),
             recent: self.recent_files(),
-            update: Some(Arc::new(move || update_tool(&base))),
+            update: Some(Arc::new(move || update_tool(&base).map_err(|why| why.to_string()))),
             update_timing: Default::default(),
             idle_stop: self.idle_stop,
             quiet_stop: self.quiet_stop,

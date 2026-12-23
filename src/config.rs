@@ -1,5 +1,6 @@
 //! The hub's settings: which apps are set up, on which port, and how custom apps are started.
 
+use crate::files::WriteError;
 use crate::lock;
 use crate::profiles::Start;
 use crate::{files, paths};
@@ -110,8 +111,8 @@ pub enum SettingsError {
     Busy { lock: PathBuf },
     /// The lock couldn't be taken, for what the system says.
     NoLock { lock: PathBuf, why: String },
-    /// The file couldn't be written, for what the system says.
-    NotWritten { file: PathBuf, why: String },
+    /// The file couldn't be written.
+    NotWritten { file: PathBuf, why: WriteError },
 }
 
 impl fmt::Display for SettingsError {
@@ -332,8 +333,8 @@ impl Config {
     /// Writes what has changed since `before` into the file, whose other lines stay as they are, with
     /// the comments. A file that isn't there yet is written whole.
     fn save_to(&self, file: &Path, before: &Config) -> Result<(), SettingsError> {
-        let not_written = |why: String| SettingsError::NotWritten { file: file.to_path_buf(), why };
-        let whole = toml::to_string_pretty(self).map_err(|e| not_written(e.to_string()))?;
+        let not_written = |why: WriteError| SettingsError::NotWritten { file: file.to_path_buf(), why };
+        let whole = toml::to_string_pretty(self).map_err(|e| not_written(WriteError::System(e.to_string())))?;
         let text = match fs::read_to_string(file) {
             Ok(text) if !text.trim().is_empty() => {
                 let new = edited(files::without_bom(&text), before, self, &whole).unwrap_or(whole);
@@ -342,7 +343,7 @@ impl Config {
             }
             _ => whole,
         };
-        files::write_atomic(file, text.as_bytes()).map_err(|e| not_written(e.to_string()))
+        files::write_atomic(file, text.as_bytes()).map_err(not_written)
     }
 
     /// How long the app's engine may sit with no session before its server stops it: the app's own

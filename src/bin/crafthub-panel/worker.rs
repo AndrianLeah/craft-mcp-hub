@@ -25,6 +25,8 @@ pub enum Wrong {
     Each(Vec<(String, ActionError)>),
     /// The custom app is added, by this id, but it couldn't be turned on.
     Added { id: String, error: ActionError },
+    /// It asked something of the system, not of the hub, which says this.
+    System(String),
 }
 
 impl From<ActionError> for Wrong {
@@ -42,11 +44,12 @@ impl Wrong {
         let done = match self {
             Wrong::One(error) => in_part(error, name),
             Wrong::Each(errors) if errors.iter().all(|(_, error)| error.done.is_some()) => job.done_in_part(),
-            Wrong::Each(_) => None,
+            Wrong::Each(_) | Wrong::System(_) => None,
             Wrong::Added { error, .. } => in_part(error, name).or_else(|| Some(tr!("{name} is added, but couldn't turn on.", name = name))),
         };
         let why = match self {
             Wrong::One(error) | Wrong::Added { error, .. } => words::problems(error),
+            Wrong::System(why) => why.clone(),
             Wrong::Each(errors) => {
                 let of_each = |(name, error): &(String, ActionError)| match in_part(error, name) {
                     Some(done) => format!("{done}\n{}", words::problems(error)),
@@ -60,14 +63,14 @@ impl Wrong {
         let app = match self {
             // What is out of the hub has no diagnosis.
             Wrong::One(ActionError { done: Some(Done::Removed { .. }), .. }) | Wrong::Each(_) => None,
-            Wrong::One(_) => job.about().map(str::to_string),
+            Wrong::One(_) | Wrong::System(_) => job.about().map(str::to_string),
             Wrong::Added { id, .. } => Some(id.clone()),
         };
         let mut failure = Failure { in_part, app, ..Failure::of(job, &said, why) };
         // A free port is offered to the app that was to be turned on.
         let turning_on = match self {
             Wrong::One(error) => job.turns_on().then_some(error),
-            Wrong::Each(_) => None,
+            Wrong::Each(_) | Wrong::System(_) => None,
             Wrong::Added { error, .. } => Some(error),
         };
         let taken = |problem: &Problem| match problem {
@@ -314,7 +317,7 @@ impl Work<'_> {
                 off.map(|()| Some(Note::done(tr!("{client} no longer has your apps.", client = name), ""))).map_err(Wrong::One)
             }
             Job::SetLanguage(code) => self.hub.set_language(code).map(|()| None).map_err(Wrong::One),
-            Job::OpenLanguageFolder => self.hub.open_language_folder().map(|()| None).map_err(Wrong::One),
+            Job::OpenLanguageFolder => self.hub.open_language_folder().map(|()| None).map_err(Wrong::System),
             Job::SetTheme(theme) => self.hub.set_theme(*theme).map(|()| None).map_err(Wrong::One),
             // These have a window of their own, which says it all.
             Job::Diagnose(id) => {
@@ -533,11 +536,13 @@ mod tests {
     use crate::model::Badge;
     use crate::shared::{DiagnosisView, Removal, Tone};
     use crate::testing::Folder;
+    use crafthub::clients::ClientError;
     use crafthub::config::{Config, PortOwner, Theme};
-    use crafthub::control::{CheckOk, Stranger};
+    use crafthub::control::{CheckError, CheckOk, Stranger};
     use crafthub::doctor::{Check, Diagnosis};
     use crafthub::paths;
     use crafthub::uninstall::LeftOver;
+    use std::path::{Path, PathBuf};
     use std::sync::mpsc;
 
     /// Runs `check` in a test program of its own on a hub of its own, where no AI client is enabled:
@@ -552,6 +557,13 @@ mod tests {
         std::fs::create_dir(scratch.join("hub")).unwrap();
         std::fs::write(scratch.join("hub").join("config.toml"), "clients = []\n").unwrap();
         crate::ui_tests::alone_in(&path, Some(&scratch), || {});
+    }
+
+    #[allow(clippy::permissions_set_readonly_false)]
+    fn read_only(file: &Path, on: bool) {
+        let mut permissions = std::fs::metadata(file).unwrap().permissions();
+        permissions.set_readonly(on);
+        std::fs::set_permissions(file, permissions).unwrap();
     }
 
     /// A hub that touches nothing: it writes down what it is asked for, and does it, fails at it or
@@ -574,7 +586,7 @@ mod tests {
 
         /// One that fails at this.
         fn failing(what: &str) -> PretendHub {
-            PretendHub::with(what, format!("{what} failed"))
+            PretendHub::with(what, CheckError::Failed(format!("{what} failed")))
         }
 
         fn does(&self, what: String) -> Result<(), ActionError> {
@@ -654,8 +666,8 @@ mod tests {
             let _ = self.does(format!("diagnose {id}"));
             Diagnosis { checks: Vec::new(), report: format!("the report of {id}") }
         }
-        fn open_language_folder(&self) -> Result<(), ActionError> {
-            self.does("open languages".into())
+        fn open_language_folder(&self) -> Result<(), String> {
+            Ok(self.does("open languages".into())?)
         }
         fn removal(&self) -> Removal {
             let _ = self.does("removal".into());
@@ -821,6 +833,15 @@ mod tests {
         }
     }
 
+    /// Opening it is asked of the system, so what the system says is shown.
+    #[test]
+    fn a_languages_folder_that_cant_be_opened_says_why() {
+        let shared = worked(&PretendHub::failing("open languages"), demo::shared(Scene::Main), &[Job::OpenLanguageFolder]);
+        let failure = shared.failure.expect("the window");
+        assert_eq!((failure.title.as_str(), failure.text.as_str()), ("The folder for the languages couldn't be opened", "open languages failed"));
+        assert!(failure.badge() == Badge::Problem && failure.fix.is_none() && failure.app.is_none());
+    }
+
     #[test]
     fn a_job_on_every_app_goes_on_when_one_fails() {
         let on = |shared: &Shared| -> Vec<String> { shared.rows.iter().filter(|row| row.state.is_on()).map(|row| row.app.id.clone()).collect() };
@@ -845,11 +866,13 @@ mod tests {
     #[test]
     fn a_job_done_in_part_says_what_is_left() {
         let app = || "photocraft".to_string();
-        let codex = || vec![Problem::Clients(vec![("Codex", "config.toml is read-only".to_string())])];
+        let unread = || ClientError::NotRead { file: "config.toml".into(), why: "access denied".to_string() };
+        let codex = || vec![Problem::Clients(vec![("Codex", unread())])];
         let not_ready = || vec![Problem::EngineFailed { app: "PhotoCraft".to_string(), why: "no licence".to_string() }];
-        let other = || vec![Problem::Other("config.toml is read-only".to_string())];
+        let asked = || vec![Problem::Client(unread())];
         let on = || Done::TurnedOn { app: "PhotoCraft".to_string() };
-        let (codex_says, engine_says) = ("Codex: config.toml is read-only", "The server is up, but the PhotoCraft engine does not start: no licence");
+        let (codex_says, engine_says) =
+            ("Codex: config.toml can't be read: access denied", "The server is up, but the PhotoCraft engine does not start: no licence");
         let cases = [
             (Job::TurnOn(app()), "turn on photocraft", on(), codex(), "PhotoCraft is on, but could not be registered everywhere", codex_says),
             (Job::TurnOff(app()), "turn off photocraft", Done::TurnedOff, codex(), "PhotoCraft is off, but some assistants may still have it", codex_says),
@@ -866,17 +889,17 @@ mod tests {
                 Job::SetClient("codex", true),
                 "enable codex",
                 Done::ClientOn,
-                other(),
+                asked(),
                 "Codex is on, but your apps couldn't be added to it",
-                "config.toml is read-only",
+                "config.toml can't be read: access denied",
             ),
             (
                 Job::SetClient("codex", false),
                 "disable codex",
                 Done::ClientOff,
-                other(),
+                asked(),
                 "Codex is off, but it may still have your apps",
-                "config.toml is read-only",
+                "config.toml can't be read: access denied",
             ),
         ];
         for (job, asks, done, problems, title, text) in cases {
@@ -903,7 +926,7 @@ mod tests {
         assert_eq!(failure.text, each.join("\n\n"));
         // One of them is still on: that is what the title says.
         let mut one_on = all;
-        one_on[0].1 = Problem::Other("it broke".to_string()).into();
+        one_on[0].1 = CheckError::Failed("it broke".to_string()).into();
         let failure = worked(&PretendHub { fails: one_on, ..Default::default() }, demo::shared(Scene::Main), &[Job::AllOff]).failure.expect("the window");
         assert_eq!((failure.title.as_str(), failure.in_part), ("Not every app could turn off", false));
         assert!(failure.text.starts_with(&format!("{}: it broke\n\n", on[0].1)), "{}", failure.text);
@@ -1049,27 +1072,33 @@ mod tests {
         });
     }
 
+    /// An app that Cursor has from the hub, and Codex, off, with this in its settings file. The file.
+    fn a_fork_in_cursor_and_in_codex(this: &str) -> PathBuf {
+        let file = |client: &str| {
+            let file = clients::get(client).expect("a client the hub knows").settings_file();
+            assert!(file.starts_with(paths::home_dir()), "{}", file.display());
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            file
+        };
+        let (cursor, codex) = (file("cursor"), file("codex"));
+        let program = paths::home_dir().join("fork-cli");
+        std::fs::write(&program, "").unwrap();
+        let settings = format!(
+            "clients = [\"cursor\"]\n[apps.fork]\nname = \"My Fork\"\nport = 17802\ncustom = true\ncli = ['{}']\nargs = [\"mcp\"]\n",
+            program.display()
+        );
+        std::fs::write(paths::config_file(), settings).unwrap();
+        std::fs::write(cursor, r#"{ "mcpServers": { "fork": { "command": "crafthub", "args": ["connect", "fork"] } } }"#).unwrap();
+        std::fs::write(&codex, this).unwrap();
+        codex
+    }
+
     /// What the hub itself says it did when one assistant's settings can't be written: each of these
     /// jobs was done.
     #[test]
     fn a_hub_that_cant_write_one_assistants_settings_says_what_it_did() {
         in_a_scratch_hub("a_hub_that_cant_write_one_assistants_settings_says_what_it_did", || {
-            let file = |client: &str| {
-                let file = clients::get(client).expect("a client the hub knows").settings_file();
-                assert!(file.starts_with(paths::home_dir()), "{}", file.display());
-                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-                file
-            };
-            let (cursor, codex) = (file("cursor"), file("codex"));
-            let program = paths::home_dir().join("fork-cli");
-            std::fs::write(&program, "").unwrap();
-            let settings = format!(
-                "clients = [\"cursor\"]\n[apps.fork]\nname = \"My Fork\"\nport = 17802\ncustom = true\ncli = ['{}']\nargs = [\"mcp\"]\n",
-                program.display()
-            );
-            std::fs::write(paths::config_file(), settings).unwrap();
-            std::fs::write(cursor, r#"{ "mcpServers": { "fork": { "command": "crafthub", "args": ["connect", "fork"] } } }"#).unwrap();
-            std::fs::write(codex, "fork = \n").unwrap();
+            a_fork_in_cursor_and_in_codex("fork = \n");
             for (job, title) in [
                 (Job::SetClient("codex", true), "Codex is on, but your apps couldn't be added to it"),
                 (Job::SetClient("codex", false), "Codex is off, but it may still have your apps"),
@@ -1083,6 +1112,33 @@ mod tests {
                 assert_eq!((failure.title.as_str(), failure.badge()), (title, Badge::Notice), "{job:?}: {}", failure.text);
                 assert!(failure.text.contains("config.toml"), "{job:?}: {}", failure.text);
             }
+        });
+    }
+
+    /// Why an assistant's settings can't be changed is in the panel's language, whatever was asked, and
+    /// only what the file's reader says of the mistake isn't.
+    #[test]
+    fn why_an_assistants_settings_stay_as_they_are_is_said_in_italian() {
+        in_a_scratch_hub("why_an_assistants_settings_stay_as_they_are_is_said_in_italian", || {
+            crate::lang::choose("it");
+            let codex = a_fork_in_cursor_and_in_codex("fork = \n");
+            let file = codex.display();
+            let said = |job: Job| {
+                let shared = Mutex::new(Shared::default());
+                refresh(&shared);
+                done(job, &shared);
+                let failure = lock(&shared).failure.clone().expect("the window");
+                failure.text
+            };
+            let fix = "quindi è stato lasciato com'è. Correggilo, poi riprova.";
+            assert_eq!(said(Job::SetClient("codex", true)), format!("{file} non è TOML valido (TOML parse error at line 1, column 8), {fix}"));
+            assert_eq!(said(Job::TurnOff("fork".into())), format!("Codex: {file} non si può leggere, quindi potrebbe avere ancora fork"));
+            assert_eq!(said(Job::SetClient("codex", false)), format!("{file} non si può leggere, quindi potrebbe avere ancora le tue app"));
+
+            a_fork_in_cursor_and_in_codex("model = \"x\"\n");
+            read_only(&codex, true);
+            assert_eq!(said(Job::SetClient("codex", true)), format!("non è stato possibile scrivere {file}: è di sola lettura"));
+            read_only(&codex, false);
         });
     }
 
@@ -1129,6 +1185,21 @@ mod tests {
                 assert!(said.starts_with(&format!("{} non si può leggere: TOML parse error at line 1, ", file.display())), "{job:?}: {said}");
                 assert!(said.ends_with(then), "{job:?}: {said}");
             }
+        });
+    }
+
+    /// Settings kept read-only on purpose stay as they are: that is said as everything else is.
+    #[test]
+    fn settings_that_are_read_only_are_said_to_be_in_italian() {
+        in_a_scratch_hub("settings_that_are_read_only_are_said_to_be_in_italian", || {
+            crate::lang::choose("it");
+            let file = paths::config_file();
+            read_only(&file, true);
+            let shared = Mutex::new(Shared::default());
+            done(Job::SetTheme(Some(Theme::Dark)), &shared);
+            let said = lock(&shared).failure.clone().expect("the window").text;
+            assert_eq!(said, format!("non è stato possibile scrivere {}: è di sola lettura", file.display()));
+            read_only(&file, false);
         });
     }
 

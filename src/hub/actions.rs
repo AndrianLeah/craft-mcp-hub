@@ -138,7 +138,7 @@ pub(super) fn prepare(hub: &Hub, id: &str, options: &AddOptions) -> Result<Prepa
     let mut settings = None;
     if started_as_saved(builtin, custom) {
         let profile = match &options.like {
-            Some(like) => hub.builtin(like).filter(|p| !p.probe).ok_or_else(|| format!("`{like}` has no verified profile to copy."))?.clone(),
+            Some(like) => hub.builtin(like).filter(|p| !p.probe).ok_or_else(|| Problem::NoProfile { like: like.clone() })?.clone(),
             None => profiles::probe(&cli).ok_or_else(|| {
                 let program = cli.first().map(Path::new);
                 Problem::NoEngine { tool: program.map(paths::file_name).unwrap_or_default() }

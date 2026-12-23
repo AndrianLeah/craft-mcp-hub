@@ -74,7 +74,7 @@ pub fn remove_app_folder(folder: &str) -> Result<(), ActionError> {
         let before = folders.len();
         folders.retain(|saved| !paths::same_path(saved, folder) && !paths::same_path(saved, &full));
         if folders.len() == before {
-            return Err(format!("The hub doesn't look for apps in {folder}: `crafthub app-folders` lists the folders it looks in.").into());
+            return Err(Problem::NotLookedIn(folder.to_string()).into());
         }
         Ok(())
     })

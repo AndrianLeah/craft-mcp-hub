@@ -1,11 +1,11 @@
 //! The kinds of settings files the clients keep: JSON, JSON with comments (Zed) and TOML (Codex). A
 //! change touches only the hub's own entries, and keeps the rest as it was.
 
+use super::Unfit;
 use crate::files::{self, with_line_endings_of};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::fmt;
-use std::str::FromStr;
 
 /// The servers of a client, by name.
 pub type Servers = Map<String, Value>;
@@ -31,12 +31,10 @@ impl fmt::Display for Format {
     }
 }
 
-impl FromStr for Format {
-    type Err = String;
-
-    fn from_str(text: &str) -> Result<Format, String> {
-        let known = [Format::Json, Format::Jsonc, Format::Toml].into_iter().find(|format| format.to_string().eq_ignore_ascii_case(text));
-        known.ok_or_else(|| format!("`{text}` is not a format the hub knows (json, jsonc or toml)"))
+impl Format {
+    /// The format called this in the hub's settings.
+    pub fn named(name: &str) -> Option<Format> {
+        [Format::Json, Format::Jsonc, Format::Toml].into_iter().find(|format| format.to_string().eq_ignore_ascii_case(name))
     }
 }
 
@@ -132,9 +130,8 @@ impl Format {
     }
 
     /// The text with the app's bridge under its name, in place of what was there; its bridge from
-    /// elsewhere is only updated (see [`updated`]). Why not, when it can't be done: a few words that
-    /// follow the file's name.
-    pub(super) fn set(self, text: &str, key: &str, bridge: &Bridge, shape: Shape) -> Result<String, String> {
+    /// elsewhere is only updated (see [`updated`]).
+    pub(super) fn set(self, text: &str, key: &str, bridge: &Bridge, shape: Shape) -> Result<String, Unfit> {
         let entry = bridge.entry(shape);
         let from_elsewhere = self.read(text, key).and_then(|servers| servers.get(bridge.app).map(|server| is_bridge(server, bridge.app))).unwrap_or(false);
         let changed = self.change(text, key, |servers| if from_elsewhere { servers.update(bridge.app, &entry) } else { servers.set(bridge.app, &entry) })?;
@@ -142,7 +139,7 @@ impl Format {
     }
 
     /// The text without the app's entry.
-    pub(super) fn remove(self, text: &str, key: &str, app: &str) -> Result<String, String> {
+    pub(super) fn remove(self, text: &str, key: &str, app: &str) -> Result<String, Unfit> {
         let changed = self.change(text, key, |servers| servers.remove(app))?;
         self.took(changed, key, app, |server| server.is_none())
     }
@@ -184,10 +181,10 @@ impl Format {
         text.is_empty() || (self != Format::Toml && text == "{}")
     }
 
-    fn change(self, text: &str, key: &str, change: impl FnOnce(&mut dyn Entries)) -> Result<String, String> {
+    fn change(self, text: &str, key: &str, change: impl FnOnce(&mut dyn Entries)) -> Result<String, Unfit> {
         let plain = files::without_bom(text);
         if self != Format::Toml && times(plain, key) > 1 {
-            return Err(format!("has `{key}` in it twice"));
+            return Err(Unfit::KeyTwice { key: key.to_string() });
         }
         match self {
             Format::Json => change_json(plain, key, change),
@@ -198,12 +195,12 @@ impl Format {
 
     /// The changed text, once it is read back as the client reads it. An edit goes to the first of two
     /// entries with one name, and a client takes the last: it would seem done, and change nothing.
-    fn took(self, changed: String, key: &str, app: &str, as_wanted: impl FnOnce(Option<&Value>) -> bool) -> Result<String, String> {
+    fn took(self, changed: String, key: &str, app: &str, as_wanted: impl FnOnce(Option<&Value>) -> bool) -> Result<String, Unfit> {
         let servers = self.read(&changed, key).unwrap_or_default();
         if as_wanted(servers.get(app)) {
             Ok(changed)
         } else {
-            Err(format!("has `{app}` twice in its `{key}`"))
+            Err(Unfit::AppTwice { app: app.to_string(), key: key.to_string() })
         }
     }
 }
@@ -239,17 +236,18 @@ fn indent_of(text: &str) -> &str {
 
 /// Changes the servers under `key`, and writes the file back the way it was written: same key order,
 /// indentation and line endings.
-fn change_json(text: &str, key: &str, change: impl FnOnce(&mut dyn Entries)) -> Result<String, String> {
-    let mut root: Value = if text.trim().is_empty() { json!({}) } else { serde_json::from_str(text).map_err(|e| format!("is not plain JSON ({e})"))? };
+fn change_json(text: &str, key: &str, change: impl FnOnce(&mut dyn Entries)) -> Result<String, Unfit> {
+    let invalid = |why: String| Unfit::Invalid { format: Format::Json, why };
+    let mut root: Value = if text.trim().is_empty() { json!({}) } else { serde_json::from_str(text).map_err(|e| invalid(e.to_string()))? };
     let servers = root
         .as_object_mut()
-        .ok_or("does not hold a JSON object")?
+        .ok_or(Unfit::NoObject)?
         .entry(key)
         .or_insert_with(|| json!({}))
         .as_object_mut()
-        .ok_or_else(|| format!("has a `{key}` that is not an object"))?;
+        .ok_or_else(|| Unfit::OtherUnderKey { format: Format::Json, key: key.to_string() })?;
     change(servers);
-    write_json(text, &root)
+    write_json(text, &root).map_err(invalid)
 }
 
 /// The value as JSON, written the way `text` is.
@@ -316,10 +314,11 @@ fn times(text: &str, key: &str) -> usize {
 
 /// Changes the servers under `key` in the file's syntax tree, so that only the entry it touches is
 /// written anew: comments, blank lines, layout and line endings stay as they were.
-fn change_jsonc(text: &str, key: &str, change: impl FnOnce(&mut dyn Entries)) -> Result<String, String> {
-    let root = jsonc_parser::cst::CstRootNode::parse(text, &jsonc_options()).map_err(|e| format!("is not valid JSON with comments ({e})"))?;
-    let object = root.object_value_or_create().ok_or("does not hold a JSON object")?;
-    let mut servers = object.object_value_or_create(key).ok_or_else(|| format!("has a `{key}` that is not an object"))?;
+fn change_jsonc(text: &str, key: &str, change: impl FnOnce(&mut dyn Entries)) -> Result<String, Unfit> {
+    let format = Format::Jsonc;
+    let root = jsonc_parser::cst::CstRootNode::parse(text, &jsonc_options()).map_err(|e| Unfit::Invalid { format, why: e.to_string() })?;
+    let object = root.object_value_or_create().ok_or(Unfit::NoObject)?;
+    let mut servers = object.object_value_or_create(key).ok_or_else(|| Unfit::OtherUnderKey { format, key: key.to_string() })?;
     change(&mut servers);
     let mut out = root.to_string();
     if text.trim().is_empty() && !out.ends_with('\n') {
@@ -387,15 +386,17 @@ fn read_toml(text: &str, key: &str) -> Option<Servers> {
 }
 
 /// Changes the table of servers under `key`; comments and layout of the rest are kept.
-fn change_toml(text: &str, key: &str, change: impl FnOnce(&mut dyn Entries)) -> Result<String, String> {
-    let mut doc = text.parse::<toml_edit::DocumentMut>().map_err(|e| format!("is not valid TOML ({})", e.to_string().lines().next().unwrap_or("")))?;
+fn change_toml(text: &str, key: &str, change: impl FnOnce(&mut dyn Entries)) -> Result<String, Unfit> {
+    let format = Format::Toml;
+    let first_line = |e: toml_edit::TomlError| e.to_string().lines().next().unwrap_or_default().to_string();
+    let mut doc = text.parse::<toml_edit::DocumentMut>().map_err(|e| Unfit::Invalid { format, why: first_line(e) })?;
     let servers = doc.entry(key).or_insert_with(|| {
         // Implicit: only the `[<key>.<name>]` tables are written, no empty `[<key>]`.
         let mut table = toml_edit::Table::new();
         table.set_implicit(true);
         toml_edit::Item::Table(table)
     });
-    change(servers.as_table_mut().ok_or_else(|| format!("has a `{key}` that is not a table"))?);
+    change(servers.as_table_mut().ok_or_else(|| Unfit::OtherUnderKey { format, key: key.to_string() })?);
     Ok(doc.to_string())
 }
 
@@ -498,8 +499,10 @@ pub(super) mod tests {
     #[test]
     fn refuses_json_it_cannot_parse() {
         let with_comment = "{\n  // my servers\n  \"mcpServers\": {}\n}\n";
-        assert!(Format::Json.set(with_comment, "mcpServers", &bridge("figcraft"), Shape::Typed).is_err());
-        assert!(Format::Json.set("[]", "mcpServers", &bridge("figcraft"), Shape::Typed).is_err());
+        let set = |text: &str| Format::Json.set(text, "mcpServers", &bridge("figcraft"), Shape::Typed);
+        assert!(matches!(set(with_comment), Err(Unfit::Invalid { format: Format::Json, why }) if why.contains("line 2")));
+        assert_eq!(set("[]"), Err(Unfit::NoObject));
+        assert_eq!(set(r#"{ "mcpServers": [] }"#), Err(Unfit::OtherUnderKey { format: Format::Json, key: "mcpServers".to_string() }));
         assert!(Format::Json.read(with_comment, "mcpServers").is_none());
     }
 
@@ -539,9 +542,12 @@ pub(super) mod tests {
 
     #[test]
     fn zed_settings_it_cannot_read_are_left_alone() {
-        for text in ["{ 'theme': 'One Dark' }", "[]", "{ \"context_servers\": [] }", "{ \"ui_font_size\": 16"] {
-            assert!(Format::Jsonc.set(text, "context_servers", &bridge("figcraft"), Shape::Plain).is_err(), "{text}");
+        let set = |text: &str| Format::Jsonc.set(text, "context_servers", &bridge("figcraft"), Shape::Plain);
+        for text in ["{ 'theme': 'One Dark' }", "{ \"ui_font_size\": 16"] {
+            assert!(matches!(set(text), Err(Unfit::Invalid { format: Format::Jsonc, .. })), "{text}");
         }
+        assert_eq!(set("[]"), Err(Unfit::NoObject));
+        assert_eq!(set("{ \"context_servers\": [] }"), Err(Unfit::OtherUnderKey { format: Format::Jsonc, key: "context_servers".to_string() }));
         assert!(Format::Jsonc.read("{ 'theme': 'One Dark' }", "context_servers").is_none());
     }
 
@@ -597,16 +603,24 @@ pub(super) mod tests {
     fn a_file_with_something_twice_is_refused() {
         let key = r#"{ "servers": { "other": {} }, "servers": { "more": {} } }"#;
         for format in [Format::Json, Format::Jsonc] {
-            assert_eq!(format.set(key, "servers", &bridge("figcraft"), Shape::Plain).unwrap_err(), "has `servers` in it twice", "{format}");
-            assert_eq!(format.remove(key, "servers", "more").unwrap_err(), "has `servers` in it twice", "{format}");
+            let twice = Err(Unfit::KeyTwice { key: "servers".to_string() });
+            assert_eq!(format.set(key, "servers", &bridge("figcraft"), Shape::Plain), twice, "{format}");
+            assert_eq!(format.remove(key, "servers", "more"), twice, "{format}");
             // Another key that is there twice is no matter.
             assert!(format.set(r#"{ "a": 1, "a": 2 }"#, "servers", &bridge("figcraft"), Shape::Plain).is_ok(), "{format}");
         }
         let server = r#"{ "servers": { "figcraft": { "command": "one" }, "figcraft": { "command": "two" } } } // mine"#;
-        let why = "has `figcraft` twice in its `servers`";
-        assert_eq!(Format::Jsonc.set(server, "servers", &bridge("figcraft"), Shape::Plain).unwrap_err(), why);
-        assert_eq!(Format::Jsonc.remove(server, "servers", "figcraft").unwrap_err(), why);
-        assert!(Format::Toml.set("[servers]\n[servers]\n", "servers", &bridge("figcraft"), Shape::Plain).unwrap_err().contains("not valid TOML"));
+        let twice = Err(Unfit::AppTwice { app: "figcraft".to_string(), key: "servers".to_string() });
+        assert_eq!(Format::Jsonc.set(server, "servers", &bridge("figcraft"), Shape::Plain), twice);
+        assert_eq!(Format::Jsonc.remove(server, "servers", "figcraft"), twice);
+    }
+
+    #[test]
+    fn toml_it_cannot_change_is_refused() {
+        let set = |text: &str| Format::Toml.set(text, "servers", &bridge("figcraft"), Shape::Plain);
+        let why = "TOML parse error at line 2, column 1".to_string();
+        assert_eq!(set("[servers]\n[servers]\n"), Err(Unfit::Invalid { format: Format::Toml, why }), "where it is, without the lines that show it");
+        assert_eq!(set("servers = 1\n"), Err(Unfit::OtherUnderKey { format: Format::Toml, key: "servers".to_string() }));
     }
 
     /// Written the same way in the settings and on the command line, in small letters or not.
@@ -615,9 +629,10 @@ pub(super) mod tests {
         use clap::ValueEnum;
         for format in [Format::Json, Format::Jsonc, Format::Toml] {
             let name = format.to_string();
-            assert_eq!((name.parse(), name.to_uppercase().parse(), <Format as ValueEnum>::from_str(&name, true)), (Ok(format), Ok(format), Ok(format)));
+            assert_eq!((Format::named(&name), Format::named(&name.to_uppercase())), (Some(format), Some(format)));
+            assert_eq!(<Format as ValueEnum>::from_str(&name, true), Ok(format));
         }
-        assert_eq!("yaml".parse::<Format>().unwrap_err(), "`yaml` is not a format the hub knows (json, jsonc or toml)");
+        assert_eq!(Format::named("yaml"), None);
     }
 
     /// The hub was somewhere else when it registered the app, and the person added to its entry since:

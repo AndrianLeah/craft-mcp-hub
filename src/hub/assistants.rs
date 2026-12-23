@@ -1,6 +1,7 @@
 //! The AI clients the hub registers the apps with: which ones, and those described by hand.
 
 use super::*;
+use std::fmt;
 
 /// What to tell someone who turns an app on while no AI client is enabled.
 pub fn no_client_hint() -> String {
@@ -35,7 +36,7 @@ pub fn enable_client(id: &str) -> Result<Vec<String>, ActionError> {
         config.clients = Some(ids);
         Ok(())
     })?;
-    client.register(&as_strs(&on)).map_err(|why| ActionError::from(why).after(Done::ClientOn))?;
+    client.register(&as_strs(&on)).map_err(|why| ActionError::from(Problem::Client(why)).after(Done::ClientOn))?;
     Ok(on)
 }
 
@@ -54,7 +55,7 @@ pub fn disable_client(id: &str) -> Result<(), ActionError> {
     for app in apps.iter().filter(|app| app.port != 0 && !clients::registered_anywhere(&app.id)) {
         control::shutdown(&app.id, app.port);
     }
-    removed.map_err(|why| ActionError::from(why).after(Done::ClientOff))
+    removed.map_err(|why| ActionError::from(Problem::Client(why)).after(Done::ClientOff))
 }
 
 /// How an AI client the hub doesn't know keeps its MCP servers.
@@ -70,24 +71,73 @@ pub struct ClientOptions {
     pub restart: bool,
 }
 
+/// Why a client can't be described to the hub like this, or be forgotten. As text it is what the
+/// command line prints.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DescriptionError {
+    BadId(String),
+    /// The hub knows this client by itself: it is only turned on.
+    AlreadyKnown(String),
+    /// The hub knows this client by itself: it is only turned off.
+    BuiltIn(String),
+    /// The settings file was given like this, which depends on the folder one is in.
+    NotFullPath(String),
+    NoFolder(PathBuf),
+    /// The settings file isn't the plain JSON it was said to be, but JSON with comments.
+    HasComments(PathBuf),
+    /// The settings file isn't in the format it was said to be in.
+    OtherFormat {
+        file: PathBuf,
+        format: Format,
+    },
+}
+
+impl fmt::Display for DescriptionError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            DescriptionError::BadId(id) => write!(f, "`{id}` can't be a client id: use lowercase letters, digits and dashes."),
+            DescriptionError::AlreadyKnown(id) => write!(f, "The hub already knows `{id}`: enable it with `crafthub clients on {id}`."),
+            DescriptionError::BuiltIn(id) => write!(f, "`{id}` is built in and can't be removed: `crafthub clients off {id}` disables it."),
+            DescriptionError::NotFullPath(file) => write!(f, "Give the settings file as a full path, not `{file}`."),
+            DescriptionError::NoFolder(file) => {
+                write!(f, "The folder of {} does not exist. Check where the client really keeps its MCP settings.", file.display())
+            }
+            DescriptionError::HasComments(file) => {
+                write!(f, "{} could not be read as json, but as JSON with comments it can: add `--format jsonc`, which keeps them.", file.display())
+            }
+            DescriptionError::OtherFormat { file, format } => write!(
+                f,
+                "{} could not be read as {format}, so the hub can't edit it. Add the servers by hand instead: `crafthub snippet` prints them.",
+                file.display()
+            ),
+        }
+    }
+}
+
+impl From<DescriptionError> for ActionError {
+    fn from(why: DescriptionError) -> ActionError {
+        Problem::Description(why).into()
+    }
+}
+
 /// Describes an AI client to the hub, so it can register apps with it like the built-in ones. A new
 /// one is not enabled yet: `None`. One described before may be: the hub's servers go from where they
 /// were to where it says now, and the ids of the apps registered there are returned.
 pub fn add_client(id: &str, options: ClientOptions) -> Result<Option<Vec<String>>, ActionError> {
     config::ensure_writable()?;
     if !valid_id(id) {
-        return Err(format!("`{id}` can't be a client id: use lowercase letters, digits and dashes.").into());
+        return Err(DescriptionError::BadId(id.to_string()).into());
     }
     if clients::is_built_in(id) {
-        return Err(format!("The hub already knows `{id}`: enable it with `crafthub clients on {id}`.").into());
+        return Err(DescriptionError::AlreadyKnown(id.to_string()).into());
     }
     let format = options.format;
     let file = paths::from_home(&options.file);
     if !file.is_absolute() {
-        return Err(format!("Give the settings file as a full path, not `{}`.", options.file).into());
+        return Err(DescriptionError::NotFullPath(options.file).into());
     }
     if !file.parent().is_some_and(Path::is_dir) {
-        return Err(format!("The folder of {} does not exist. Check where the client really keeps its MCP settings.", file.display()).into());
+        return Err(DescriptionError::NoFolder(file).into());
     }
     let described = CustomClient {
         name: options.name.unwrap_or_default(),
@@ -114,39 +164,31 @@ pub fn add_client(id: &str, options: ClientOptions) -> Result<Option<Vec<String>
         };
         if !can_read(&described) {
             let with_comments = CustomClient { format: Format::Jsonc.to_string(), ..described.clone() };
-            return Err(if format == Format::Json && can_read(&with_comments) {
-                format!("{} could not be read as json, but as JSON with comments it can: add `--format jsonc`, which keeps them.", file.display())
-            } else {
-                format!(
-                    "{} could not be read as {format}, so the hub can't edit it. Add the servers by hand instead: `crafthub snippet` prints them.",
-                    file.display()
-                )
-            }
-            .into());
+            let has_comments = format == Format::Json && can_read(&with_comments);
+            let file = file.clone();
+            return Err(if has_comments { DescriptionError::HasComments(file) } else { DescriptionError::OtherFormat { file, format } }.into());
         }
         Ok((moved, clients::enabled(config).iter().any(|client| client.id == id)))
     })?;
-    let mut failures = Vec::new();
+    let mut problems = Vec::new();
     if let Some(before) = before.filter(|_| moved) {
         // Taken out through the old description: only it says where they are.
         let all: Vec<String> = Hub::load().apps().into_iter().map(|app| app.id).collect();
-        failures.extend(before.unregister(&as_strs(&all)).err().map(|why| format!("the hub's servers may still be where they were:\n{why}")));
+        problems.extend(before.unregister(&as_strs(&all)).err().map(Problem::OldPlace));
     }
     if enabled {
-        failures.extend(clients::get(id).ok_or_else(|| Problem::UnknownClient(id.to_string()))?.register(&as_strs(&on)).err());
+        let client = clients::get(id).ok_or_else(|| Problem::UnknownClient(id.to_string()))?;
+        problems.extend(client.register(&as_strs(&on)).err().map(Problem::Client));
     }
-    if failures.is_empty() {
-        Ok(enabled.then_some(on))
-    } else {
-        Err(ActionError::from(format!("{id} is described anew, but {}", failures.join("\n"))).after(Done::Changed))
-    }
+    outcome(Some(Done::DescribedAnew { id: id.to_string() }), problems)?;
+    Ok(enabled.then_some(on))
 }
 
 /// Forgets a client that was described to the hub, taking the hub's servers out of it first.
 pub fn remove_client(id: &str) -> Result<(), ActionError> {
     config::ensure_writable()?;
     if clients::is_built_in(id) {
-        return Err(format!("`{id}` is built in and can't be removed: `crafthub clients off {id}` disables it.").into());
+        return Err(DescriptionError::BuiltIn(id.to_string()).into());
     }
     if !Config::load().custom_clients.contains_key(id) {
         return Err(Problem::UnknownClient(id.to_string()).into());
@@ -157,7 +199,7 @@ pub fn remove_client(id: &str) -> Result<(), ActionError> {
         config.custom_clients.remove(id);
         Ok(())
     })?;
-    left.map_err(|why| ActionError::from(format!("{id} is forgotten, but the hub's servers could not be taken out of it:\n{why}")).after(Done::ClientOff))
+    left.map_err(|error| error.after(Done::Forgotten { id: id.to_string() }))
 }
 
 pub(super) fn unknown_client(id: &str) -> String {
@@ -166,4 +208,33 @@ pub(super) fn unknown_client(id: &str) -> String {
         "`{id}` is not an AI client the hub knows. It knows: {}. Another one is described with `crafthub clients add` (see `crafthub guide`).",
         known.join(", ")
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What scripts and people have read so far is printed to the letter.
+    #[test]
+    fn the_command_line_refuses_a_description_in_the_same_words_as_ever() {
+        let (id, file) = (|| "mine".to_string(), || PathBuf::from("mcp.json"));
+        let said = [
+            (DescriptionError::BadId(id()), "`mine` can't be a client id: use lowercase letters, digits and dashes."),
+            (DescriptionError::AlreadyKnown(id()), "The hub already knows `mine`: enable it with `crafthub clients on mine`."),
+            (DescriptionError::BuiltIn(id()), "`mine` is built in and can't be removed: `crafthub clients off mine` disables it."),
+            (DescriptionError::NotFullPath("mcp.json".to_string()), "Give the settings file as a full path, not `mcp.json`."),
+            (DescriptionError::NoFolder(file()), "The folder of mcp.json does not exist. Check where the client really keeps its MCP settings."),
+            (
+                DescriptionError::HasComments(file()),
+                "mcp.json could not be read as json, but as JSON with comments it can: add `--format jsonc`, which keeps them.",
+            ),
+            (
+                DescriptionError::OtherFormat { file: file(), format: Format::Toml },
+                "mcp.json could not be read as toml, so the hub can't edit it. Add the servers by hand instead: `crafthub snippet` prints them.",
+            ),
+        ];
+        for (error, text) in said {
+            assert_eq!(error.to_string(), text);
+        }
+    }
 }
