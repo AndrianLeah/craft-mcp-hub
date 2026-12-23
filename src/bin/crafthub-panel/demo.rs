@@ -1,7 +1,38 @@
-use super::*;
+//! Made-up apps for pictures of the panel: `CRAFTHUB_PANEL_DEMO=<scene>` fills it with them instead
+//! of this computer's. Nothing is run and nothing is saved meanwhile. `CRAFTHUB_PANEL_THEME=light`
+//! or `dark` draws it in that theme.
+//!
+//! The scenes: `main` (a busy afternoon, with the update notice), `readme` (the same without it,
+//! whose version numbers would soon be out of date), `quiet` (nobody using the apps), `many`
+//! (thirteen apps in use by five assistants, one window failing), `details`
+//! (the Details tab), `menu` (the hub's ··· open), `assistant` (an assistant's menu, its lines
+//! standing out), `app-menu` (an app's ··· in Details), `absent` (the apps that aren't installed,
+//! unfolded), `rows-1` and `rows-2` (more states an app can be in), `first-run-looking`,
+//! `first-run-none` and `first-run-found`, `feedback-working`, `feedback-done`, `feedback-client`,
+//! `feedback-checked`, `feedback-problem` and `feedback-copied` (what the hub is doing, and the
+//! note after an action), and the windows: `diagnose-checking`, `diagnose-problem`,
+//! `diagnose-good`, `diagnose-live`, `files`, `files-any`, `custom-start`, `custom-chosen`,
+//! `error`, `uninstall-confirm`, `uninstall-working` and `uninstall-done`; `languages` (the menu
+//! with the languages), `clients-more` (adding an assistant), `clients-none`, `clients-gone`,
+//! `clients-many` and `clients-hidden` (assistants in other numbers), and `live` (apps with their
+//! windows, in Details, with the ··· that adds one).
+
+use crate::app::{Panel, Tab};
+use crate::forms::{CustomForm, RootEdit};
+use crate::shared::{Busy, CheckResult, ClientRow, DiagnosisView, Failure, Link, Note, Row, Shared, Uninstalling};
+use crate::text::home_as_tilde;
+use crate::{lang, model};
 use crafthub::config::{AppConfig, Config, LiveConfig};
 use crafthub::control::Status;
+use crafthub::doctor::{Check, Fix, Mark, Topic};
+use crafthub::hub::{self, AppState, Hub, StateKind};
 use crafthub::profiles::Start;
+use crafthub::sync::lock;
+use crafthub::update_check::{self, Newer};
+use crafthub::{catalog, clients, uninstall};
+use eframe::egui;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 /// An app as a scene has it.
 #[derive(Clone, Copy)]
@@ -437,7 +468,7 @@ fn rows(made: &[Made], absent: &[&str]) -> Vec<Row> {
 }
 
 /// The panel as the scene shows it.
-pub(super) fn shared(scene: &str) -> Shared {
+pub fn shared(scene: &str) -> Shared {
     let (made, absent): (&[Made], &[&str]) = match scene {
         "rows-1" => (ROWS_1, &[]),
         "rows-2" => (ROWS_2, ABSENT),
@@ -628,7 +659,7 @@ fn uninstalling(scene: &str) -> Option<Uninstalling> {
 }
 
 /// What the scene has open: a row's ⋯ menu, the apps that aren't installed, a window.
-pub(super) fn arrange(panel: &mut Panel, ctx: &egui::Context, scene: &str) {
+pub fn arrange(panel: &mut Panel, ctx: &egui::Context, scene: &str) {
     match scene {
         "rows-2" => {
             panel.tab = Tab::Details;

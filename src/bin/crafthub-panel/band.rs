@@ -1,11 +1,24 @@
 //! The jade band on top: the hub's name, the tabs and the hub's menu, then what is happening in
 //! words and in numbers.
 
-use super::*;
+use crate::app::{Panel, Tab};
+use crate::forms::CustomForm;
+use crate::jobs::Job;
+use crate::lang;
+use crate::model::{self, Overview};
+use crate::shared::{Busy, ClientRow};
+use crate::text::{apps, home_as_tilde};
+use crate::theme::{self, th};
+use crate::widgets::{galley, menu_heading, menu_item, paint_more, paint_turning, popup, words, Flat, Look};
+use crafthub::sync::lock;
+use crafthub::uninstall;
+use eframe::egui::{self, pos2, vec2, Align, Color32, CornerRadius, FontId, Layout, Margin, Rect, Sense, Ui, UiBuilder};
+
+const LAUNCHER_URL: &str = "https://getartcraft.com";
 
 /// The numbers on the band: apps working, chats, and what needs the person. Measured, then
 /// placed against the right edge of where they go, or the left when they sit under the headline.
-pub(super) fn figures_row(ui: &mut Ui, overview: &Overview, small: bool, right_aligned: bool) {
+pub fn figures_row(ui: &mut Ui, overview: &Overview, small: bool, right_aligned: bool) {
     let number_size = if small { 26.0 } else { 30.0 };
     let gap = if small { 16.0 } else { 20.0 };
     let mut parts: Vec<(String, String, Option<Color32>)> =
@@ -59,16 +72,7 @@ impl Panel {
     /// The jade band: the hub's name, the tabs and the menu, then what is happening in words and
     /// in numbers.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn band(
-        &mut self,
-        ui: &mut Ui,
-        overview: &Overview,
-        loaded: bool,
-        present: bool,
-        new_apps: usize,
-        busy: Option<&Busy>,
-        client_rows: &[ClientRow],
-    ) {
+    pub fn band(&mut self, ui: &mut Ui, overview: &Overview, loaded: bool, present: bool, new_apps: usize, busy: Option<&Busy>, client_rows: &[ClientRow]) {
         let small = ui.available_width() < 600.0;
         // A low window: the band gives up its numbers when they would go under the words (the
         // words say the same), so the apps keep most of the window.
@@ -179,7 +183,7 @@ impl Panel {
     }
 
     /// Overview | Details: the same size and place either way; the open one is ivory.
-    pub(super) fn tabs(&mut self, ui: &mut Ui) {
+    pub fn tabs(&mut self, ui: &mut Ui) {
         egui::Frame::new().fill(theme::BAND_SOFT).corner_radius(10).inner_margin(Margin::same(2)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
@@ -205,7 +209,7 @@ impl Panel {
     }
 
     /// The hub's own ⋯: what acts on every app, a custom app, the language and theme, uninstalling.
-    pub(super) fn hub_menu(&mut self, ui: &mut Ui, new_apps: usize, loaded: bool, working: bool) {
+    pub fn hub_menu(&mut self, ui: &mut Ui, new_apps: usize, loaded: bool, working: bool) {
         let id = egui::Id::new("hub menu");
         let open = ui.memory(|memory| memory.is_popup_open(id));
         let (rect, button) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());

@@ -1,10 +1,25 @@
 //! The panel's windows over the main one: Diagnose, the files an app may use, the folders to look
 //! in for apps, a custom app, something that went wrong, and uninstalling.
 
-use super::*;
+use crate::app::Panel;
+use crate::jobs::Job;
+use crate::lang;
+use crate::shared::{DiagnosisView, Failure, Note, Uninstalling};
+use crate::text::{and_list, sentence};
+use crate::theme::th;
+use crate::widgets::{
+    check_line, choice, chosen_file, drop_zone, fold, folder_line, foot_fits, left_to_do, list_box, modal, modal_head, step_line, window_button, window_field,
+    window_link, Badge, Flat, FolderClick, LineMark, Look, DIAGNOSE_WIDTH, FAILURE_WIDTH, WINDOW_WIDTH,
+};
+use crafthub::doctor::{self, Check, Fix, Mark, Topic};
+use crafthub::hub::{valid_id, AddOptions};
+use crafthub::sync::lock;
+use crafthub::{paths, uninstall};
+use eframe::egui::{self, Align, Layout, Margin, RichText, Ui};
+use std::path::Path;
 
 /// What uninstalling will do, in the three parts it does it in, as they read before it begins.
-pub(super) fn uninstall_steps(summary: &uninstall::Summary) -> Vec<(uninstall::Stage, String)> {
+pub fn uninstall_steps(summary: &uninstall::Summary) -> Vec<(uninstall::Stage, String)> {
     let mut steps = Vec::new();
     if summary.apps > 0 {
         let step = match (summary.apps, summary.clients.as_slice()) {
@@ -25,7 +40,7 @@ pub(super) fn uninstall_steps(summary: &uninstall::Summary) -> Vec<(uninstall::S
 }
 
 /// A part of uninstalling as it reads while it is under way, once done, and before.
-pub(super) fn uninstall_stage(stage: uninstall::Stage, apps: usize) -> [String; 3] {
+pub fn uninstall_stage(stage: uninstall::Stage, apps: usize) -> [String; 3] {
     match (stage, apps) {
         (uninstall::Stage::Apps, 1) => [
             tr!("Turning off your app and taking it out of your assistants…"),
@@ -49,7 +64,7 @@ pub(super) fn uninstall_stage(stage: uninstall::Stage, apps: usize) -> [String; 
 }
 
 /// Uninstalling under way, then what it did.
-pub(super) fn uninstall_progress(ctx: &egui::Context, progress: &Uninstalling) {
+pub fn uninstall_progress(ctx: &egui::Context, progress: &Uninstalling) {
     let failures: Vec<&String> = progress.done.iter().filter_map(|(_, _, outcome)| outcome.as_ref().err()).collect();
     let (badge, title, about) = match (progress.finished, failures.is_empty()) {
         (false, _) => (Badge::Working, tr!("Uninstalling Craft MCP Hub…"), tr!("This takes a few seconds.")),
@@ -100,7 +115,7 @@ pub(super) fn uninstall_progress(ctx: &egui::Context, progress: &Uninstalling) {
 impl Panel {
     /// The windows over the panel, each an `egui::Modal` over the dimmed panel. The last one shown
     /// is on top: what went wrong comes last.
-    pub(super) fn windows(&mut self, ctx: &egui::Context, busy: bool) {
+    pub fn windows(&mut self, ctx: &egui::Context, busy: bool) {
         let diagnosis = lock(&self.shared).diagnosis.clone();
         match diagnosis {
             Some(view) => self.diagnosis_window(ctx, &view, busy),
@@ -117,7 +132,7 @@ impl Panel {
     }
 
     /// Opens an app's diagnosis at once, with its checks waiting, and has the worker run them.
-    pub(super) fn diagnose(&mut self, id: &str) {
+    pub fn diagnose(&mut self, id: &str) {
         let row = lock(&self.shared).rows.iter().find(|row| row.app.id == id).map(|row| (row.app.name.clone(), row.state.is_on()));
         let (name, on) = row.unwrap_or_else(|| (id.to_string(), false));
         lock(&self.shared).diagnosis = Some(DiagnosisView { id: id.to_string(), name, on, planned: doctor::planned(id), checks: Vec::new(), report: None });
@@ -126,7 +141,7 @@ impl Panel {
 
     /// Diagnose: the checks as a list, the fix for what failed in its line, and the full report
     /// one click away.
-    pub(super) fn diagnosis_window(&mut self, ctx: &egui::Context, view: &DiagnosisView, busy: bool) {
+    pub fn diagnosis_window(&mut self, ctx: &egui::Context, view: &DiagnosisView, busy: bool) {
         let name = &view.name;
         let running = view.report.is_none();
         // What is wrong: what failed, and what has a fix. Not being in a client is no problem for an
@@ -276,7 +291,7 @@ impl Panel {
 
     /// Files it may use: any file, which is where it starts, or only some folders, which can be
     /// added and taken away. An app that saves into one folder only has that folder chosen too.
-    pub(super) fn files_window(&mut self, ctx: &egui::Context, busy: bool) {
+    pub fn files_window(&mut self, ctx: &egui::Context, busy: bool) {
         let Some(edit) = &mut self.root_edit else { return };
         // A folder dropped on the window is added to the list (or takes the place of the one
         // folder an engine can have).
@@ -394,13 +409,13 @@ impl Panel {
     }
 
     /// Opens the window of the folders the hub also looks in for apps, with the folders it has.
-    pub(crate) fn open_app_folders(&mut self) {
+    pub fn open_app_folders(&mut self) {
         self.app_folders_edit = Some(lock(&self.shared).app_folders.clone());
     }
 
     /// Where else to look for apps: portable apps, or apps installed somewhere unusual. Folders are
     /// added (chosen or dropped) and taken away, and kept with Save.
-    pub(super) fn app_folders_window(&mut self, ctx: &egui::Context, busy: bool) {
+    pub fn app_folders_window(&mut self, ctx: &egui::Context, busy: bool) {
         let Some(folders) = &mut self.app_folders_edit else { return };
         for dropped in ctx.input(|input| input.raw.dropped_files.iter().filter_map(|file| file.path.clone()).collect::<Vec<_>>()) {
             let dropped = dropped.to_string_lossy().into_owned();
@@ -454,7 +469,7 @@ impl Panel {
 
     /// Add a custom app: its command-line tool, dropped or chosen, then its names, filled in from
     /// the file. How to start it is folded away under More options.
-    pub(super) fn custom_window(&mut self, ctx: &egui::Context, busy: bool) {
+    pub fn custom_window(&mut self, ctx: &egui::Context, busy: bool) {
         let Some(form) = &mut self.custom else { return };
         // A file dropped on the window is the app's command-line tool.
         if let Some(dropped) = ctx.input(|input| input.raw.dropped_files.first().and_then(|file| file.path.clone())) {
@@ -544,7 +559,7 @@ impl Panel {
     }
 
     /// What went wrong, with the fix as the main button when there is one.
-    pub(super) fn failure_window(&mut self, ctx: &egui::Context, failure: &Failure) {
+    pub fn failure_window(&mut self, ctx: &egui::Context, failure: &Failure) {
         let (mut close, mut fix, mut diagnose) = (false, false, false);
         let shown = modal(ctx, "failure", FAILURE_WIDTH, |ui| {
             close |= modal_head(ui, Some(Badge::Problem), &failure.title, "", true);
@@ -583,7 +598,7 @@ impl Panel {
     }
 
     /// Uninstalling: first what it will do, then how far along it is, then what it did.
-    pub(super) fn uninstall_windows(&mut self, ctx: &egui::Context, busy: bool) {
+    pub fn uninstall_windows(&mut self, ctx: &egui::Context, busy: bool) {
         let progress = lock(&self.shared).uninstalling.clone();
         if let Some(progress) = progress {
             return uninstall_progress(ctx, &progress);

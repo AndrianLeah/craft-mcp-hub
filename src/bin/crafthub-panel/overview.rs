@@ -1,23 +1,22 @@
-//! The main window: the jade band, and under it the Overview (who is using what) or the Details
-//! (what runs for each app, with every action for it).
+//! The Overview tab: who is using what, as a map or, in a small window, as a list; under it the
+//! apps nobody is using and those the computer doesn't have.
 
-use super::model::{self, Card, CardState, Overview, Problem};
-use super::*;
+use crate::app::Panel;
+use crate::jobs::Job;
+use crate::lang;
+use crate::model::{self, Card, CardState, Overview, Problem};
+use crate::shared::{Busy, CheckResult, ClientRow, Note};
+use crate::text::and_list;
+use crate::theme::{self, th};
+use crate::widgets::{
+    caption, dot, galley, in_the_middle, link, menu_heading, menu_item, paint_caption, paint_fold, paint_text, paint_turning, popup, put_in, words, Flat, Look,
+    BODY_SIZE, SMALL_SIZE,
+};
+use crafthub::sync::lock;
+use crafthub::update_check::{self, Newer};
 use eframe::egui::epaint::CubicBezierShape;
-
-#[path = "band.rs"]
-mod band;
-#[path = "details.rs"]
-mod details;
-#[path = "note.rs"]
-mod note;
-
-/// The two tabs under the band.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Tab {
-    Overview,
-    Details,
-}
+use eframe::egui::{self, pos2, vec2, Align, Color32, CornerRadius, FontId, Layout, Margin, Pos2, Rect, Sense, Stroke, Ui, UiBuilder};
+use std::collections::HashMap;
 
 /// How much room there is: the map needs some, below it the apps are a list.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -43,41 +42,6 @@ const CARD_HEIGHT: f32 = 60.0;
 const CARD_GAP: f32 = 8.0;
 const ASSISTANT_HEIGHT: f32 = 62.0;
 const HUB_SIZE: f32 = 60.0;
-/// How long the note after an action stays, when it isn't about a problem.
-const NOTE_SECS: u64 = 8;
-
-/// Text in the panel's one font, sized.
-fn words(text: impl Into<String>, size: f32, color: Color32) -> RichText {
-    RichText::new(text).size(size).color(color)
-}
-
-fn galley(ui: &Ui, text: &str, size: f32, color: Color32) -> std::sync::Arc<egui::Galley> {
-    ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(size), color)
-}
-
-/// Draws `text` at `at` (its left, vertically centred there), cut short to `width` with an ellipsis.
-fn paint_text(ui: &Ui, at: Pos2, text: &str, size: f32, color: Color32, width: f32) -> Rect {
-    let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), FontId::proportional(size), color);
-    job.wrap = egui::text::TextWrapping { max_width: width.max(1.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
-    let laid = ui.fonts(|fonts| fonts.layout_job(job));
-    let rect = Rect::from_min_size(pos2(at.x, at.y - laid.size().y / 2.0), laid.size());
-    ui.painter().galley(rect.min, laid, color);
-    rect
-}
-
-/// A small arc that turns: something under way.
-fn paint_turning(ui: &Ui, center: Pos2, radius: f32, color: Color32) {
-    let time = ui.input(|input| input.time);
-    let start = (time * 4.0) as f32;
-    let points: Vec<Pos2> = (0..=24)
-        .map(|i| {
-            let angle = start + i as f32 / 24.0 * std::f32::consts::PI * 1.5;
-            center + vec2(angle.cos(), angle.sin()) * radius
-        })
-        .collect();
-    ui.painter().add(egui::Shape::line(points, Stroke::new(2.0_f32, color)));
-    ui.ctx().request_repaint_after(Duration::from_millis(50));
-}
 
 /// The minutes of the last hour, two to a bar, as small bars in the app's colour.
 fn paint_activity(ui: &Ui, rect: Rect, minutes: &[u32], color: Color32) {
@@ -94,41 +58,9 @@ fn paint_activity(ui: &Ui, rect: Rect, minutes: &[u32], color: Color32) {
     }
 }
 
-/// A widget at a place of its own, leaving where the rest goes as it is.
-fn put_in(ui: &mut Ui, at: Rect, widget: impl egui::Widget, enabled: bool) -> egui::Response {
-    let mut place = ui.new_child(UiBuilder::new().max_rect(at));
-    let response = place.add_enabled(enabled, widget);
-    if !enabled {
-        // A button that waits keeps its click from the card under it.
-        ui.interact(at, response.id.with("waits"), Sense::click());
-    }
-    response
-}
-
-/// ⋯, as three dots.
-fn paint_more(painter: &egui::Painter, center: Pos2, color: Color32) {
-    for dx in [-5.0, 0.0, 5.0] {
-        painter.circle_filled(center + vec2(dx, 0.0), 1.6, color);
-    }
-}
-
-/// A heading in small capitals.
-fn paint_caption(ui: &Ui, at: Pos2, text: &str) {
-    let mut job = egui::text::LayoutJob::default();
-    job.append(
-        text,
-        0.0,
-        egui::TextFormat { font_id: FontId::proportional(CAPTION_SIZE), color: th().caption, extra_letter_spacing: 1.2, ..Default::default() },
-    );
-    let laid = ui.fonts(|fonts| fonts.layout_job(job));
-    ui.painter().galley(at, laid, th().caption);
-}
-
 impl Panel {
-    // ------------------------------------------------------------ the overview
-
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn overview_tab(
+    pub fn overview_tab(
         &mut self,
         ui: &mut Ui,
         overview: &Overview,
@@ -461,7 +393,7 @@ impl Panel {
         };
         ui.painter().rect_filled(rect, CornerRadius::same(12), if response.hovered() { th().popup } else { fill });
         let bar = Rect::from_center_size(pos2(rect.left() + 16.0, rect.center().y), vec2(4.0, 30.0));
-        ui.painter().rect_filled(bar, CornerRadius::same(2), card.color);
+        ui.painter().rect_filled(bar, CornerRadius::same(2), theme::rgb(card.color));
         let text_x = rect.left() + 30.0;
         let working_on = busy.filter(|b| b.app.as_deref() == Some(card.id.as_str()));
         // Its fix, or the library's Release, or the activity graph, at the right.
@@ -482,7 +414,7 @@ impl Panel {
             } else if !card.activity.is_empty() {
                 let graph_width = if room == Room::Wide { 120.0 } else { 96.0 };
                 let graph = Rect::from_min_size(pos2(right - graph_width, rect.center().y - 13.0), vec2(graph_width, 26.0));
-                paint_activity(ui, graph, &card.activity, card.color);
+                paint_activity(ui, graph, &card.activity, theme::rgb(card.color));
                 ui.interact(graph, ui.id().with(("activity", &card.id)), Sense::hover())
                     .on_hover_text(tr!("Requests to {app}, minute by minute, in the last hour", app = card.name));
                 right = graph.left() - 10.0;
@@ -543,7 +475,7 @@ impl Panel {
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &card.name));
         ui.painter().rect_filled(rect, CornerRadius::same(12), if response.hovered() { th().popup } else { th().surface });
         let bar = Rect::from_center_size(pos2(rect.left() + 16.0, rect.center().y), vec2(4.0, 26.0));
-        ui.painter().rect_filled(bar, CornerRadius::same(2), card.color.gamma_multiply(0.8));
+        ui.painter().rect_filled(bar, CornerRadius::same(2), theme::rgb(card.color).gamma_multiply(0.8));
         let working_on = busy.filter(|b| b.app.as_deref() == Some(card.id.as_str()));
         let action = match card.state {
             CardState::New => Some((tr!("Add"), if self.first_run { Look::Outline } else { Look::Primary }, Job::Add(card.id.clone()))),
@@ -715,54 +647,4 @@ impl Panel {
 /// "+ Add an assistant", in one piece: never broken over two lines.
 fn add_assistant_link() -> egui::Label {
     egui::Label::new(words(tr!("+ Add an assistant"), 12.5, th().jade_text)).sense(Sense::click()).extend()
-}
-
-/// An assistant's chats on one engine, as the Details list them.
-pub(crate) struct ChatGroup {
-    client: Option<&'static str>,
-    name: String,
-    /// One of them used the app recently; otherwise they only connected.
-    recent: bool,
-    count: usize,
-}
-
-impl ChatGroup {
-    /// "Claude Desktop", or "Claude Desktop ×3" for several chats.
-    pub(crate) fn label(&self) -> String {
-        if self.count > 1 {
-            format!("{} ×{}", self.name, self.count)
-        } else {
-            self.name.clone()
-        }
-    }
-}
-
-/// An engine's chats, one line per assistant with how many chats it has, those using the app
-/// first.
-pub(crate) fn chat_groups(chats: &[crafthub::control::ChatStatus]) -> Vec<ChatGroup> {
-    let mut groups: Vec<ChatGroup> = Vec::new();
-    for chat in chats {
-        let client = clients::identify(&chat.client);
-        let name = client.and_then(clients::get).map_or_else(|| chat.client.split_whitespace().next().unwrap_or("?").to_string(), |c| c.name.to_string());
-        let recent = model::used_recently(chat);
-        match groups.iter_mut().find(|group| group.client == client && group.name == name) {
-            Some(group) => {
-                group.recent |= recent;
-                group.count += 1;
-            }
-            None => groups.push(ChatGroup { client, name, recent, count: 1 }),
-        }
-    }
-    groups.sort_by_key(|group| !group.recent);
-    groups
-}
-
-/// A heading in a menu, in small capitals.
-fn menu_heading(ui: &mut Ui, text: &str) {
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        ui.add_space(12.0);
-        ui.label(caption(text));
-    });
-    ui.add_space(4.0);
 }

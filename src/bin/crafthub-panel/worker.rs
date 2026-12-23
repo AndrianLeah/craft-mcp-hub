@@ -1,10 +1,22 @@
 //! The worker thread: it refreshes what the apps are doing every couple of seconds and runs the
 //! actions the buttons ask for, one at a time, so the window never waits on anything.
 
-use super::*;
+use crate::jobs::Job;
+use crate::shared::{Busy, CheckResult, ClientRow, Failure, Link, Note, Row, Shared};
+use crate::text::{and_list, apps, home_as_tilde};
+use crate::{lang, model};
+use crafthub::clients::{self, Snapshot};
+use crafthub::config::Config;
+use crafthub::hub::{self, App, Hub, StateKind};
+use crafthub::sync::lock;
+use crafthub::{catalog, doctor, uninstall};
+use eframe::egui;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// A failed check in a few words, for the row. The whole answer goes in its tooltip.
-pub(super) fn short_failure(why: &str, took: Duration) -> String {
+pub fn short_failure(why: &str, took: Duration) -> String {
     if why.contains("no answer") || why.contains("does not answer") {
         tr!("no answer in {seconds} s", seconds = took.as_secs().max(1))
     } else if why.contains("no server is running") {
@@ -31,7 +43,7 @@ impl Failure {
     }
 }
 
-pub(super) fn refresh(shared: &Mutex<Shared>) {
+pub fn refresh(shared: &Mutex<Shared>) {
     let hub = Hub::load();
     let registered = Snapshot::take(&hub.config);
     // Clients rewrite their settings often: when none can be read this instant, keep what we have.
@@ -79,7 +91,7 @@ pub(super) fn refresh(shared: &Mutex<Shared>) {
     }
 }
 
-pub(super) fn worker(shared: Arc<Mutex<Shared>>, jobs: Receiver<Job>, ctx: egui::Context) {
+pub fn worker(shared: Arc<Mutex<Shared>>, jobs: Receiver<Job>, ctx: egui::Context) {
     loop {
         refresh(&shared);
         ctx.request_repaint();
@@ -91,7 +103,7 @@ pub(super) fn worker(shared: Arc<Mutex<Shared>>, jobs: Receiver<Job>, ctx: egui:
     }
 }
 
-pub(super) fn run(job: Job, shared: &Mutex<Shared>, ctx: &egui::Context) {
+pub fn run(job: Job, shared: &Mutex<Shared>, ctx: &egui::Context) {
     let name = |id: &str| {
         let shown = lock(shared).rows.iter().find(|r| r.app.id == id).map(|r| r.app.name.clone());
         // A live server that isn't set up yet has no row.
@@ -394,6 +406,9 @@ pub(super) fn run(job: Job, shared: &Mutex<Shared>, ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::demo;
+    use crate::shared::{DiagnosisView, Tone};
+    use crafthub::paths;
     use std::ffi::OsStr;
 
     /// Runs `check` in a test program of its own with a hub folder of its own, where no AI client

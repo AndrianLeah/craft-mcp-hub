@@ -1,8 +1,12 @@
 //! What the overview shows, worked out from the apps' states: who is using what, what is working,
 //! what needs the person. No drawing here, so it can be tested on its own.
 
-use super::*;
+use crate::lang;
+use crate::shared::{ClientRow, Row};
+use crate::text::{and_list, apps, sentence};
+use crafthub::clients;
 use crafthub::control::Status;
+use crafthub::hub::StateKind;
 
 /// A chat counts as using an app while it works in it, and for this long after its last request:
 /// as long as an engine stays up for a quiet session. A chat that only connected (some AI clients
@@ -60,7 +64,8 @@ pub enum CardState {
 pub struct Card {
     pub id: String,
     pub name: String,
-    pub color: Color32,
+    /// The app's own colour: red, green and blue.
+    pub color: [u8; 3],
     pub state: CardState,
     pub chats: Vec<Chat>,
     pub problem: Option<Problem>,
@@ -211,7 +216,7 @@ pub fn overview(rows: &[Row], clients: &[ClientRow]) -> Overview {
         let card = Card {
             id: app.id.clone(),
             name: app.name.clone(),
-            color: Color32::from_rgb(app.color[0], app.color[1], app.color[2]),
+            color: app.color,
             state,
             chats,
             problem,
@@ -448,4 +453,44 @@ pub fn assistant_words(assistant: &Assistant) -> String {
         (1, _) => tr!("working in 1 app"),
         (n, _) => tr!("working in {n} apps", n = n),
     }
+}
+
+/// An assistant's chats on one engine, as the Details list them.
+pub struct ChatGroup {
+    pub client: Option<&'static str>,
+    name: String,
+    /// One of them used the app recently; otherwise they only connected.
+    pub recent: bool,
+    count: usize,
+}
+
+impl ChatGroup {
+    /// "Claude Desktop", or "Claude Desktop ×3" for several chats.
+    pub fn label(&self) -> String {
+        if self.count > 1 {
+            format!("{} ×{}", self.name, self.count)
+        } else {
+            self.name.clone()
+        }
+    }
+}
+
+/// An engine's chats, one line per assistant with how many chats it has, those using the app
+/// first.
+pub fn chat_groups(chats: &[crafthub::control::ChatStatus]) -> Vec<ChatGroup> {
+    let mut groups: Vec<ChatGroup> = Vec::new();
+    for chat in chats {
+        let client = clients::identify(&chat.client);
+        let name = client.and_then(clients::get).map_or_else(|| chat.client.split_whitespace().next().unwrap_or("?").to_string(), |c| c.name.to_string());
+        let recent = used_recently(chat);
+        match groups.iter_mut().find(|group| group.client == client && group.name == name) {
+            Some(group) => {
+                group.recent |= recent;
+                group.count += 1;
+            }
+            None => groups.push(ChatGroup { client, name, recent, count: 1 }),
+        }
+    }
+    groups.sort_by_key(|group| !group.recent);
+    groups
 }

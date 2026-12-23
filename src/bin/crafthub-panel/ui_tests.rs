@@ -3,9 +3,16 @@
 //! Each window and menu is a group there, so it can be checked on its own. Nothing here runs
 //! the hub: what the panel asks for is a job, caught by the test.
 
-use super::*;
-use egui::accesskit::{Action, Node, NodeId, Role, Toggled};
+use crate::app::{Panel, Tab};
+use crate::jobs::Job;
+use crate::widgets::style_panel;
+use crate::{lang, model};
+use crafthub::sync::lock;
+use crafthub::update_check;
+use eframe::egui::accesskit::{Action, Node, NodeId, Role, Toggled};
+use eframe::egui::{self, pos2, vec2, Pos2, Rect};
 use std::collections::HashMap;
+use std::sync::mpsc::Receiver;
 
 /// The panel of a demo scene, driven frame by frame.
 struct Driver {

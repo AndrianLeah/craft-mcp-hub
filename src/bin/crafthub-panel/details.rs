@@ -1,10 +1,24 @@
 //! The Details tab: every app with what runs for it (engines, chats, memory) and every action for
 //! it, with its search and filters.
 
-use super::*;
+use crate::app::{Panel, Tab};
+use crate::forms::RootEdit;
+use crate::jobs::Job;
+use crate::lang;
+use crate::model::{self, chat_groups, ChatGroup, Overview};
+use crate::shared::{Busy, Row};
+use crate::text::{bytes, figures_in_words, since};
+use crate::theme::{self, th};
+use crate::widgets::{
+    caption, cell, checklist, galley, label_up_to, link, menu_item, more_menu, paint_check, paint_fold, paint_more, paint_text, paint_turning, words, Flat,
+    Look, BODY_SIZE, SMALL_SIZE,
+};
+use crafthub::hub::{self, App, AppState, Origin, StateKind};
+use crafthub::paths;
+use eframe::egui::{self, pos2, vec2, Align, Color32, CornerRadius, FontId, Layout, Margin, Rect, RichText, Sense, Stroke, StrokeKind, Ui};
 
 /// An engine in the Details: what it is, what it is doing, who uses it, and what it runs.
-pub(super) struct Engine {
+pub struct Engine {
     label: String,
     word: String,
     color: Color32,
@@ -16,12 +30,12 @@ pub(super) struct Engine {
 }
 
 /// Below this width, the Details stack each app's details instead of setting them in columns.
-pub(super) const NARROW_DETAILS: f32 = 800.0;
+pub const NARROW_DETAILS: f32 = 800.0;
 
 /// An engine's chats: each assistant's dot and name, with how many chats it has; faded, with a
 /// ring, when they only connected. Within `width`, those that don't fit are counted in a "+N"
 /// that names them on hover; with no width, they wrap.
-pub(super) fn chat_names(ui: &mut Ui, chats: &[crafthub::control::ChatStatus], width: Option<f32>) {
+pub fn chat_names(ui: &mut Ui, chats: &[crafthub::control::ChatStatus], width: Option<f32>) {
     let groups = chat_groups(chats);
     let spacing = ui.spacing().item_spacing.x;
     let item_width = |ui: &Ui, group: &ChatGroup| 10.0 + 5.0 + galley(ui, &group.label(), 12.5, th().text).size().x;
@@ -67,17 +81,17 @@ pub(super) fn chat_names(ui: &mut Ui, chats: &[crafthub::control::ChatStatus], w
 }
 
 /// The widest a filter's button gets: longer words are cut short.
-pub(super) const FILTER_BUTTON_MAX: f32 = 180.0;
+pub const FILTER_BUTTON_MAX: f32 = 180.0;
 
 /// How wide a filter's button is for these words, with a dot before them or not.
-pub(super) fn filter_button_width(ui: &Ui, label: &str, dot: bool) -> f32 {
+pub fn filter_button_width(ui: &Ui, label: &str, dot: bool) -> f32 {
     let extra = 34.0 + if dot { 14.0 } else { 0.0 };
     (galley(ui, label, 13.0, th().text).size().x + extra).min(FILTER_BUTTON_MAX)
 }
 
 /// A filter's button: what is picked, a dot in the first assistant picked's colour, and a small
 /// triangle. A click opens its menu, `id`.
-pub(super) fn filter_button(ui: &mut Ui, id: egui::Id, label: &str, dot: Option<Color32>, active: bool) -> egui::Response {
+pub fn filter_button(ui: &mut Ui, id: egui::Id, label: &str, dot: Option<Color32>, active: bool) -> egui::Response {
     let width = filter_button_width(ui, label, dot.is_some());
     let (rect, button) = ui.allocate_exact_size(vec2(width, 30.0), Sense::click());
     button.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, label));
@@ -107,7 +121,7 @@ pub(super) fn filter_button(ui: &mut Ui, id: egui::Id, label: &str, dot: Option<
 
 /// A line of a menu where several things can be picked: a box, ticked when picked, a dot in an
 /// assistant's colour, the words, and how many apps it has, at the right.
-pub(super) fn check_item(ui: &mut Ui, text: &str, color: Color32, count: usize, chosen: bool, dot: Option<Color32>) -> egui::Response {
+pub fn check_item(ui: &mut Ui, text: &str, color: Color32, count: usize, chosen: bool, dot: Option<Color32>) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 31.0), Sense::click());
     response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, chosen, text));
     let y = rect.center().y;
@@ -135,7 +149,7 @@ pub(super) fn check_item(ui: &mut Ui, text: &str, color: Color32, count: usize, 
 }
 
 /// Picks `item` in a filter, or takes it out when it was picked.
-pub(super) fn toggle<T: PartialEq>(picked: &mut Vec<T>, item: T) {
+pub fn toggle<T: PartialEq>(picked: &mut Vec<T>, item: T) {
     match picked.iter().position(|other| *other == item) {
         Some(at) => drop(picked.remove(at)),
         None => picked.push(item),
@@ -143,7 +157,7 @@ pub(super) fn toggle<T: PartialEq>(picked: &mut Vec<T>, item: T) {
 }
 
 /// An engine's state in a word, and its colour.
-pub(super) fn engine_state(state: &str, working: bool) -> (String, Color32) {
+pub fn engine_state(state: &str, working: bool) -> (String, Color32) {
     match state {
         _ if working => (tr!("working"), th().jade_text),
         "ready" => (tr!("idle"), th().muted),
@@ -155,7 +169,7 @@ pub(super) fn engine_state(state: &str, working: bool) -> (String, Color32) {
 }
 
 /// An app's state in the Details, in a word.
-pub(super) fn state_in_details(row: &Row) -> (String, Color32) {
+pub fn state_in_details(row: &Row) -> (String, Color32) {
     let state = &row.state;
     match state.kind {
         StateKind::On if state.status.as_ref().is_some_and(|s| s.chats.iter().chain(s.workspaces.iter().flat_map(|w| &w.chats)).any(model::working_now)) => {
@@ -176,7 +190,7 @@ pub(super) fn state_in_details(row: &Row) -> (String, Color32) {
 impl Panel {
     /// What runs for each app, who uses it, for how long, as which process; every action for an
     /// app in its ···.
-    pub(crate) fn details_tab(&mut self, ui: &mut Ui, rows: &[Row], overview: &Overview, busy: Option<&Busy>) {
+    pub fn details_tab(&mut self, ui: &mut Ui, rows: &[Row], overview: &Overview, busy: Option<&Busy>) {
         let focus = self.details_focus.take();
         // An app opened from the overview always shows: the filters let it.
         if focus.is_some() {
@@ -217,12 +231,12 @@ impl Panel {
         }
     }
 
-    pub(super) fn open_details(&mut self, id: &str) {
+    pub fn open_details(&mut self, id: &str) {
         self.tab = Tab::Details;
         self.details_focus = Some(id.to_string());
     }
 
-    pub(super) fn clear_details_filters(&mut self) {
+    pub fn clear_details_filters(&mut self) {
         self.details_search.clear();
         self.details_show.clear();
         self.details_by.clear();
@@ -231,7 +245,7 @@ impl Panel {
     /// The search, and two menus where several can be picked: the states, with how many apps each
     /// has, and the assistants using them. On one line, or the search over the menus when the
     /// window is too narrow for both.
-    pub(super) fn details_filters(&mut self, ui: &mut Ui, present: &[&Row], overview: &Overview) {
+    pub fn details_filters(&mut self, ui: &mut Ui, present: &[&Row], overview: &Overview) {
         // The assistants that used an app recently; one picked that no longer has goes from the filter.
         let users: Vec<&model::Assistant> = overview.assistants.iter().filter(|assistant| !assistant.apps.is_empty()).collect();
         let key = |assistant: &model::Assistant| model::assistant_key(assistant.client, &assistant.name);
@@ -322,7 +336,7 @@ impl Panel {
         }
     }
 
-    pub(super) fn detail_block(&mut self, ui: &mut Ui, row: &Row, busy: Option<&Busy>) {
+    pub fn detail_block(&mut self, ui: &mut Ui, row: &Row, busy: Option<&Busy>) {
         let (app, state) = (&row.app, &row.state);
         let wait = busy.is_some_and(|b| b.app.as_deref() == Some(app.id.as_str()));
         // Narrow, the state and the ··· go on the name's line, the settings under it on lines of
@@ -338,11 +352,11 @@ impl Panel {
     }
 
     /// An app's name, its state and its ···, and its settings, in the width of a wide window.
-    pub(super) fn detail_header(&mut self, ui: &mut Ui, row: &Row, wait: bool, busy: Option<&Busy>) {
+    pub fn detail_header(&mut self, ui: &mut Ui, row: &Row, wait: bool, busy: Option<&Busy>) {
         let (app, state) = (&row.app, &row.state);
         ui.horizontal(|ui| {
             let (bar, _) = ui.allocate_exact_size(vec2(4.0, 30.0), Sense::hover());
-            ui.painter().rect_filled(bar, CornerRadius::same(2), Color32::from_rgb(app.color[0], app.color[1], app.color[2]));
+            ui.painter().rect_filled(bar, CornerRadius::same(2), theme::rgb(app.color));
             ui.add_space(6.0);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 3.0;
@@ -385,7 +399,7 @@ impl Panel {
 
     /// The same in a narrow window: the name with the state and the ··· at the right, what the
     /// app is, then its files, its port and its server, each on a line of its own.
-    pub(super) fn detail_header_narrow(&mut self, ui: &mut Ui, row: &Row, wait: bool, busy: Option<&Busy>) {
+    pub fn detail_header_narrow(&mut self, ui: &mut Ui, row: &Row, wait: bool, busy: Option<&Busy>) {
         let (app, state) = (&row.app, &row.state);
         ui.horizontal_top(|ui| {
             let (bar, _) = ui.allocate_exact_size(vec2(4.0, 1.0), Sense::hover());
@@ -436,12 +450,120 @@ impl Panel {
                 }
             });
             let bar = Rect::from_x_y_ranges(bar.x_range(), block.response.rect.y_range());
-            ui.painter().rect_filled(bar, CornerRadius::same(2), Color32::from_rgb(app.color[0], app.color[1], app.color[2]));
+            ui.painter().rect_filled(bar, CornerRadius::same(2), theme::rgb(app.color));
         });
     }
 
+    /// What the engine works on: the open library with its Release button, or the folders it may
+    /// use with their Change button.
+    fn files_value(&mut self, ui: &mut Ui, app: &App, state: &AppState, busy: bool) {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let none = |ui: &mut Ui| drop(ui.label(RichText::new("—").color(th().muted)));
+        if !app.configured {
+            return none(ui);
+        }
+        // The text gives way to its button, which stays at the column's right edge.
+        let button_room = |ui: &Ui, text: &str| ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(12.0), th().text).size().x + 14.0 + 8.0;
+        if app.profile.library {
+            match &state.library {
+                Some(library) => {
+                    let name = std::path::Path::new(library).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| library.clone());
+                    let room = ui.available_width() - button_room(ui, &tr!("Release"));
+                    label_up_to(ui, room, RichText::new(tr!("Library: {name}", name = name)).color(th().text)).on_hover_text(library);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add_enabled(!busy, Flat::new(tr!("Release"), Look::Plain).small())
+                            .on_hover_text(tr!("Close it, so the desktop app can open it"))
+                            .clicked()
+                        {
+                            self.send(Job::CloseLibrary(app.id.clone()));
+                        }
+                    });
+                }
+                None => {
+                    drop(ui.label(RichText::new(tr!("Library: none open")).color(th().muted)).on_hover_text(tr!("The assistant opens the library it needs")))
+                }
+            }
+        } else if let Some(files) = app.files() {
+            let room = ui.available_width() - button_room(ui, &tr!("Change…"));
+            // Where an app that saves into one folder only saves, when that isn't plain to see.
+            let saving = files.save.as_ref().filter(|_| files.folders.len() != 1).map(|save| tr!("It saves only into {folder}.", folder = save));
+            match files.folders.as_slice() {
+                [] => {
+                    let (label, tip) = match &files.drive {
+                        // It takes one folder only: for any file, one drive.
+                        Some(drive) => (
+                            tr!("Any file on {drive}", drive = drive),
+                            tr!("This engine takes one folder only, so it is given the drive of your home folder: an assistant can have it open or save any file there."),
+                        ),
+                        None => (tr!("Any file you can open"), tr!("Not restricted: an assistant can have this engine open or save any file you can.")),
+                    };
+                    let tip = saving.map_or(tip.clone(), |saving| format!("{tip} {saving}"));
+                    label_up_to(ui, room, RichText::new(label).color(th().amber_text)).on_hover_text(tip);
+                }
+                [only] => drop(label_up_to(ui, room, RichText::new(only).color(th().text)).on_hover_text(only)),
+                [first, more @ ..] => {
+                    let tip = [Some(files.folders.join("\n")), saving].into_iter().flatten().collect::<Vec<_>>().join("\n");
+                    // The count has its own place, so it stays when the first folder is cut short.
+                    let count = format!("+{}", more.len());
+                    let count_width = ui.painter().layout_no_wrap(count.clone(), FontId::proportional(BODY_SIZE), th().text).size().x + 8.0;
+                    label_up_to(ui, room - count_width, RichText::new(first).color(th().text)).on_hover_text(&tip);
+                    ui.label(RichText::new(count).color(th().text)).on_hover_text(&tip);
+                }
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.add_enabled(!busy, Flat::new(tr!("Change…"), Look::Plain).small()).clicked() {
+                    self.root_edit = Some(RootEdit {
+                        id: app.id.clone(),
+                        name: app.name.clone(),
+                        any: files.any(),
+                        several: app.profile.multi_root,
+                        single_save: app.profile.single_write_root,
+                        every_drive: app.profile.root_required,
+                        save: files.save.clone().unwrap_or_else(paths::home_drive),
+                        folders: files.folders,
+                        running: state.is_on(),
+                    });
+                }
+            });
+        } else {
+            none(ui);
+        }
+    }
+
+    /// The port, in a field: typed, then taken on Enter or when the field is left.
+    fn port_field(&mut self, ui: &mut Ui, app: &App, busy: bool) {
+        if app.port == 0 || !app.installed() {
+            ui.label(RichText::new("—").color(th().muted));
+            return;
+        }
+        let mut text = self.ports.get(&app.id).cloned().unwrap_or_else(|| app.port.to_string());
+        let field = ui.add_enabled(
+            !busy,
+            egui::TextEdit::singleline(&mut text)
+                .font(FontId::monospace(BODY_SIZE))
+                .text_color(th().strong)
+                .margin(Margin::symmetric(9, 5))
+                .desired_width(45.0)
+                .char_limit(5),
+        );
+        text.retain(|c| c.is_ascii_digit());
+        if field.lost_focus() {
+            self.ports.remove(&app.id);
+            let cancelled = ui.input(|input| input.key_pressed(egui::Key::Escape));
+            match text.parse::<u16>() {
+                Ok(port) if port != app.port && !cancelled => self.send(Job::SetPort(app.id.clone(), port)),
+                _ => {}
+            }
+        } else if field.has_focus() {
+            self.ports.insert(app.id.clone(), text);
+        } else {
+            self.ports.remove(&app.id);
+        }
+    }
+
     /// The state in a word, or a turning arc while something is under way, and the ··· at the right.
-    pub(super) fn state_and_menu(&mut self, ui: &mut Ui, row: &Row, wait: bool, busy: Option<&Busy>) {
+    pub fn state_and_menu(&mut self, ui: &mut Ui, row: &Row, wait: bool, busy: Option<&Busy>) {
         ui.spacing_mut().item_spacing.x = 10.0;
         self.app_menu(ui, row, wait || busy.is_some());
         if wait {
@@ -456,7 +578,7 @@ impl Panel {
     /// What runs for an app: the shared engine (or its window), each private one, who uses each,
     /// for how long, with how much memory, as which process, and the programs each started. In
     /// columns, or stacked on short lines in a narrow window.
-    pub(super) fn engines(&mut self, ui: &mut Ui, app: &App, status: &crafthub::control::Status, narrow: bool) {
+    pub fn engines(&mut self, ui: &mut Ui, app: &App, status: &crafthub::control::Status, narrow: bool) {
         // What runs: the shared engine (or the window), each private one.
         let label = if app.live.is_some() { tr!("In the window") } else { tr!("Shared") };
         let (word, color) = engine_state(&status.engine.state, status.chats.iter().any(model::working_now));
@@ -570,7 +692,7 @@ impl Panel {
     }
 
     /// Every action for an app, in its ···.
-    pub(super) fn app_menu(&mut self, ui: &mut Ui, row: &Row, wait: bool) {
+    pub fn app_menu(&mut self, ui: &mut Ui, row: &Row, wait: bool) {
         let (app, state) = (&row.app, &row.state);
         let id = egui::Id::new(("more", &app.id));
         let open = ui.memory(|memory| memory.is_popup_open(id));

@@ -162,6 +162,11 @@ pub fn preference(chosen: Option<&str>) -> egui::ThemePreference {
     }
 }
 
+/// A colour by its red, green and blue: an app's, as the hub has it.
+pub fn rgb([r, g, b]: [u8; 3]) -> Color32 {
+    Color32::from_rgb(r, g, b)
+}
+
 /// The colour an AI client is drawn in, by its id; a neutral one for a client the hub doesn't know.
 pub fn client_color(id: Option<&str>) -> Color32 {
     let rgb = |r, g, b| Color32::from_rgb(r, g, b);

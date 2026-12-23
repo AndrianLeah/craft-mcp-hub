@@ -1,12 +1,21 @@
 //! The note after an action, under either tab: what was done and what to do next, or what went
 //! wrong with a way to see why.
 
-use super::*;
+use crate::app::Panel;
+use crate::shared::{Link, Note, Tone};
+use crate::theme::th;
+use crate::widgets::{galley, link, paint_check, words};
+use crafthub::sync::lock;
+use eframe::egui::{self, vec2, Margin, Sense, Ui};
+use std::time::{Duration, Instant};
+
+/// How long the note after an action stays, when it isn't about a problem.
+const NOTE_SECS: u64 = 8;
 
 impl Panel {
     /// The note after an action, at the bottom for a few seconds; one about a problem stays until
     /// the next, or until it is put away.
-    pub(crate) fn note(&mut self, ctx: &egui::Context, note: Option<&Note>) {
+    pub fn note(&mut self, ctx: &egui::Context, note: Option<&Note>) {
         let Some(note) = note else {
             self.note_seen = None;
             return;

@@ -1,21 +1,23 @@
 //! The panel's look and its building blocks: type sizes, flat buttons, painted marks, and the
 //! pieces every window and menu is made of.
 
-use super::*;
+use crate::theme::{self, th};
+use eframe::egui::{self, pos2, vec2, Align, Color32, CornerRadius, FontId, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder};
+use std::time::Duration;
 
 /// The type scale. egui's default fonts have one weight: Ubuntu Light, and Hack for numbers.
-pub(super) const TITLE_SIZE: f32 = 24.0;
+pub const TITLE_SIZE: f32 = 24.0;
 
-pub(super) const BODY_SIZE: f32 = 13.0;
+pub const BODY_SIZE: f32 = 13.0;
 
-pub(super) const SMALL_SIZE: f32 = 11.5;
+pub const SMALL_SIZE: f32 = 11.5;
 
-pub(super) const CAPTION_SIZE: f32 = 10.5;
+pub const CAPTION_SIZE: f32 = 10.5;
 
 /// Puts Ink & Jade in place of egui's own dark look.
 /// The panel's text sizes and spacing, and egui's widgets in each theme's colours. The theme is
 /// the system's, or the one chosen in the panel.
-pub(super) fn style_panel(ctx: &egui::Context, chosen: Option<&str>) {
+pub fn style_panel(ctx: &egui::Context, chosen: Option<&str>) {
     for (which, palette, dark) in [(egui::Theme::Light, &theme::LIGHT, false), (egui::Theme::Dark, &theme::DARK, true)] {
         ctx.style_mut_of(which, |style| {
             use egui::TextStyle;
@@ -41,17 +43,17 @@ pub(super) fn style_panel(ctx: &egui::Context, chosen: Option<&str>) {
 }
 
 /// A heading in small capitals, over the columns and before the clients.
-pub(super) fn caption(text: &str) -> RichText {
+pub fn caption(text: &str) -> RichText {
     RichText::new(text).size(CAPTION_SIZE).color(th().caption).extra_letter_spacing(1.2)
 }
 
-pub(super) fn line_height(ui: &Ui, size: f32) -> f32 {
+pub fn line_height(ui: &Ui, size: f32) -> f32 {
     ui.fonts(|fonts| fonts.row_height(&FontId::proportional(size)))
 }
 
 /// How a button looks, by what it does.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Look {
+pub enum Look {
     /// The usual button: a flat fill a shade lighter than what it sits on.
     Plain,
     /// Turning something on, when it is the thing to do: solid jade.
@@ -70,7 +72,7 @@ pub(super) enum Look {
 
 impl Look {
     /// The fill, the border and the text, as it is and under the pointer.
-    pub(super) fn colors(self, hovered: bool) -> (Color32, Color32, Color32) {
+    pub fn colors(self, hovered: bool) -> (Color32, Color32, Color32) {
         let none = Color32::TRANSPARENT;
         let p = th();
         match (self, hovered) {
@@ -93,14 +95,14 @@ impl Look {
 }
 
 /// A window's button: a little taller and wider than a row's.
-pub(super) fn window_button(text: impl Into<String>, look: Look) -> Flat {
+pub fn window_button(text: impl Into<String>, look: Look) -> Flat {
     Flat::new(text, look).height(32.0).padding(16.0)
 }
 
 /// A flat button. Painted here rather than by egui's own, which keeps a set fill and text colour
 /// the same under the pointer.
-pub(super) struct Flat {
-    pub(super) text: String,
+pub struct Flat {
+    pub text: String,
     look: Look,
     size: f32,
     height: f32,
@@ -109,24 +111,24 @@ pub(super) struct Flat {
 }
 
 impl Flat {
-    pub(super) fn new(text: impl Into<String>, look: Look) -> Flat {
+    pub fn new(text: impl Into<String>, look: Look) -> Flat {
         Flat { text: text.into(), look, size: BODY_SIZE, height: 30.0, min_width: 0.0, padding: 12.0 }
     }
 
     /// The smaller button that goes with a value in a row: Change…, Release.
-    pub(super) fn small(self) -> Self {
+    pub fn small(self) -> Self {
         Flat { size: 12.0, height: 20.0, padding: 7.0, ..self }
     }
 
-    pub(super) fn height(self, height: f32) -> Self {
+    pub fn height(self, height: f32) -> Self {
         Flat { height, ..self }
     }
 
-    pub(super) fn min_width(self, min_width: f32) -> Self {
+    pub fn min_width(self, min_width: f32) -> Self {
         Flat { min_width, ..self }
     }
 
-    pub(super) fn padding(self, padding: f32) -> Self {
+    pub fn padding(self, padding: f32) -> Self {
         Flat { padding, ..self }
     }
 }
@@ -151,13 +153,13 @@ impl egui::Widget for Flat {
 }
 
 /// A tick, drawn: egui's default fonts have none that thin.
-pub(super) fn paint_check(painter: &egui::Painter, center: Pos2, width: f32, color: Color32) {
+pub fn paint_check(painter: &egui::Painter, center: Pos2, width: f32, color: Color32) {
     let (w, h) = (width, width * 0.72);
     let points = vec![center + vec2(-w / 2.0, 0.0), center + vec2(-w * 0.15, h / 2.0), center + vec2(w / 2.0, -h / 2.0)];
     painter.add(egui::Shape::line(points, Stroke::new(1.4_f32, color)));
 }
 
-pub(super) fn paint_spinner(ui: &Ui, center: Pos2, radius: f32, width: f32) {
+pub fn paint_spinner(ui: &Ui, center: Pos2, radius: f32, width: f32) {
     ui.ctx().request_repaint();
     ui.painter().circle_stroke(center, radius, Stroke::new(width, th().line_hover));
     let start = ui.input(|input| input.time) as f32 * std::f32::consts::TAU * 0.8;
@@ -166,7 +168,7 @@ pub(super) fn paint_spinner(ui: &Ui, center: Pos2, radius: f32, width: f32) {
 }
 
 /// A status dot: filled, or a ring for what is off.
-pub(super) fn dot(ui: &mut Ui, color: Color32, ring: bool) {
+pub fn dot(ui: &mut Ui, color: Color32, ring: bool) {
     let (rect, _) = ui.allocate_exact_size(vec2(10.0, 14.0), Sense::hover());
     if ring {
         ui.painter().circle_stroke(rect.center(), 3.8, Stroke::new(1.5_f32, color));
@@ -176,7 +178,7 @@ pub(super) fn dot(ui: &mut Ui, color: Color32, ring: bool) {
 }
 
 /// A label that takes what its text needs, up to `max_width`, and is cut with an ellipsis beyond.
-pub(super) fn label_up_to(ui: &mut Ui, max_width: f32, text: RichText) -> egui::Response {
+pub fn label_up_to(ui: &mut Ui, max_width: f32, text: RichText) -> egui::Response {
     ui.scope(|ui| {
         ui.set_max_width(max_width.max(30.0));
         ui.label(text)
@@ -185,7 +187,7 @@ pub(super) fn label_up_to(ui: &mut Ui, max_width: f32, text: RichText) -> egui::
 }
 
 /// A part of a row: from `x` across it, `width` wide, with content `height` high centred in it.
-pub(super) fn cell(ui: &mut Ui, row: Rect, x: f32, width: f32, height: f32, layout: Layout) -> Ui {
+pub fn cell(ui: &mut Ui, row: Rect, x: f32, width: f32, height: f32, layout: Layout) -> Ui {
     let top = row.top() + ((row.height() - height) / 2.0).max(0.0);
     let rect = Rect::from_min_size(pos2(row.left() + x, top), vec2(width.max(0.0), height));
     let mut cell = ui.new_child(UiBuilder::new().max_rect(rect).layout(layout));
@@ -195,15 +197,15 @@ pub(super) fn cell(ui: &mut Ui, row: Rect, x: f32, width: f32, height: f32, layo
 }
 
 /// A window's width, by what it holds.
-pub(super) const DIAGNOSE_WIDTH: f32 = 580.0;
+pub const DIAGNOSE_WIDTH: f32 = 580.0;
 
-pub(super) const WINDOW_WIDTH: f32 = 540.0;
+pub const WINDOW_WIDTH: f32 = 540.0;
 
-pub(super) const FAILURE_WIDTH: f32 = 500.0;
+pub const FAILURE_WIDTH: f32 = 500.0;
 
 /// The round mark at the top of a window.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Badge {
+pub enum Badge {
     Working,
     Good,
     /// Something failed: red.
@@ -216,7 +218,7 @@ pub(super) enum Badge {
 
 /// A window over the dimmed panel, `width` wide, or as wide as the panel's window lets it be;
 /// what doesn't fit in the window's height scrolls. For screen readers it is one dialog, `id`.
-pub(super) fn modal<R>(ctx: &egui::Context, id: &str, width: f32, add: impl FnOnce(&mut Ui) -> R) -> egui::ModalResponse<R> {
+pub fn modal<R>(ctx: &egui::Context, id: &str, width: f32, add: impl FnOnce(&mut Ui) -> R) -> egui::ModalResponse<R> {
     let screen = ctx.screen_rect();
     let narrow = screen.width() < width + 32.0;
     let width = width.min(screen.width() - 24.0);
@@ -242,7 +244,7 @@ pub(super) fn modal<R>(ctx: &egui::Context, id: &str, width: f32, add: impl FnOn
 /// What `add` draws, as tall as it is, or `max_height` and scrolling when it is taller. A scroll
 /// area in a window or menu over the panel takes its height from the last frame, so it is given
 /// the height its content had then, and the panel is drawn again when that changes.
-pub(super) fn scroll_up_to<R>(ui: &mut Ui, id: egui::Id, max_height: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+pub fn scroll_up_to<R>(ui: &mut Ui, id: egui::Id, max_height: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     let key = id.with("content height");
     let last = ui.ctx().data(|data| data.get_temp::<f32>(key)).unwrap_or(0.0);
     ui.scope(|ui| {
@@ -265,7 +267,7 @@ pub(super) fn scroll_up_to<R>(ui: &mut Ui, id: egui::Id, max_height: f32, add: i
 }
 
 /// What `add` draws, as one group of this role for screen readers: a window, a menu.
-pub(super) fn accessible_group<R>(ctx: &egui::Context, id: egui::Id, role: egui::accesskit::Role, name: &str, add: impl FnOnce() -> R) -> R {
+pub fn accessible_group<R>(ctx: &egui::Context, id: egui::Id, role: egui::accesskit::Role, name: &str, add: impl FnOnce() -> R) -> R {
     ctx.accesskit_node_builder(id, |node| {
         node.set_role(role);
         node.set_label(name.to_string());
@@ -274,7 +276,7 @@ pub(super) fn accessible_group<R>(ctx: &egui::Context, id: egui::Id, role: egui:
 }
 
 /// Where a group is on the screen, once it is drawn.
-pub(super) fn set_group_bounds(ctx: &egui::Context, id: egui::Id, rect: Rect) {
+pub fn set_group_bounds(ctx: &egui::Context, id: egui::Id, rect: Rect) {
     let scale = f64::from(ctx.pixels_per_point());
     ctx.accesskit_node_builder(id, |node| {
         node.set_bounds(egui::accesskit::Rect {
@@ -288,7 +290,7 @@ pub(super) fn set_group_bounds(ctx: &egui::Context, id: egui::Id, rect: Rect) {
 
 /// The top of a window: its round mark if it has one, its title and a line about it, and × to
 /// close it. Returns whether × was clicked.
-pub(super) fn modal_head(ui: &mut Ui, badge: Option<Badge>, title: &str, about: &str, closable: bool) -> bool {
+pub fn modal_head(ui: &mut Ui, badge: Option<Badge>, title: &str, about: &str, closable: bool) -> bool {
     let mut close = false;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 14.0;
@@ -346,7 +348,7 @@ pub(super) fn modal_head(ui: &mut Ui, badge: Option<Badge>, title: &str, about: 
 }
 
 /// The surface a window lists its lines on.
-pub(super) fn list_box(ui: &mut Ui, add: impl FnOnce(&mut Ui)) -> egui::Response {
+pub fn list_box(ui: &mut Ui, add: impl FnOnce(&mut Ui)) -> egui::Response {
     egui::Frame::new()
         .fill(th().surface)
         .corner_radius(12)
@@ -361,7 +363,7 @@ pub(super) fn list_box(ui: &mut Ui, add: impl FnOnce(&mut Ui)) -> egui::Response
 
 /// How a line of a window's list is marked.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum LineMark {
+pub enum LineMark {
     Done,
     Failed,
     /// Needs the person, or something left to do by hand.
@@ -375,7 +377,7 @@ pub(super) enum LineMark {
     Number(usize),
 }
 
-pub(super) fn paint_mark(ui: &Ui, center: Pos2, mark: LineMark) {
+pub fn paint_mark(ui: &Ui, center: Pos2, mark: LineMark) {
     let painter = ui.painter();
     let glyph = |text: &str, size: f32, color: Color32| {
         painter.text(center, egui::Align2::CENTER_CENTER, text, FontId::proportional(size), color);
@@ -401,7 +403,7 @@ pub(super) fn paint_mark(ui: &Ui, center: Pos2, mark: LineMark) {
 /// A line of a checklist: its mark, its name, what was found, and the button for its fix; tinted
 /// red when it failed, amber when it needs the person and has a fix. Returns whether the button
 /// was clicked.
-pub(super) fn check_line(ui: &mut Ui, mark: LineMark, name: &str, found: &str, fix: Option<&str>, busy: bool) -> bool {
+pub fn check_line(ui: &mut Ui, mark: LineMark, name: &str, found: &str, fix: Option<&str>, busy: bool) -> bool {
     let height = 38.0;
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let tint = match mark {
@@ -437,7 +439,7 @@ pub(super) fn check_line(ui: &mut Ui, mark: LineMark, name: &str, found: &str, f
 }
 
 /// A line that says a step in a sentence, after its mark.
-pub(super) fn step_line(ui: &mut Ui, mark: LineMark, text: &str, color: Color32) {
+pub fn step_line(ui: &mut Ui, mark: LineMark, text: &str, color: Color32) {
     egui::Frame::new().inner_margin(Margin::same(8)).show(ui, |ui| {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
@@ -449,7 +451,7 @@ pub(super) fn step_line(ui: &mut Ui, mark: LineMark, text: &str, color: Color32)
 }
 
 /// Something left to do by hand, in amber, after its mark.
-pub(super) fn left_to_do(ui: &mut Ui, text: &str) {
+pub fn left_to_do(ui: &mut Ui, text: &str) {
     egui::Frame::new().fill(th().tile_amber).corner_radius(12).inner_margin(Margin { left: 8, right: 14, top: 10, bottom: 10 }).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal_top(|ui| {
@@ -462,13 +464,13 @@ pub(super) fn left_to_do(ui: &mut Ui, text: &str) {
 }
 
 /// A link in jade words, as the panel's own, for what a window also offers.
-pub(super) fn window_link(ui: &mut Ui, text: &str) -> egui::Response {
+pub fn window_link(ui: &mut Ui, text: &str) -> egui::Response {
     link(ui, RichText::new(text).color(th().jade_text), true)
 }
 
 /// Words that do something when clicked: a hand over them when they can be, and a link to
 /// screen readers.
-pub(super) fn link(ui: &mut Ui, text: RichText, enabled: bool) -> egui::Response {
+pub fn link(ui: &mut Ui, text: RichText, enabled: bool) -> egui::Response {
     let name = text.text().to_string();
     let response = ui.add_enabled(enabled, egui::Label::new(text).sense(Sense::click()));
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Link, enabled, &name));
@@ -480,13 +482,13 @@ pub(super) fn link(ui: &mut Ui, text: RichText, enabled: bool) -> egui::Response
 }
 
 /// How wide a window's button is, for its words.
-pub(super) fn window_button_width(ui: &Ui, text: &str) -> f32 {
+pub fn window_button_width(ui: &Ui, text: &str) -> f32 {
     ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(BODY_SIZE), th().text).size().x + 32.0
 }
 
 /// Whether a window's last line holds `note` at the left and these buttons at the right; when it
 /// doesn't, the note goes over them.
-pub(super) fn foot_fits(ui: &Ui, note: &str, buttons: &[&str]) -> bool {
+pub fn foot_fits(ui: &Ui, note: &str, buttons: &[&str]) -> bool {
     let note = if note.is_empty() { 0.0 } else { ui.painter().layout_no_wrap(note.to_string(), FontId::proportional(BODY_SIZE), th().text).size().x + 16.0 };
     let buttons: f32 = buttons.iter().map(|text| window_button_width(ui, text) + 8.0).sum();
     note + buttons <= ui.available_width()
@@ -496,7 +498,7 @@ pub(super) fn foot_fits(ui: &Ui, note: &str, buttons: &[&str]) -> bool {
 /// in jade, the others a shade apart. Returns whether the card was clicked. Only a card not chosen
 /// yet can be: sensed over the chosen card's buttons, which come before it, the card would take
 /// their clicks.
-pub(super) fn choice(ui: &mut Ui, selected: bool, name: &str, add: impl FnOnce(&mut Ui, bool)) -> bool {
+pub fn choice(ui: &mut Ui, selected: bool, name: &str, add: impl FnOnce(&mut Ui, bool)) -> bool {
     let fill = if selected { th().wash } else { th().surface };
     let card = egui::Frame::new().fill(fill).corner_radius(12).inner_margin(Margin { left: 14, right: 16, top: 14, bottom: 14 }).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -523,7 +525,7 @@ pub(super) fn choice(ui: &mut Ui, selected: bool, name: &str, add: impl FnOnce(&
 
 /// What was clicked in a folder's line.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum FolderClick {
+pub enum FolderClick {
     Remove,
     SaveHere,
 }
@@ -531,7 +533,7 @@ pub(super) enum FolderClick {
 /// A folder in the list of those an app may use. `saving`, for an app that saves into one of
 /// its folders: whether it saves into this one, said, or could, with a link to make it so.
 /// `removable`: with × to take it away.
-pub(super) fn folder_line(ui: &mut Ui, folder: &str, saving: Option<bool>, removable: bool) -> Option<FolderClick> {
+pub fn folder_line(ui: &mut Ui, folder: &str, saving: Option<bool>, removable: bool) -> Option<FolderClick> {
     let mut clicked = None;
     egui::Frame::new().fill(th().popup).corner_radius(8).inner_margin(Margin { left: 12, right: 6, top: 2, bottom: 2 }).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -575,7 +577,7 @@ pub(super) fn folder_line(ui: &mut Ui, folder: &str, saving: Option<bool>, remov
 
 /// A heading that folds what is under it, with a word about what that is when there is room.
 /// Returns whether it was clicked.
-pub(super) fn fold(ui: &mut Ui, open: bool, heading: &str, about: &str) -> bool {
+pub fn fold(ui: &mut Ui, open: bool, heading: &str, about: &str) -> bool {
     let roomy = ui.available_width() >= 440.0;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
@@ -595,7 +597,7 @@ pub(super) fn fold(ui: &mut Ui, open: bool, heading: &str, about: &str) -> bool 
 
 /// Where to drop an app's command-line tool, with a button to choose it instead. Washed in jade
 /// while a file is dragged over the window. Returns whether the button was clicked.
-pub(super) fn drop_zone(ui: &mut Ui, hovering: bool) -> bool {
+pub fn drop_zone(ui: &mut Ui, hovering: bool) -> bool {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 150.0), Sense::hover());
     ui.painter().rect_filled(rect, CornerRadius::same(12), if hovering { th().wash } else { th().surface });
     dashed_rect(ui.painter(), rect.shrink(0.5), 12.0, Stroke::new(1.2_f32, if hovering { th().jade } else { th().caption }));
@@ -614,7 +616,7 @@ pub(super) fn drop_zone(ui: &mut Ui, hovering: bool) -> bool {
 
 /// The tool that was dropped or chosen: its name, whether the hub can run it, and where it is,
 /// with a button to choose another. Returns whether that was clicked.
-pub(super) fn chosen_file(ui: &mut Ui, cli: &str, recognized: Option<bool>) -> bool {
+pub fn chosen_file(ui: &mut Ui, cli: &str, recognized: Option<bool>) -> bool {
     let path = std::path::Path::new(cli);
     let file = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| cli.to_string());
     let folder = path.parent().map(|folder| folder.display().to_string()).unwrap_or_default();
@@ -668,7 +670,7 @@ pub(super) fn chosen_file(ui: &mut Ui, cli: &str, recognized: Option<bool>) -> b
 }
 
 /// A field of a window: its label over it, the field on a fill a shade apart, and a hint under it.
-pub(super) fn window_field(ui: &mut Ui, label: &str, value: &mut String, mono: bool, hint: Option<(&str, Color32)>) -> egui::Response {
+pub fn window_field(ui: &mut Ui, label: &str, value: &mut String, mono: bool, hint: Option<(&str, Color32)>) -> egui::Response {
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 5.0;
         ui.label(RichText::new(label).size(12.0).color(th().muted));
@@ -684,7 +686,7 @@ pub(super) fn window_field(ui: &mut Ui, label: &str, value: &mut String, mono: b
 }
 
 /// The outline of a rounded box in dashes.
-pub(super) fn dashed_rect(painter: &egui::Painter, rect: Rect, radius: f32, stroke: Stroke) {
+pub fn dashed_rect(painter: &egui::Painter, rect: Rect, radius: f32, stroke: Stroke) {
     use std::f32::consts::{FRAC_PI_2, PI};
     let corners = [
         (pos2(rect.right() - radius, rect.top() + radius), -FRAC_PI_2),
@@ -704,12 +706,12 @@ pub(super) fn dashed_rect(painter: &egui::Painter, rect: Rect, radius: f32, stro
 }
 
 /// The menu under a row's ⋯, opened at the button's right edge.
-pub(super) fn more_menu(ui: &Ui, id: egui::Id, button: &egui::Response, add: impl FnOnce(&mut Ui)) {
+pub fn more_menu(ui: &Ui, id: egui::Id, button: &egui::Response, add: impl FnOnce(&mut Ui)) {
     menu(ui, id, button, false, add);
 }
 
 /// A menu at a button's right edge, under it or, at the bottom of the window, over it.
-pub(super) fn menu(ui: &Ui, id: egui::Id, button: &egui::Response, above: bool, add: impl FnOnce(&mut Ui)) {
+pub fn menu(ui: &Ui, id: egui::Id, button: &egui::Response, above: bool, add: impl FnOnce(&mut Ui)) {
     let (at, pivot) = match above {
         true => (button.rect.right_top() - vec2(0.0, 4.0), egui::Align2::RIGHT_BOTTOM),
         false => (button.rect.right_bottom() + vec2(0.0, 4.0), egui::Align2::RIGHT_TOP),
@@ -719,27 +721,18 @@ pub(super) fn menu(ui: &Ui, id: egui::Id, button: &egui::Response, above: bool, 
 
 /// A menu `width` wide, whose `pivot` corner is `at`, while `id` is the open popup. A click in it,
 /// outside it, or Escape closes it.
-pub(super) fn popup(ui: &Ui, id: egui::Id, button: &egui::Response, at: Pos2, pivot: egui::Align2, width: f32, add: impl FnOnce(&mut Ui)) {
+pub fn popup(ui: &Ui, id: egui::Id, button: &egui::Response, at: Pos2, pivot: egui::Align2, width: f32, add: impl FnOnce(&mut Ui)) {
     shown_popup(ui, id, button, at, pivot, width, false, add);
 }
 
 /// A menu where several things can be picked: a click in it leaves it open; one outside it, or
 /// Escape, closes it.
-pub(super) fn checklist(ui: &Ui, id: egui::Id, button: &egui::Response, at: Pos2, pivot: egui::Align2, width: f32, add: impl FnOnce(&mut Ui)) {
+pub fn checklist(ui: &Ui, id: egui::Id, button: &egui::Response, at: Pos2, pivot: egui::Align2, width: f32, add: impl FnOnce(&mut Ui)) {
     shown_popup(ui, id, button, at, pivot, width, true, add);
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn shown_popup(
-    ui: &Ui,
-    id: egui::Id,
-    button: &egui::Response,
-    at: Pos2,
-    pivot: egui::Align2,
-    width: f32,
-    keep_open: bool,
-    add: impl FnOnce(&mut Ui),
-) {
+pub fn shown_popup(ui: &Ui, id: egui::Id, button: &egui::Response, at: Pos2, pivot: egui::Align2, width: f32, keep_open: bool, add: impl FnOnce(&mut Ui)) {
     if !ui.memory(|memory| memory.is_popup_open(id)) {
         return;
     }
@@ -764,7 +757,7 @@ pub(super) fn shown_popup(
 }
 
 /// A line of a menu, lit up under the pointer, with a note under it when it can't be used.
-pub(super) fn menu_item(ui: &mut Ui, text: &str, color: Color32, note: Option<&str>, enabled: bool) -> egui::Response {
+pub fn menu_item(ui: &mut Ui, text: &str, color: Color32, note: Option<&str>, enabled: bool) -> egui::Response {
     let galley = ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(BODY_SIZE), color);
     let note = note.map(|note| ui.painter().layout_no_wrap(note.to_string(), FontId::proportional(10.5), th().caption));
     let height = if note.is_some() { 42.0 } else { 31.0 };
@@ -786,7 +779,7 @@ pub(super) fn menu_item(ui: &mut Ui, text: &str, color: Color32, note: Option<&s
 }
 
 /// A small triangle: pointing down when what it heads is unfolded, right when it is folded.
-pub(super) fn paint_fold(painter: &egui::Painter, center: Pos2, open: bool, color: Color32) {
+pub fn paint_fold(painter: &egui::Painter, center: Pos2, open: bool, color: Color32) {
     let points = if open {
         vec![center + vec2(-4.0, -2.0), center + vec2(4.0, -2.0), center + vec2(0.0, 3.0)]
     } else {
@@ -796,7 +789,80 @@ pub(super) fn paint_fold(painter: &egui::Painter, center: Pos2, open: bool, colo
 }
 
 /// Puts what `add` draws, about `height` high, in the middle of what is left of the window.
-pub(super) fn in_the_middle(ui: &mut Ui, height: f32, add: impl FnOnce(&mut Ui)) {
+pub fn in_the_middle(ui: &mut Ui, height: f32, add: impl FnOnce(&mut Ui)) {
     ui.add_space(((ui.available_height() - height) / 2.0).max(0.0));
     ui.vertical_centered(add);
+}
+
+/// Text in the panel's one font, sized.
+pub fn words(text: impl Into<String>, size: f32, color: Color32) -> RichText {
+    RichText::new(text).size(size).color(color)
+}
+
+pub fn galley(ui: &Ui, text: &str, size: f32, color: Color32) -> std::sync::Arc<egui::Galley> {
+    ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(size), color)
+}
+
+/// Draws `text` at `at` (its left, vertically centred there), cut short to `width` with an ellipsis.
+pub fn paint_text(ui: &Ui, at: Pos2, text: &str, size: f32, color: Color32, width: f32) -> Rect {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), FontId::proportional(size), color);
+    job.wrap = egui::text::TextWrapping { max_width: width.max(1.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+    let laid = ui.fonts(|fonts| fonts.layout_job(job));
+    let rect = Rect::from_min_size(pos2(at.x, at.y - laid.size().y / 2.0), laid.size());
+    ui.painter().galley(rect.min, laid, color);
+    rect
+}
+
+/// A small arc that turns: something under way.
+pub fn paint_turning(ui: &Ui, center: Pos2, radius: f32, color: Color32) {
+    let time = ui.input(|input| input.time);
+    let start = (time * 4.0) as f32;
+    let points: Vec<Pos2> = (0..=24)
+        .map(|i| {
+            let angle = start + i as f32 / 24.0 * std::f32::consts::PI * 1.5;
+            center + vec2(angle.cos(), angle.sin()) * radius
+        })
+        .collect();
+    ui.painter().add(egui::Shape::line(points, Stroke::new(2.0_f32, color)));
+    ui.ctx().request_repaint_after(Duration::from_millis(50));
+}
+
+/// A widget at a place of its own, leaving where the rest goes as it is.
+pub fn put_in(ui: &mut Ui, at: Rect, widget: impl egui::Widget, enabled: bool) -> egui::Response {
+    let mut place = ui.new_child(UiBuilder::new().max_rect(at));
+    let response = place.add_enabled(enabled, widget);
+    if !enabled {
+        // A button that waits keeps its click from the card under it.
+        ui.interact(at, response.id.with("waits"), Sense::click());
+    }
+    response
+}
+
+/// ⋯, as three dots.
+pub fn paint_more(painter: &egui::Painter, center: Pos2, color: Color32) {
+    for dx in [-5.0, 0.0, 5.0] {
+        painter.circle_filled(center + vec2(dx, 0.0), 1.6, color);
+    }
+}
+
+/// A heading in small capitals.
+pub fn paint_caption(ui: &Ui, at: Pos2, text: &str) {
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        text,
+        0.0,
+        egui::TextFormat { font_id: FontId::proportional(CAPTION_SIZE), color: th().caption, extra_letter_spacing: 1.2, ..Default::default() },
+    );
+    let laid = ui.fonts(|fonts| fonts.layout_job(job));
+    ui.painter().galley(at, laid, th().caption);
+}
+
+/// A heading in a menu, in small capitals.
+pub fn menu_heading(ui: &mut Ui, text: &str) {
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.add_space(12.0);
+        ui.label(caption(text));
+    });
+    ui.add_space(4.0);
 }
