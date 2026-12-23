@@ -418,6 +418,15 @@ impl TestHub {
         lock(&self.ports).push(port);
     }
 
+    /// Adds the stand-in engine's copy at `tool` as an app started like a known one, and gives its
+    /// live server a free port too. Nothing is turned on.
+    pub fn add_app_with_tool(&self, id: &str, tool: &Path, like: &str) {
+        let port = self.on_free_port(|port| ["add", id, "--cli", arg(tool), "--like", like, "--port", port, "--off"].map(String::from).to_vec());
+        let live = format!("{id}-live");
+        let live_port = self.on_free_port(|port| ["port", live.as_str(), port].map(String::from).to_vec());
+        lock(&self.ports).extend([port, live_port]);
+    }
+
     /// Has the servers started from now on stop their engine after this many minutes with no
     /// session, and exit after as long with nothing connected, instead of 10
     /// (`idle_stop_minutes` in the hub's settings).

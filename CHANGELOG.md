@@ -6,6 +6,7 @@
 - **Details opens at once.** The first time it was opened in a day, and after an app's update, the panel ran each app's tool to see whether it works in the app's window, and stood still meanwhile. It does that in the background now.
 - **`--like photocraft` starts an app exactly like PhotoCraft.** A build added like PhotoCraft or AniCraft lost that they save into one folder: it was given several, and its save folder couldn't be chosen. Add it again to correct one added before. A PhotoCraft build whose help is read is started right too, and *Start it like* in the panel offers every app the hub knows. `--like` for an app the hub already knows had no effect and is refused now, saying what to do; `--settings` is kept for every app.
 - **Uninstalling leaves nothing behind.** `~/.crafthub/tool-help.json`, new in 1.2.0, was missing from what the uninstaller deletes, so the hub's folder stayed.
+- **A live server can be taken out after its app is uninstalled.** With LightCraft uninstalled while LightCraft Live was on, the hub no longer knew the live server: `crafthub off lightcraft-live` refused, and removing LightCraft or uninstalling the hub left it in your AI clients, where it failed in every chat. The hub keeps knowing it now, and takes it out.
 
 ## 1.2.2
 

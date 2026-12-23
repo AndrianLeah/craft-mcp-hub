@@ -349,15 +349,19 @@ impl Hub {
     /// The live server of this app.
     fn live_of(&self, app: App) -> Option<App> {
         let base = app.id.as_str();
-        // A tool with the agent link drives the app's window, whatever its profile says.
-        let window = app.agent_link().then(|| agent_link::settings_dirs(&app.name, base));
-        let attach = match app.profile.live.clone() {
-            Some(attach) => attach,
-            None if window.is_some() => LiveProfile::default(),
-            None => return None,
-        };
         let saved = self.config.apps.get(base);
         let ports = saved.and_then(|saved| saved.live);
+        // A tool with the agent link drives the app's window, whatever its profile says. One that
+        // can't be asked now (the app is uninstalled, its help can't be read) had the link if its
+        // live server was set up and the profile has no other way: it is still there to be used or
+        // taken out.
+        let linked = app.agent_link() || (ports.is_some() && app.profile.live.is_none());
+        let window = linked.then(|| agent_link::settings_dirs(&app.name, base));
+        let attach = match app.profile.live.clone() {
+            Some(attach) => attach,
+            None if linked => LiveProfile::default(),
+            None => return None,
+        };
         let (port, control) = preferred_live_ports(app.port);
         let given = saved.and_then(|saved| saved.desktop.clone()).filter(|program| Path::new(program).is_file()).map(|program| vec![program]);
         let desktop = given.or_else(|| app.cli.as_deref().and_then(|cli| discover::find_desktop(self.catalog.get(base), cli)));

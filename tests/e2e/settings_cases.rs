@@ -27,6 +27,7 @@ pub const ALL: &[Test] = &[
     ("a_toml_client_gets_a_table_of_its_own", a_toml_client_gets_a_table_of_its_own),
     ("an_app_started_like_another_is_given_its_folders_the_same_way", an_app_started_like_another_is_given_its_folders_the_same_way),
     ("removing_an_app_finishes_when_a_clients_file_cant_be_read", removing_an_app_finishes_when_a_clients_file_cant_be_read),
+    ("the_live_server_of_an_app_uninstalled_since_can_still_be_taken_out", the_live_server_of_an_app_uninstalled_since_can_still_be_taken_out),
     ("ports_already_given_or_taken_are_refused", ports_already_given_or_taken_are_refused),
     ("add_refuses_what_it_cant_use_and_changes_nothing", add_refuses_what_it_cant_use_and_changes_nothing),
     ("a_custom_app_keeps_its_program_as_a_full_path_and_its_port", a_custom_app_keeps_its_program_as_a_full_path_and_its_port),
@@ -752,6 +753,30 @@ fn uninstall_with_settings_that_cant_be_read_still_cleans_the_clients() {
     assert!(said.contains("Uninstalled, except for what is listed above."), "{said}");
     for name in ["logs", "backup", "token", "config.toml.lock"] {
         assert!(!hub.home.join(name).exists(), "{name} is still there");
+    }
+}
+
+/// Only its tool's help says that an app can be driven in its window. With the app uninstalled there
+/// is no help to read, and its live server, once turned on, must still be known by its name.
+fn the_live_server_of_an_app_uninstalled_since_can_still_be_taken_out() {
+    for (n, take_out) in [&["off", "fake-live"][..], &["remove", "fake"], &["uninstall", "--yes"]].into_iter().enumerate() {
+        if take_out[0] == "uninstall" && cfg!(target_os = "macos") && Path::new("/Applications/Craft MCP Hub.app").exists() {
+            continue;
+        }
+        let hub = TestHub::new(&format!("live_of_an_app_uninstalled_since_{n}"));
+        let client = use_test_client(&hub);
+        hub.tools_have_the_agent_link();
+        let tool = hub.user.join("fake-cli").with_extension(std::env::consts::EXE_EXTENSION);
+        place_engine(&hub, &tool);
+        // Like LightCraft, whose profile has no live server.
+        hub.add_app_with_tool("fake", &tool, "lightcraft");
+        hub.run(&["on", "fake-live"]);
+        assert_eq!(servers_in(&client)["fake-live"]["args"], json!(["connect", "fake-live"]));
+
+        fs::remove_file(&tool).expect("no engine runs before the app is needed");
+        assert_eq!(listed(&hub, "fake-live")["installed"], false);
+        let said = hub.run(take_out);
+        assert_eq!(servers_in(&client), json!({}), "{take_out:?}: {said}");
     }
 }
 
