@@ -14,11 +14,7 @@ pub fn and_list(names: &[&str]) -> String {
 
 /// "1 app", "2 apps".
 pub fn apps(n: usize) -> String {
-    if n == 1 {
-        tr!("1 app")
-    } else {
-        tr!("{n} apps", n = n)
-    }
+    trn!("1 app", "{n} apps", n)
 }
 
 /// A sentence from a message that may start in lower case.

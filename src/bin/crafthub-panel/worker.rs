@@ -188,11 +188,7 @@ fn run(job: &Job, shared: &Mutex<Shared>, ctx: &egui::Context, hub: &dyn Actions
 
 /// What to do with apps just turned on, one or more.
 fn start_a_chat(apps: usize) -> String {
-    if apps == 1 {
-        tr!("Start a new chat to use it.")
-    } else {
-        tr!("Start a new chat to use them.")
-    }
+    trn!("Start a new chat to use it.", "Start a new chat to use them.", apps)
 }
 
 /// Keeps what was chosen in the panel in the hub's settings, for next time.
@@ -241,18 +237,13 @@ impl Work<'_> {
                 self.on_app(job, name, || self.hub.set_roots(id, folders, save.as_deref()), || files_note(name, folders, save.as_deref()))
             }
             Job::AddCustom { id, options } => self.add_custom(job, id, options),
-            Job::SetUpNew => self.on_each(
-                job,
-                |id| self.hub.turn_on(id),
-                |n| Note::done(if n == 1 { tr!("1 new app is on.") } else { tr!("{n} new apps are on.", n = n) }, start_a_chat(n)),
-            ),
+            Job::SetUpNew => self.on_each(job, |id| self.hub.turn_on(id), |n| Note::done(trn!("1 new app is on.", "{n} new apps are on.", n), start_a_chat(n))),
             Job::AllOn => self.on_each(
                 job,
                 |id| self.hub.turn_on(id),
                 |n| match n {
                     0 => Note::plain(tr!("There is no app to turn on yet."), tr!("Add one first.")),
-                    1 => Note::done(tr!("1 app is on."), start_a_chat(1)),
-                    n => Note::done(tr!("{n} apps are on.", n = n), start_a_chat(n)),
+                    n => Note::done(trn!("1 app is on.", "{n} apps are on.", n), start_a_chat(n)),
                 },
             ),
             Job::AllOff => self.on_each(
@@ -260,14 +251,13 @@ impl Work<'_> {
                 |id| self.hub.turn_off(id),
                 |n| match n {
                     0 => Note::plain(tr!("No app was on."), ""),
-                    1 => Note::done(tr!("1 app is off."), ""),
-                    n => Note::done(tr!("{n} apps are off.", n = n), ""),
+                    n => Note::done(trn!("1 app is off.", "{n} apps are off.", n), ""),
                 },
             ),
             Job::CheckAll => Ok(Some(self.check_all(job))),
             Job::UpdateCatalog => {
                 self.says(job, None, name, None);
-                self.hub.update_catalog().map(|n| Some(Note::done(tr!("The list of apps is up to date."), tr!("It has {n} apps.", n = n))))
+                self.hub.update_catalog().map(|n| Some(Note::done(tr!("The list of apps is up to date."), trn!("It has 1 app.", "It has {n} apps.", n))))
             }
             Job::LookAgain => Ok(Some(self.look_again(job))),
             Job::SetAppFolders(folders) => self.look_in(job, folders),
@@ -377,8 +367,7 @@ impl Work<'_> {
         let see = tr!("See what's wrong");
         match (ids.len(), failing.as_slice()) {
             (0, _) => Note::plain(tr!("No app is on."), tr!("Turn one on first.")),
-            (1, []) => Note::done(tr!("The app that is on answers."), ""),
-            (n, []) => Note::done(tr!("All {n} apps that are on answer.", n = n), ""),
+            (n, []) => Note::done(trn!("The app that is on answers.", "All {n} apps that are on answer.", n), ""),
             (_, [one]) => Note::problem(tr!("{name} doesn't answer.", name = self.name(one)), &see, Link::Diagnose(one.clone())),
             (_, [first, ..]) => {
                 let apps = names(&failing.iter().map(|id| self.name(id)).collect::<Vec<_>>());
@@ -417,15 +406,15 @@ impl Work<'_> {
         self.says(job, None, client, None);
         let apps = self.hub.enable_client(id)?;
         let restart = clients::get(id).is_some_and(|client| client.needs_restart);
-        Ok(Some(match (apps, restart) {
-            (0, _) => Note::done(tr!("{client} is on.", client = client), tr!("Turn an app on to add it there.")),
-            (1, true) => Note::done(tr!("{client} has your app now.", client = client), tr!("Restart {client} to load it.", client = client)),
-            (1, false) => Note::done(tr!("{client} has your app now.", client = client), tr!("Start a new chat in {client} to use it.", client = client)),
-            (n, true) => Note::done(tr!("{client} has your {n} apps now.", client = client, n = n), tr!("Restart {client} to load them.", client = client)),
-            (n, false) => {
-                Note::done(tr!("{client} has your {n} apps now.", client = client, n = n), tr!("Start a new chat in {client} to use them.", client = client))
-            }
-        }))
+        if apps == 0 {
+            return Ok(Some(Note::done(tr!("{client} is on.", client = client), tr!("Turn an app on to add it there."))));
+        }
+        let next = if restart {
+            trn!("Restart {client} to load it.", "Restart {client} to load them.", apps, client = client)
+        } else {
+            trn!("Start a new chat in {client} to use it.", "Start a new chat in {client} to use them.", apps, client = client)
+        };
+        Ok(Some(Note::done(trn!("{client} has your app now.", "{client} has your {n} apps now.", apps, client = client), next)))
     }
 
     /// Runs an app's checks into its window. False when the window was closed before its turn came:

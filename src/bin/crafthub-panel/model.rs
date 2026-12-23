@@ -393,8 +393,7 @@ pub fn headline(overview: &Overview) -> String {
     match working {
         0 if overview.chats() > 0 => tr!("Nothing is working right now"),
         0 => tr!("Nothing is using the apps right now"),
-        1 => tr!("1 assistant is working in {apps}", apps = apps),
-        n => tr!("{n} assistants are working in {apps}", n = n, apps = apps),
+        n => trn!("1 assistant is working in {apps}", "{n} assistants are working in {apps}", n, apps = apps),
     }
 }
 
@@ -556,10 +555,8 @@ pub fn assistant_words(assistant: &Assistant) -> String {
     }
     match (assistant.working.len(), assistant.apps.len()) {
         (0, 0) => tr!("not working now"),
-        (0, 1) => tr!("used 1 app recently"),
-        (0, n) => tr!("used {n} apps recently", n = n),
-        (1, _) => tr!("working in 1 app"),
-        (n, _) => tr!("working in {n} apps", n = n),
+        (0, n) => trn!("used 1 app recently", "used {n} apps recently", n),
+        (n, _) => trn!("working in 1 app", "working in {n} apps", n),
     }
 }
 
@@ -692,7 +689,7 @@ pub fn verdict(view: &DiagnosisView) -> Verdict {
     Verdict {
         badge: if needs_you { Badge::Notice } else { Badge::Problem },
         title,
-        about: if problems.len() == 1 { tr!("One thing to fix.") } else { tr!("{n} things to fix.", n = problems.len()) },
+        about: trn!("One thing to fix.", "{n} things to fix.", problems.len()),
         to_fix: problems.len(),
         advice: advice.join(" "),
     }

@@ -476,12 +476,14 @@ pub fn shared(scene: &str) -> Shared {
         _ => None,
     };
     let note = match scene {
-        "feedback-done" => Some(Note::done(tr!("{n} new apps are on.", n = 2), tr!("Start a new chat to use them."))),
+        "feedback-done" => {
+            Some(Note::done(trn!("1 new app is on.", "{n} new apps are on.", 2), trn!("Start a new chat to use it.", "Start a new chat to use them.", 2)))
+        }
         "feedback-client" => Some(Note::done(
-            tr!("{client} has your {n} apps now.", client = "Claude Desktop", n = 4),
-            tr!("Restart {client} to load them.", client = "Claude Desktop"),
+            trn!("{client} has your app now.", "{client} has your {n} apps now.", 4, client = "Claude Desktop"),
+            trn!("Restart {client} to load it.", "Restart {client} to load them.", 4, client = "Claude Desktop"),
         )),
-        "feedback-checked" => Some(Note::done(tr!("All {n} apps that are on answer.", n = 4), "")),
+        "feedback-checked" => Some(Note::done(trn!("The app that is on answers.", "All {n} apps that are on answer.", 4), "")),
         "feedback-problem" => {
             Some(Note::problem(tr!("{name} doesn't answer.", name = "VectorCraft"), &tr!("See what's wrong"), Link::Diagnose("vectorcraft".to_string())))
         }

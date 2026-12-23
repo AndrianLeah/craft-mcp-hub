@@ -19,10 +19,11 @@ const LAUNCHER_URL: &str = "https://getartcraft.com";
 fn figures_row(ui: &mut Ui, overview: &Overview, small: bool, right_aligned: bool) {
     let number_size = if small { 26.0 } else { 30.0 };
     let gap = if small { 16.0 } else { 20.0 };
+    let (working, chats, problems) = (overview.apps_working(), overview.chats(), overview.problems());
     let mut parts: Vec<(String, String, Option<Color32>)> =
-        vec![(overview.apps_working().to_string(), tr!("apps working"), None), (overview.chats().to_string(), tr!("chats"), None)];
-    if overview.problems() > 0 {
-        parts.push((overview.problems().to_string(), tr!("need you"), Some(theme::LIGHT.red)));
+        vec![(working.to_string(), trn!("app working", "apps working", working), None), (chats.to_string(), trn!("chat", "chats", chats), None)];
+    if problems > 0 {
+        parts.push((problems.to_string(), trn!("needs you", "need you", problems), Some(theme::LIGHT.red)));
     }
     let laid: Vec<_> = parts
         .iter()

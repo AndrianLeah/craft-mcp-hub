@@ -1016,6 +1016,18 @@ fn screen_readers_get_what_the_window_shows() {
         }
     }
     let panel = Driver::new("main", 1000.0, 900.0);
+    let mut one = Driver::new("main", 1000.0, 800.0);
+    {
+        let mut shared = lock(&one.panel.shared);
+        shared.rows.retain(|row| ["wordcraft", "lightcraft"].contains(&row.app.id.as_str()));
+        let status = shared.rows.iter_mut().find_map(|row| row.state.status.as_mut()).expect("WordCraft runs");
+        status.chats.truncate(1);
+        status.workspaces.clear();
+    }
+    one.settle();
+    for figure in ["1 app working", "1 chat", "1 needs you"] {
+        assert!(one.has(Role::Label, figure), "no {figure:?}: {:?}", one.names());
+    }
     for figure in ["3 apps working", "8 chats", "2 need you"] {
         assert!(panel.has(Role::Label, figure), "{figure}: {:?}", panel.names());
     }
