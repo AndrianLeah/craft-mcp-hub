@@ -176,6 +176,12 @@ fn run(job: &Job, shared: &Mutex<Shared>, ctx: &egui::Context, hub: &dyn Actions
         (said, failure)
     });
     let mut state = lock(shared);
+    // A diagnosis closed and opened again meanwhile wasn't asked for anew, as this wasn't over: the
+    // one open now still waits for its answer.
+    if matches!(job, Job::Diagnose(id) if state.diagnosis.as_ref().is_some_and(|view| view.id == *id && view.report.is_none())) {
+        drop(state);
+        return run(job, shared, ctx, hub);
+    }
     state.over(job);
     if let Some((said, failure)) = failure {
         state.failed(said, failure);
@@ -271,9 +277,7 @@ impl Work<'_> {
             Job::SetTheme(theme) => keep(|config| config.theme = theme.clone()),
             // These have a window of their own, which says it all.
             Job::Diagnose(id) => {
-                if !self.diagnose(job, id, name) {
-                    return None;
-                }
+                self.diagnose(job, id, name);
                 Ok(None)
             }
             Job::PlanUninstall => {
@@ -419,12 +423,12 @@ impl Work<'_> {
 
     /// Runs an app's checks into its window. False when the window was closed before its turn came:
     /// there is nothing to check for.
-    fn diagnose(&self, job: &Job, id: &str, name: &str) -> bool {
+    fn diagnose(&self, job: &Job, id: &str, name: &str) {
         {
             let mut state = lock(self.shared);
             // Opened before the apps were loaded, the window had only the app's id.
             let on = state.rows.iter().any(|row| row.app.id == id && row.state.is_on());
-            let Some(view) = state.diagnosis.as_mut().filter(|view| view.id == id) else { return false };
+            let Some(view) = state.diagnosis.as_mut().filter(|view| view.id == id) else { return };
             (view.name, view.on) = (name.to_string(), on);
         }
         self.says(job, Some(id), name, None);
@@ -437,7 +441,6 @@ impl Work<'_> {
         if let Some(view) = lock(self.shared).diagnosis.as_mut().filter(|view| view.id == id) {
             (view.checks, view.report) = (found.checks, Some(found.report));
         }
-        true
     }
 
     /// Uninstalls the hub, saying in its window how far along it is. Nothing is looked for after it:
@@ -525,6 +528,8 @@ mod tests {
         asked: Mutex<Vec<String>>,
         fails: Vec<&'static str>,
         breaks: Vec<&'static str>,
+        /// A diagnosis whose window opens again while the apps are looked at after it.
+        reopened: Mutex<Option<DiagnosisView>>,
     }
 
     impl PretendHub {
@@ -544,8 +549,13 @@ mod tests {
     }
 
     impl Actions for PretendHub {
-        fn refresh(&self, _: &Mutex<Shared>) {
+        fn refresh(&self, shared: &Mutex<Shared>) {
             let _ = self.does("refresh".into());
+            if lock(&self.asked).iter().any(|asked| asked.starts_with("diagnose")) {
+                if let Some(view) = lock(&self.reopened).take() {
+                    lock(shared).diagnosis = Some(view);
+                }
+            }
         }
         fn turn_on(&self, id: &str) -> Result<(), String> {
             self.does(format!("turn on {id}"))
@@ -633,6 +643,11 @@ mod tests {
         worker(shared.clone(), queue, egui::Context::default(), hub);
         let mut now = lock(&shared);
         std::mem::take(&mut *now)
+    }
+
+    /// An app's diagnosis as its window opens, with nothing checked yet.
+    fn to_diagnose(id: &str) -> DiagnosisView {
+        DiagnosisView { id: id.into(), name: id.into(), on: false, planned: Vec::new(), checks: Vec::new(), report: None }
     }
 
     /// Runs `job` as the panel's worker does, on `shared`.
@@ -815,8 +830,7 @@ mod tests {
 
         // A diagnosis isn't left checking for ever.
         let mut shared = demo::shared(Scene::Main);
-        shared.diagnosis =
-            Some(DiagnosisView { id: "photocraft".into(), name: "PhotoCraft".into(), on: true, planned: Vec::new(), checks: Vec::new(), report: None });
+        shared.diagnosis = Some(to_diagnose("photocraft"));
         let shared = worked(&hub, shared, &[Job::Diagnose("photocraft".into())]);
         assert!(shared.diagnosis.is_none());
         assert_eq!(shared.failure.expect("the window").title, "Something went wrong in the hub");
@@ -955,13 +969,25 @@ mod tests {
             done(Job::Diagnose("testcraft".into()), &shared);
             assert!(lock(&shared).diagnosis.is_none() && lock(&shared).busy.is_none(), "the window was closed: nothing to check");
 
-            lock(&shared).diagnosis =
-                Some(DiagnosisView { id: "testcraft".into(), name: "testcraft".into(), on: false, planned: Vec::new(), checks: Vec::new(), report: None });
+            lock(&shared).diagnosis = Some(to_diagnose("testcraft"));
             done(Job::Diagnose("testcraft".into()), &shared);
             let state = lock(&shared);
             let report = state.diagnosis.as_ref().and_then(|view| view.report.clone()).expect("a report");
             assert!(report.contains("not an app the hub knows"), "{report}");
             assert!(state.note.is_none() && state.busy.is_none(), "the window says it all");
         });
+    }
+
+    /// The panel asks once for what isn't over yet: the window closed and opened again meanwhile has
+    /// its answer all the same, and doesn't say it is checking for ever.
+    #[test]
+    fn a_diagnosis_opened_again_before_it_is_over_is_answered_too() {
+        let hub = PretendHub { reopened: Mutex::new(Some(to_diagnose("photocraft"))), ..Default::default() };
+        let mut shared = demo::shared(Scene::Main);
+        shared.diagnosis = Some(to_diagnose("photocraft"));
+        let shared = worked(&hub, shared, &[Job::Diagnose("photocraft".into())]);
+        assert_eq!(hub.asked(), ["refresh", "diagnose photocraft", "refresh", "diagnose photocraft", "refresh"]);
+        assert_eq!(shared.diagnosis.and_then(|view| view.report).as_deref(), Some("the report of photocraft"));
+        assert!(shared.busy.is_none() && shared.asked.is_empty());
     }
 }
