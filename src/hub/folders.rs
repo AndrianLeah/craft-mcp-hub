@@ -14,50 +14,68 @@ pub fn apps_in(folders: &[String]) -> Vec<String> {
 /// unusual), kept as full paths. A folder that isn't there any more can stay or go, but a new one
 /// must be there. Returns the names of the apps found in them.
 pub fn set_app_folders(folders: &[String]) -> Result<Vec<String>, String> {
-    change_app_folders(|_| Ok(folders.to_vec())).map(|kept| apps_in(&kept))
+    config::ensure_writable()?;
+    let saved = Config::load().app_folders;
+    let mut kept: Vec<String> = Vec::new();
+    for folder in folders {
+        let full = if saved.contains(folder) { folder.clone() } else { absolute(folder) };
+        if !holds(&saved, &full) {
+            must_be_there(&full)?;
+        }
+        if !holds(&kept, &full) {
+            kept.push(full);
+        }
+    }
+    change_app_folders(|folders| {
+        folders.clone_from(&kept);
+        Ok(())
+    })?;
+    Ok(apps_in(&kept))
 }
 
-/// Changes the folders the hub also looks in for apps, from the ones it looks in now. Returns them
-/// as they are kept.
-fn change_app_folders(change: impl FnOnce(&[String]) -> Result<Vec<String>, String>) -> Result<Vec<String>, String> {
-    let kept = config::update(|config| {
-        let saved = &config.app_folders;
-        let mut kept: Vec<String> = Vec::new();
-        for folder in change(saved)? {
-            let full = if saved.contains(&folder) { folder } else { absolute(&folder) };
-            if !saved.iter().any(|old| paths::same_path(old, &full)) && !Path::new(&full).is_dir() {
-                return Err(format!("There is no folder at {full}."));
-            }
-            if !kept.iter().any(|other| paths::same_path(other, &full)) {
-                kept.push(full);
-            }
-        }
-        config.app_folders = kept.clone();
-        Ok(kept)
-    })?;
+/// Whether a folder is one of these, however it is written.
+fn holds(folders: &[String], folder: &str) -> bool {
+    folders.iter().any(|other| paths::same_path(other, folder))
+}
+
+fn must_be_there(folder: &str) -> Result<(), String> {
+    if Path::new(folder).is_dir() {
+        Ok(())
+    } else {
+        Err(format!("There is no folder at {folder}."))
+    }
+}
+
+/// Changes the folders the hub also looks in for apps, from the ones it looks in now. `change`
+/// doesn't look at the disk: a folder on a drive that doesn't answer would keep the settings locked.
+fn change_app_folders(change: impl FnOnce(&mut Vec<String>) -> Result<(), String>) -> Result<(), String> {
+    config::update(|config| change(&mut config.app_folders))?;
     discover::forget_all();
-    Ok(kept)
+    Ok(())
 }
 
 /// Adds a folder the hub also looks in for apps. Returns the names of the apps found in it.
 pub fn add_app_folder(folder: &str) -> Result<Vec<String>, String> {
     let full = absolute(folder);
-    if !Path::new(&full).is_dir() {
-        return Err(format!("There is no folder at {full}."));
-    }
-    change_app_folders(|saved| Ok([saved, std::slice::from_ref(&full)].concat()))?;
+    must_be_there(&full)?;
+    change_app_folders(|folders| {
+        if !holds(folders, &full) {
+            folders.push(full.clone());
+        }
+        Ok(())
+    })?;
     Ok(apps_in(&[full]))
 }
 
 /// Stops looking for apps in a folder, as written or as a full path.
 pub fn remove_app_folder(folder: &str) -> Result<(), String> {
     let full = absolute(folder);
-    change_app_folders(|saved| {
-        let kept: Vec<String> = saved.iter().filter(|saved| !paths::same_path(saved, folder) && !paths::same_path(saved, &full)).cloned().collect();
-        if kept.len() == saved.len() {
+    change_app_folders(|folders| {
+        let before = folders.len();
+        folders.retain(|saved| !paths::same_path(saved, folder) && !paths::same_path(saved, &full));
+        if folders.len() == before {
             return Err(format!("The hub doesn't look for apps in {folder}: `crafthub app-folders` lists the folders it looks in."));
         }
-        Ok(kept)
+        Ok(())
     })
-    .map(|_| ())
 }

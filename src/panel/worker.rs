@@ -541,6 +541,33 @@ mod tests {
         });
     }
 
+    /// A folder on a drive that is asleep or away can take a minute to answer: a new one is looked
+    /// at before the settings are locked, or no other change could be made meanwhile.
+    #[test]
+    fn new_folders_are_looked_at_before_the_settings_are_locked() {
+        in_a_scratch_hub("new_folders_are_looked_at_before_the_settings_are_locked", || {
+            let folder = |name: &str| paths::config_file().with_file_name(name).to_string_lossy().into_owned();
+            let (kept, missing) = (folder("portable apps"), folder("nowhere"));
+            std::fs::create_dir_all(&kept).unwrap();
+            let shared = Mutex::new(Shared::default());
+            let why = |shared: &Mutex<Shared>| lock(shared).failure.take().map(|failure| failure.text);
+            done(Job::SetAppFolders(vec![kept.clone()]), &shared);
+            assert_eq!(why(&shared), None);
+
+            // Another program is changing the settings: the folder's answer doesn't wait for it.
+            std::fs::write(paths::config_lock(), "").unwrap();
+            done(Job::SetAppFolders(vec![kept.clone(), missing.clone()]), &shared);
+            assert_eq!(why(&shared), Some(format!("There is no folder at {missing}.")));
+            std::fs::remove_file(paths::config_lock()).unwrap();
+
+            // One that the hub looks in already can stay when it isn't there any more, once.
+            std::fs::remove_dir(&kept).unwrap();
+            done(Job::SetAppFolders(vec![kept.clone(), kept.clone()]), &shared);
+            assert_eq!(why(&shared), None);
+            assert_eq!(Config::load().app_folders, [kept]);
+        });
+    }
+
     #[test]
     fn a_diagnosis_runs_only_while_its_window_is_open() {
         in_a_scratch_hub("a_diagnosis_runs_only_while_its_window_is_open", || {
