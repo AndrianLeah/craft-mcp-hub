@@ -223,6 +223,12 @@ pub fn occupant(app: &str, port: u16) -> Occupant {
     occupant_within(app, port, GLANCE)
 }
 
+/// As [`occupant`], for whoever waits for the app's server anyway: one on a busy computer has the
+/// time it may need to say who it is.
+pub fn occupant_if_slow(app: &str, port: u16) -> Occupant {
+    occupant_within(app, port, ANSWER)
+}
+
 fn occupant_within(app: &str, port: u16, wait: Duration) -> Occupant {
     match on_port(port, wait) {
         None => Occupant::Free,

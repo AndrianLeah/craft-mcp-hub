@@ -220,7 +220,7 @@ impl Bridge {
             thread::sleep(Duration::from_millis(500));
             // The server may have come back on another port: the user can move it at any time.
             let port = Config::load().port_of(&self.app).unwrap_or(self.port);
-            let occupant = control::occupant(&self.app, port);
+            let occupant = control::occupant_if_slow(&self.app, port);
             if matches!(occupant, Occupant::Ours(_)) {
                 let found = *found.get_or_insert_with(Instant::now);
                 if let Some(taken_up) = self.take_up(port) {

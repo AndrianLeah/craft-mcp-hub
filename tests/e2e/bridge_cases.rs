@@ -2,9 +2,14 @@
 //! its session goes on.
 
 use crate::scenarios::Test;
-use crate::support::{kill_hard, use_test_client, wait_for, Session, TestHub};
+use crate::support::{kill_hard, use_test_client, wait_for, Program, Session, TestHub};
 use serde_json::{json, Value};
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::net::Shutdown;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread;
 use std::time::{Duration, Instant};
 
 pub const ALL: &[Test] = &[
@@ -12,6 +17,7 @@ pub const ALL: &[Test] = &[
     ("a_question_left_open_when_the_server_goes_is_withdrawn", a_question_left_open_when_the_server_goes_is_withdrawn),
     ("a_chat_with_an_app_that_was_uninstalled_is_told_so_at_once", a_chat_with_an_app_that_was_uninstalled_is_told_so_at_once),
     ("an_engine_slow_to_start_ends_no_open_session", an_engine_slow_to_start_ends_no_open_session),
+    ("a_server_too_busy_to_say_who_it_is_gets_its_sessions_back", a_server_too_busy_to_say_who_it_is_gets_its_sessions_back),
     ("a_server_that_dies_is_started_again_for_a_client_set_up_by_hand", a_server_that_dies_is_started_again_for_a_client_set_up_by_hand),
     ("a_chat_hears_that_its_tools_may_have_changed_with_a_new_server", a_chat_hears_that_its_tools_may_have_changed_with_a_new_server),
 ];
@@ -117,6 +123,54 @@ fn an_engine_slow_to_start_ends_no_open_session() {
     wait_for("the engine to take longer than the bridge used to wait", || (began.elapsed() > Duration::from_secs(24)).then_some(()));
     let after = hub.wait_for_server(port, "the session to be back", |status| status["sessionNames"] == json!(["client-a 1.0"]));
     assert_eq!(after["engine"]["state"], "ready", "{after}");
+    echo_once_back(&mut a);
+}
+
+/// A server of the test's own in place of the app's. It does `before` each time it is asked who it
+/// is, and a call of `crash` ends the connection on its side; then it does `ended`, once the
+/// bridge has ended it on its own.
+fn server_on(port: u16, before: impl Fn() + Send + Sync + 'static, ended: impl Fn() + Send + Sync + 'static) -> Program {
+    Program::on(port, move |connection| {
+        // The token, then what is asked.
+        for line in BufReader::new(&connection).lines().map_while(Result::ok).skip(1) {
+            let asked: Value = serde_json::from_str(&line).expect("the hub speaks JSON");
+            let result = match asked["method"].as_str().unwrap_or_default() {
+                "hub/status" => {
+                    before();
+                    json!({ "app": "fake", "engine": { "state": "ready" } })
+                }
+                "initialize" => json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": { "name": "a-server", "version": "1.0" } }),
+                "hub/workspace" => json!({ "workspace": "shared" }),
+                "tools/call" if asked["params"]["name"] == "crash" => {
+                    let _ = connection.shutdown(Shutdown::Write);
+                    let _ = std::io::copy(&mut &connection, &mut std::io::sink());
+                    return ended();
+                }
+                "tools/call" => json!({ "content": [] }),
+                _ => continue,
+            };
+            let _ = writeln!(&connection, "{}", json!({ "jsonrpc": "2.0", "id": asked["id"], "result": result }));
+        }
+    })
+}
+
+/// `crafthub restart all` starts every engine at once: on a busy computer a server takes seconds to
+/// say even who it is, and its sessions must not give up on it as if it were gone.
+fn a_server_too_busy_to_say_who_it_is_gets_its_sessions_back() {
+    let hub = TestHub::new("a_server_too_busy_to_say_who_it_is_gets_its_sessions_back");
+    let busy = Arc::new(AtomicBool::new(false));
+    let now = busy.clone();
+    let before = move || {
+        if now.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(4500));
+        }
+    };
+    let _server = server_on(hub.add_app("fake"), before, || {});
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    busy.store(true, Ordering::SeqCst);
+    let lost = a.call("tools/call", json!({ "name": "crash" }));
+    assert!(error_of(&lost).contains("lost during"), "{lost}");
     echo_once_back(&mut a);
 }
 
