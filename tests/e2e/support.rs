@@ -492,7 +492,7 @@ impl TestHub {
     }
 
     /// A connection to the server on the port that has presented the token, as the panel opens one.
-    fn hub_connection(&self, port: u16) -> Option<Raw> {
+    pub fn hub_connection(&self, port: u16) -> Option<Raw> {
         let token = self.token()?;
         if !port_in_use(port) {
             return None;

@@ -43,7 +43,7 @@ pub(super) fn session_line(reader: &mut BufReader<TcpStream>, client: &Client) -
 impl Server {
     pub(super) fn serve_client(self: Arc<Self>, stream: TcpStream) {
         // Counted from its acceptance (in `run`) until it closes, whatever way this returns.
-        let _counted = Counted(&self.connections);
+        let mut counted = Some(Counted(&self.connections));
         let _ = stream.set_nodelay(true);
         let Ok(read_half) = stream.try_clone() else { return };
         let mut reader = BufReader::new(read_half);
@@ -97,11 +97,19 @@ impl Server {
         });
         lock(&self.common.clients).push(client.clone());
 
+        // Whether it has asked for anything but the status.
+        let mut used = false;
         while let Some(line) = session_line(&mut reader, &client) {
             if line.trim().is_empty() {
                 continue;
             }
-            match serde_json::from_str::<Value>(&line) {
+            let message = serde_json::from_str::<Value>(&line);
+            used |= message.as_ref().map_or(true, |m| m.get("method").and_then(Value::as_str) != Some(HubMethod::Status.as_str()));
+            if used && counted.is_none() {
+                self.connections.fetch_add(1, Ordering::SeqCst);
+                counted = Some(Counted(&self.connections));
+            }
+            match message {
                 Ok(Value::Object(message)) => self.handle_client_message(&client, message),
                 Ok(Value::Array(batch)) => {
                     for item in batch {
@@ -111,6 +119,11 @@ impl Server {
                     }
                 }
                 _ => client.send_value(&rpc::error(&Value::Null, rpc::NOT_JSON, "Invalid JSON")),
+            }
+            // Whoever only asked the status has been answered. On a busy computer it may be seconds
+            // before the end of its connection is seen, and more keep asking.
+            if !used {
+                counted = None;
             }
         }
 

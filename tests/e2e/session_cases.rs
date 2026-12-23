@@ -23,6 +23,7 @@ pub const ALL: &[Test] = &[
     ("a_session_open_when_the_app_is_turned_off_doesnt_turn_it_on_again", a_session_open_when_the_app_is_turned_off_doesnt_turn_it_on_again),
     ("a_server_that_dies_while_the_app_is_on_is_started_again_by_its_session", a_server_that_dies_while_the_app_is_on_is_started_again_by_its_session),
     ("a_session_that_arrives_as_its_server_stops_starts_a_new_one", a_session_that_arrives_as_its_server_stops_starts_a_new_one),
+    ("a_status_question_left_open_does_not_keep_an_unused_server", a_status_question_left_open_does_not_keep_an_unused_server),
     ("a_session_that_leaves_mid_request_leaves_nothing_pending", a_session_that_leaves_mid_request_leaves_nothing_pending),
     ("a_session_that_stops_reading_is_disconnected_and_the_others_carry_on", a_session_that_stops_reading_is_disconnected_and_the_others_carry_on),
     ("lines_that_are_not_json_get_a_parse_error_and_the_connection_goes_on", lines_that_are_not_json_get_a_parse_error_and_the_connection_goes_on),
@@ -360,6 +361,33 @@ fn a_session_that_arrives_as_its_server_stops_starts_a_new_one() {
     let _ = stopping.join();
     assert_eq!(content(&a.tool("echo", json!({ "text": "hello" })))["text"], "hello");
     assert_eq!(server_starts(&hub), 2, "{}", log(&hub, "fake"));
+}
+
+/// Asking a server's status isn't using it, however long whoever asked stays connected: on a busy
+/// computer the server may hear only seconds later that they have left. A session on the same
+/// connection is.
+fn a_status_question_left_open_does_not_keep_an_unused_server() {
+    let hub = TestHub::new("a_status_question_left_open_does_not_keep_an_unused_server");
+    let port = hub.add_app("fake");
+    // 1.2 seconds instead of 10 minutes.
+    hub.stop_idle_engines_after(0.02);
+    hub.run(&["restart", "fake"]);
+    let ask = |port: u16| {
+        let mut asking = hub.hub_connection(port).expect("the server takes connections");
+        asking.send(&json!({ "jsonrpc": "2.0", "id": "status", "method": "hub/status" }));
+        assert_eq!(asking.answer(&json!("status")).expect("the server answers")["result"]["app"], "fake");
+        asking
+    };
+    let mut session = ask(port);
+    session.send(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "client-a", "version": "1.0" } } }));
+    assert!(session.answer(&json!(1)).expect("the server answers").get("result").is_some());
+    let _asking = ask(port);
+    thread::sleep(Duration::from_secs(3));
+    assert!(port_in_use(port), "a session is connected: {}", log(&hub, "fake"));
+
+    drop(session);
+    wait_for("the unused server to stop", || (!port_in_use(port)).then_some(()));
+    assert!(log(&hub, "fake").contains("Nothing has used this server for 1 second: it stops."), "{}", log(&hub, "fake"));
 }
 
 // ------------------------------------------------------------ sessions that misbehave

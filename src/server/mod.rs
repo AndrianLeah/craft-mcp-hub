@@ -340,7 +340,8 @@ struct Server {
     /// The work asked of it, minute by minute.
     activity: Mutex<Activity>,
     next_client: AtomicU64,
-    /// The connections open now: sessions, and the panel or a command asking the status.
+    /// The connections that use the server now: sessions, and any other until it has asked the
+    /// status and nothing else, as the panel does.
     connections: AtomicUsize,
     started_at: u64,
     /// Held while a live server opens the desktop app, so that it is opened once.
@@ -695,7 +696,7 @@ impl Server {
         })
     }
 
-    /// Ends the server once nothing has used it for `limit`: no connection at all, no private
+    /// Ends the server once nothing has used it for `limit`: no connection that uses it, no private
     /// workspace, nothing in flight, and the engine untouched for that long. Its engine is stopped
     /// first, with what it started.
     fn exit_loop(self: Arc<Self>, limit: Duration) {

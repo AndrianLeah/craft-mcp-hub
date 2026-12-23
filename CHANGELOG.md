@@ -12,6 +12,7 @@
 - **New folders reach an app's engine even when its live server doesn't start again.** The change stopped at the live server, and the app's own engine went on with the folders of before until it was next started. Both are started again now, and what went wrong is said.
 - **`crafthub on` says where an app couldn't be added, even when its engine doesn't start.** Only the engine was mentioned, so an AI client with a broken file went without the app and nothing said so.
 - **An app with *Live* in its name keeps it in the panel's Details.** The window of an app called *Studio Live One* was listed as *Studio One*.
+- **A server nothing uses stops even while something keeps asking how it is.** On a busy computer, the panel's questions, or a script's, could each still count as using the server for seconds after they were answered, so it stayed on past its 10 minutes. Asking no longer counts.
 
 ## 1.2.2
 
