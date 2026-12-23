@@ -74,6 +74,7 @@ fn keep_a_copy(app: &str, server: &Value) -> Result<PathBuf, String> {
     backup::prune(&dir, CLAUDE_CODE, &name, |copy| serde_json::from_str(copy).is_ok_and(|servers| from_before(&servers)));
     Ok(copy)
 }
+
 /// The newest file called `name` exactly `depth` folders below `base`.
 fn newest_below(base: &Path, depth: usize, name: &str) -> Option<PathBuf> {
     fn walk(dir: &Path, depth: usize, name: &str, found: &mut Vec<PathBuf>) {

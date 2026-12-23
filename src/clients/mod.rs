@@ -329,7 +329,8 @@ impl Client {
     /// of these apps: none of the hub's entries is in it then.
     fn cannot_have(&self, apps: &[&str]) -> bool {
         fs::read(self.settings_file()).is_ok_and(|bytes| {
-            let text = String::from_utf8_lossy(&bytes).to_lowercase();
+            // Without the zeros that are every other byte of a file in UTF-16, as Windows PowerShell writes.
+            let text = String::from_utf8_lossy(&bytes).replace('\0', "").to_lowercase();
             !text.contains("crafthub") && !apps.iter().any(|app| text.contains(app))
         })
     }
@@ -357,7 +358,9 @@ impl Client {
             let left = |e| format!("could not keep a copy of {} in {} ({e}), so it was left as it is.", file.display(), paths::backup_dir().display());
             self.back_up(text).map_err(left)
         };
-        edit::edit(&file, &paths::clients_lock(), keep, change)
+        // Its folder says that a client is here (see [`Found::Folder`]). A described client's was there before.
+        let folder_too = matches!(self.file, Location::Known(_));
+        edit::edit(&file, &paths::clients_lock(), folder_too, keep, change)
     }
 
     /// Keeps a copy of the settings as they are, before they are changed.

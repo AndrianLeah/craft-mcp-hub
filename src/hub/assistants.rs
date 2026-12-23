@@ -101,30 +101,46 @@ pub fn add_client(id: &str, options: ClientOptions) -> Result<Option<Vec<String>
         restart: options.restart,
     };
     let before = clients::get(id);
+    // Only its format was wrong, and is put right: the hub's servers are where they should be.
+    let unknown_format = before.is_some_and(|client| client.problem().is_some());
     let on = registered_apps();
     let (moved, enabled) = config::update(|config| {
-        let place = |client: &CustomClient| (client.file.clone(), client.format.clone(), client.key.clone(), client.typed);
+        let place = |client: &CustomClient| {
+            let format = if unknown_format { String::new() } else { client.format.clone() };
+            (client.file.clone(), format, client.key.clone(), client.typed)
+        };
         let moved = config.custom_clients.get(id).is_some_and(|old| place(old) != place(&described));
-        config.custom_clients.insert(id.to_string(), described);
         // It must be a file the hub can read, or registering the first app would fail later.
-        let readable = clients::all_in(config).into_iter().find(|client| client.id == id).is_some_and(|client| client.registered().is_some());
-        if !readable {
-            return Err(format!(
-                "{} could not be read as {format}, so the hub can't edit it. Add the servers by hand instead: `crafthub snippet` prints them.",
-                file.display()
-            ));
+        let mut can_read = |described: &CustomClient| {
+            config.custom_clients.insert(id.to_string(), described.clone());
+            clients::all_in(config).into_iter().find(|client| client.id == id).is_some_and(|client| client.registered().is_some())
+        };
+        if !can_read(&described) {
+            let with_comments = CustomClient { format: Format::Jsonc.to_string(), ..described.clone() };
+            return Err(if format == Format::Json && can_read(&with_comments) {
+                format!("{} could not be read as json, but as JSON with comments it can: add `--format jsonc`, which keeps them.", file.display())
+            } else {
+                format!(
+                    "{} could not be read as {format}, so the hub can't edit it. Add the servers by hand instead: `crafthub snippet` prints them.",
+                    file.display()
+                )
+            });
         }
         Ok((moved, clients::enabled(config).iter().any(|client| client.id == id)))
     })?;
-    // Taken out through the old description: only it says where they are.
-    let left =
-        before.filter(|_| moved).and_then(|before| before.unregister(&as_strs(&Hub::load().apps().into_iter().map(|app| app.id).collect::<Vec<_>>())).err());
-    if enabled {
-        clients::get(id).ok_or_else(|| unknown_client(id))?.register(&as_strs(&on))?;
+    let mut failures = Vec::new();
+    if let Some(before) = before.filter(|_| moved) {
+        // Taken out through the old description: only it says where they are.
+        let all: Vec<String> = Hub::load().apps().into_iter().map(|app| app.id).collect();
+        failures.extend(before.unregister(&as_strs(&all)).err().map(|why| format!("the hub's servers may still be where they were:\n{why}")));
     }
-    match left {
-        Some(why) => Err(format!("{id} is described anew, but the hub's servers may still be where they were:\n{why}")),
-        None => Ok(enabled.then_some(on)),
+    if enabled {
+        failures.extend(clients::get(id).ok_or_else(|| unknown_client(id))?.register(&as_strs(&on)).err());
+    }
+    if failures.is_empty() {
+        Ok(enabled.then_some(on))
+    } else {
+        Err(format!("{id} is described anew, but {}", failures.join("\n")))
     }
 }
 

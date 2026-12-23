@@ -11,12 +11,14 @@ use std::time::Duration;
 const TRIES: usize = 10;
 
 /// Changes a file: reads it, makes `change` to its text (empty when there is no file), gives the old
-/// text to `keep`, writes the new one, or deletes the file when the change leaves `None`. When someone
-/// has written the file since it was read, the change is made again to what they wrote. What `change`
-/// refuses changes nothing: its few words follow the file's name.
+/// text to `keep`, writes the new one, or deletes the file when the change leaves `None` (with
+/// `folder_too`, its folder as well when nothing else is in it). When someone has written the file
+/// since it was read, the change is made again to what they wrote. What `change` refuses changes
+/// nothing: its few words follow the file's name.
 pub(super) fn edit(
     file: &Path,
     lock: &Path,
+    folder_too: bool,
     keep: impl Fn(&str) -> Result<(), String>,
     change: impl Fn(&str) -> Result<Option<String>, String>,
 ) -> Result<(), String> {
@@ -33,10 +35,15 @@ pub(super) fn edit(
             keep(text)?;
         }
         if read(file)? == existing {
-            return match changed {
-                Some(text) => files::write_atomic(file, text.as_bytes()).map_err(|e| format!("could not write {}: {e}", file.display())),
-                None => fs::remove_file(file).map_err(|e| format!("could not delete {}: {e}", file.display())),
+            let Some(text) = changed else {
+                fs::remove_file(file).map_err(|e| format!("could not delete {}: {e}", file.display()))?;
+                // A link to a folder is someone's own.
+                if let Some(folder) = file.parent().filter(|folder| folder_too && fs::symlink_metadata(folder).is_ok_and(|it| it.is_dir())) {
+                    let _ = fs::remove_dir(folder);
+                }
+                return Ok(());
             };
+            return files::write_atomic(file, text.as_bytes()).map_err(|e| format!("could not write {}: {e}", file.display()));
         }
     }
     Err(format!("{} is being written by another program all the time: try again", file.display()))
@@ -70,10 +77,43 @@ mod tests {
         thread::scope(|scope| {
             for who in ["panel", "command"] {
                 let (file, lock) = (&file, &lock);
-                scope.spawn(move || (0..50).for_each(|n| edit(file, lock, |_| Ok(()), line(format!("{who} {n}"))).unwrap()));
+                scope.spawn(move || {
+                    for n in 0..50 {
+                        // On a slow disk one may wait for the lock longer than it is given: it says so, and tries again.
+                        let done = (0..6).any(|_| match edit(file, lock, false, |_| Ok(()), line(format!("{who} {n}"))) {
+                            Ok(()) => true,
+                            Err(why) if why.contains("is being changed by another program") => false,
+                            Err(why) => panic!("{why}"),
+                        });
+                        assert!(done);
+                    }
+                });
             }
         });
         assert_eq!(fs::read_to_string(&file).unwrap().lines().count(), 100);
+    }
+
+    /// The folder made for a file goes with it; one with something else in it stays, and so does one
+    /// that had no file to delete.
+    #[test]
+    fn a_folder_goes_with_the_file_it_was_made_for() {
+        let dir = Folder::new("edit-folder");
+        let (folder, lock) = (dir.join("client"), dir.join("clients.lock"));
+        let file = folder.join("mcp.json");
+        let delete = |folder_too| edit(&file, &lock, folder_too, |_| Ok(()), |_| Ok(None)).unwrap();
+        fs::create_dir(&folder).unwrap();
+        delete(true);
+        assert!(folder.exists());
+        fs::write(&file, "{}").unwrap();
+        delete(false);
+        assert!(folder.exists() && !file.exists());
+        let other = folder.join("other.json");
+        fs::write(&file, "{}").and_then(|()| fs::write(&other, "{}")).unwrap();
+        delete(true);
+        assert!(other.exists() && !file.exists());
+        fs::remove_file(&other).and_then(|()| fs::write(&file, "{}")).unwrap();
+        delete(true);
+        assert!(!folder.exists());
     }
 
     /// The client saves its settings while the hub is changing them: both changes are there.
@@ -90,7 +130,7 @@ mod tests {
             kept.borrow_mut().push(text.to_string());
             Ok(())
         };
-        edit(&file, &lock, keep, line("hub".to_string())).unwrap();
+        edit(&file, &lock, false, keep, line("hub".to_string())).unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), "before\nclient\nhub\n");
         assert_eq!(kept.into_inner(), ["before\n", "before\nclient\n"]);
 
@@ -100,7 +140,7 @@ mod tests {
             *busy.borrow_mut() += 1;
             fs::write(&file, format!("{}\n", busy.borrow())).map_err(|e| e.to_string())
         };
-        assert!(edit(&file, &lock, keep, line("hub".to_string())).unwrap_err().contains("all the time"));
+        assert!(edit(&file, &lock, false, keep, line("hub".to_string())).unwrap_err().contains("all the time"));
         assert_eq!(fs::read_to_string(&file).unwrap(), format!("{TRIES}\n"));
     }
 }
