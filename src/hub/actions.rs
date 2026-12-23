@@ -127,28 +127,24 @@ pub fn add(id: &str, options: AddOptions) -> Result<App, String> {
 
     // A custom app, or one whose profile isn't verified, is started the way a known app is
     // (--like) or the way its own help suggests.
-    if let Some(like) = &options.like {
-        let model = profiles::builtin(like).filter(|p| !p.probe).ok_or_else(|| format!("`{like}` has no verified profile to copy."))?;
-        profile = model.clone();
-        profile.settings.clear();
-    } else if saved.custom || profile.probe {
+    if started_as_saved(id, &saved) {
         let default_port = profile.port;
-        profile = profiles::probe(&cli)?;
+        profile = match &options.like {
+            Some(like) => profiles::builtin(like).filter(|p| !p.probe).ok_or_else(|| format!("`{like}` has no verified profile to copy."))?.clone(),
+            None => profiles::probe(&cli)?,
+        };
         profile.port = default_port;
-    }
-    if saved.custom || options.like.is_some() || profiles::builtin(id).is_none_or(|p| p.probe) {
-        saved.args = Some(profile.args.clone());
-        saved.library = Some(profile.library);
-        saved.root_flags = Some(profile.root_flags.clone());
-        saved.multi_root = Some(profile.multi_root);
-        saved.root_required = Some(profile.root_required);
-        saved.any_args = (!profile.any_args.is_empty()).then(|| profile.any_args.clone());
-        saved.attach = profile.live.clone();
-        if profile.library {
-            let name = saved.name.clone().or_else(|| listed.as_ref().map(|l| l.name.clone())).unwrap_or_else(|| id.to_string());
-            let folders = if options.settings.is_empty() { saved.settings.clone().unwrap_or_else(|| vec![name]) } else { options.settings.clone() };
-            saved.settings = Some(folders);
+        saved.start = Start::of(&profile);
+        if profile.library && saved.settings.is_none() {
+            saved.settings = Some(vec![saved.name.clone().or_else(|| listed.as_ref().map(|l| l.name.clone())).unwrap_or_else(|| id.to_string())]);
         }
+    } else if options.like.is_some() {
+        return Err(format!(
+            "The hub knows how to start {id}, so it can't be started like another app. A build of your own is added under an id of its own: `crafthub add my-{id} --cli <path> --like {id}`."
+        ));
+    }
+    if !options.settings.is_empty() {
+        saved.settings = Some(options.settings.clone());
     }
 
     // The settings as they are now, under the lock: a download above may have taken minutes, and

@@ -1,6 +1,6 @@
 //! The hub's settings: which apps are set up, on which port, and how custom apps are started.
 
-use crate::profiles::LiveProfile;
+use crate::profiles::Start;
 use crate::{files, paths};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -89,27 +89,9 @@ pub struct AppConfig {
     /// How to run the app's command-line tool, for a custom app (or to override the one found).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cli: Vec<String>,
-    /// Arguments that start the tool as an MCP engine, instead of the built-in profile's.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub args: Option<Vec<String>>,
-    /// Whether the app works on photo libraries the hub opens for it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub library: Option<bool>,
     /// The app's settings folders, where its recent libraries are listed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<Vec<String>>,
-    /// Flags that each take the folder the engine may read and write.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub root_flags: Option<Vec<String>>,
-    /// Whether those flags may be repeated, for several folders.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub multi_root: Option<bool>,
-    /// Whether the engine has no file access without a folder.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub root_required: Option<bool>,
-    /// What lifts the limit the engine keeps to without folders.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub any_args: Option<Vec<String>>,
     /// The folders the engine may read and write. Not set or empty: any file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub roots: Option<Vec<String>>,
@@ -133,9 +115,10 @@ pub struct AppConfig {
     /// The desktop app's program, for an app whose desktop app isn't next to its command-line tool.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub desktop: Option<String>,
-    /// How the tool attaches to the desktop app, instead of the built-in profile's.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub attach: Option<LiveProfile>,
+    /// How to start the tool, worked out from its help or copied from a known app (`--like`), for
+    /// an app the hub has no verified profile for.
+    #[serde(flatten)]
+    pub start: Start,
     /// The app's live server (`<app>-live`), once it has been set up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live: Option<LiveConfig>,
@@ -290,6 +273,36 @@ mod tests {
         config.idle_stop_minutes = None;
         assert_eq!(config.idle_stop("figcraft"), None);
         assert_eq!(config.idle_stop("photocraft"), Some(Duration::from_secs(10 * 60)));
+    }
+
+    /// How an app is started sits beside its other settings, under the names it has always had.
+    #[test]
+    fn how_an_app_is_started_is_kept_as_older_hubs_wrote_it() {
+        let text = "[apps.fork]
+port = 7830
+cli = [\"fork-cli\"]
+args = [\"mcp\", \"--headless\"]
+library = false
+root_flags = [\"--read\", \"--write\"]
+multi_root = true
+root_required = false
+custom = true
+
+[apps.fork.attach]
+args = [\"mcp\", \"--attach\", \"{port}\"]
+
+[apps.fork.live]
+port = 7930
+control = 7730
+";
+        let config = Config::parse(text).unwrap();
+        let fork = &config.apps["fork"];
+        assert_eq!(fork.start.args.as_deref(), Some(&["mcp".to_string(), "--headless".to_string()][..]));
+        assert_eq!((fork.start.multi_root, fork.start.single_write_root), (Some(true), None));
+        assert_eq!(fork.start.attach.as_ref().unwrap().args_for(7730), ["mcp", "--attach", "7730"]);
+        assert_eq!(fork.live, Some(LiveConfig { port: 7930, control: 7730 }));
+        let written: toml::Table = toml::from_str(&toml::to_string_pretty(&config).unwrap()).unwrap();
+        assert_eq!(written["apps"], toml::from_str::<toml::Table>(text).unwrap()["apps"]);
     }
 
     #[test]

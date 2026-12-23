@@ -5,7 +5,7 @@ use crate::catalog::{self, Catalog, CatalogApp};
 use crate::clients::{self, Snapshot};
 use crate::config::{self, AppConfig, Config, CustomClient, LiveConfig, LIVE_SUFFIX};
 use crate::control::{self, CheckOk, Probe, Status};
-use crate::profiles::{self, LiveProfile, Profile};
+use crate::profiles::{self, LiveProfile, Profile, Start};
 use crate::{agent_link, discover, fetch, paths, proc, timefmt, VERSION};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -381,19 +381,8 @@ impl Hub {
         let mut profile = profiles::builtin(id).cloned().unwrap_or_default();
         if let Some(saved) = saved {
             profile.settings = saved.settings.clone().unwrap_or(profile.settings);
-            // How to start the tool was saved when it was worked out from its help: once the hub
-            // has a verified profile for the app, that one knows it better.
-            if saved.custom || profiles::builtin(id).is_none_or(|builtin| builtin.probe) {
-                if let Some(args) = &saved.args {
-                    profile.args = args.clone();
-                    profile.probe = false;
-                }
-                profile.library = saved.library.unwrap_or(profile.library);
-                profile.root_flags = saved.root_flags.clone().unwrap_or(profile.root_flags);
-                profile.multi_root = saved.multi_root.unwrap_or(profile.multi_root);
-                profile.root_required = saved.root_required.unwrap_or(profile.root_required);
-                profile.any_args = saved.any_args.clone().unwrap_or(profile.any_args);
-                profile.live = saved.attach.clone().or(profile.live);
+            if started_as_saved(id, saved) {
+                saved.start.clone().apply(&mut profile);
             }
         }
         let given = saved.map(|s| &s.cli).filter(|cli| !cli.is_empty());
@@ -449,6 +438,13 @@ impl Hub {
             })
             .collect()
     }
+}
+
+/// Whether the app is started as its settings say, rather than by the hub's own profile. How to
+/// start it was saved when it was worked out from its tool's help: once the hub has a verified
+/// profile for the app, that one knows it better.
+fn started_as_saved(id: &str, saved: &AppConfig) -> bool {
+    saved.custom || profiles::builtin(id).is_none_or(|builtin| builtin.probe)
 }
 
 /// Asks these apps' tools for the agent link, side by side: the ones whose help hasn't been read

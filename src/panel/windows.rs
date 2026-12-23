@@ -500,7 +500,7 @@ impl Panel {
                             .selected_text(if form.like.is_empty() { tr!("work it out from its --help") } else { form.like.clone() })
                             .show_ui(ui, |ui| {
                                 ui.selectable_value(&mut form.like, String::new(), tr!("work it out from its --help"));
-                                for known in ["lightcraft", "vectorcraft", "photocraft", "figcraft"] {
+                                for (known, _) in crafthub::profiles::verified() {
                                     ui.selectable_value(&mut form.like, known.to_string(), known);
                                 }
                             });

@@ -94,6 +94,65 @@ impl Default for Profile {
     }
 }
 
+/// How to start an app's tool, as it is kept in the settings: everything of a [`Profile`] but the
+/// port and the settings folders, which are the app's own. What isn't set is the profile's.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Start {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_flags: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multi_root: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub single_write_root: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_required: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub any_args: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attach: Option<LiveProfile>,
+}
+
+// Both ways name every field, so that one added to `Profile` doesn't compile until it is kept too.
+impl Start {
+    pub fn of(profile: &Profile) -> Start {
+        let Profile { port: _, args, library, settings: _, root_flags, multi_root, single_write_root, root_required, any_args, probe: _, live } =
+            profile.clone();
+        Start {
+            args: Some(args),
+            library: Some(library),
+            root_flags: Some(root_flags),
+            multi_root: Some(multi_root),
+            single_write_root: single_write_root.then_some(true),
+            root_required: Some(root_required),
+            any_args: (!any_args.is_empty()).then_some(any_args),
+            attach: live,
+        }
+    }
+
+    pub fn apply(self, profile: &mut Profile) {
+        let Start { args, library, root_flags, multi_root, single_write_root, root_required, any_args, attach } = self;
+        fn set<T>(kept: Option<T>, field: &mut T) {
+            if let Some(kept) = kept {
+                *field = kept;
+            }
+        }
+        // With its arguments known, there is nothing left to work out from its help.
+        profile.probe &= args.is_none();
+        set(args, &mut profile.args);
+        set(library, &mut profile.library);
+        set(root_flags, &mut profile.root_flags);
+        set(multi_root, &mut profile.multi_root);
+        set(single_write_root, &mut profile.single_write_root);
+        set(root_required, &mut profile.root_required);
+        set(any_args, &mut profile.any_args);
+        profile.live = attach.or(profile.live.take());
+    }
+}
+
 fn all() -> &'static BTreeMap<String, Profile> {
     static ALL: OnceLock<BTreeMap<String, Profile>> = OnceLock::new();
     ALL.get_or_init(|| toml::from_str(BUILTIN).expect("assets/profiles.toml is valid"))
@@ -101,6 +160,12 @@ fn all() -> &'static BTreeMap<String, Profile> {
 
 pub fn builtin(id: &str) -> Option<&'static Profile> {
     all().get(id)
+}
+
+/// The apps the hub knows how to start, each with a verified profile: the ones another can be
+/// started like.
+pub fn verified() -> impl Iterator<Item = (&'static str, &'static Profile)> {
+    all().iter().filter(|(_, profile)| !profile.probe).map(|(id, profile)| (id.as_str(), profile))
 }
 
 /// The default ports of every known app, which a new app must not be given.
@@ -275,6 +340,12 @@ fn from_help(help: &str) -> Profile {
         profile.root_flags = vec!["--automation-read-root".to_string(), "--automation-write-root".to_string()];
         // How the tools that take several folders say so.
         profile.multi_root = ["more than once", "Repeat either flag", "repeatable"].iter().any(|phrase| help.contains(phrase));
+        // Or each flag says so for itself: PhotoCraft's reads from several folders, and writes to one.
+        let repeats = |flag: &str| describes(help, flag).contains("repeat for more");
+        if repeats("--automation-read-root") {
+            profile.multi_root = true;
+            profile.single_write_root = !repeats("--automation-write-root");
+        }
         profile.root_required = help.contains("an omitted root denies");
     } else if takes(help, "--allow-path") {
         // One flag for both directions, given once per folder. Without it the tool keeps to
@@ -292,6 +363,14 @@ fn from_help(help: &str) -> Profile {
 /// Whether the help names this flag, as a word of its own.
 fn takes(help: &str, flag: &str) -> bool {
     help.split(|c: char| c.is_whitespace() || matches!(c, '[' | ']' | '|' | ',' | '=')).any(|word| word == flag)
+}
+
+/// What the help says of a flag where it lists the options: from its line to the next empty one.
+fn describes<'a>(help: &'a str, flag: &str) -> &'a str {
+    let line = help.split_inclusive('\n').find(|line| line.trim_start().starts_with(flag));
+    let Some(line) = line else { return "" };
+    let from = &help[line.as_ptr() as usize - help.as_ptr() as usize..];
+    from.split("\n\n").next().unwrap_or(from)
 }
 
 /// How a tool attaches to its running desktop app, from the way its help names the option. The
@@ -363,6 +442,38 @@ mod tests {
         assert_eq!(library.live, None);
         // `--connect` after the tool's own name: the desktop app is reached on its control port.
         assert_eq!(vector.live.unwrap().args_for(7702), ["mcp", "--connect", "127.0.0.1:7702"]);
+    }
+
+    /// PhotoCraft 0.24's help: a build of it is confined as it is.
+    #[test]
+    fn probes_a_tool_that_reads_from_several_folders_and_writes_to_one() {
+        let help = "With --headless, it runs headless: each automation root grants that direction of file access; an omitted root denies it.
+
+Usage: photocraft-cli mcp [OPTIONS]
+
+Options:
+      --automation-read-root <DIR>
+          Ordered folders automation may read from; repeat for more roots (none without it)
+
+      --automation-write-root <DIR>
+          The folder automation may write to (none without it)
+
+  -h, --help
+          Print help";
+        let photo = from_help(help);
+        assert!(photo.multi_root && photo.single_write_root && photo.root_required, "{photo:?}");
+        let both = from_help(&help.replace("The folder automation may write to", "Folders it may write to; repeat for more roots"));
+        assert!(both.multi_root && !both.single_write_root, "{both:?}");
+    }
+
+    #[test]
+    fn what_is_kept_of_how_a_tool_is_started_is_all_of_it() {
+        for (id, profile) in verified() {
+            let mut back = Profile { port: profile.port, settings: profile.settings.clone(), ..Profile::default() };
+            Start::of(profile).apply(&mut back);
+            assert_eq!(&back, profile, "{id}");
+        }
+        assert!(verified().any(|(_, profile)| profile.single_write_root));
     }
 
     #[test]

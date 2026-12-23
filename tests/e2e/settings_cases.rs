@@ -25,6 +25,7 @@ pub const ALL: &[Test] = &[
     ("a_client_keeps_its_five_newest_copies", a_client_keeps_its_five_newest_copies),
     ("enabling_a_client_keeps_its_file_from_before_the_hub", enabling_a_client_keeps_its_file_from_before_the_hub),
     ("a_toml_client_gets_a_table_of_its_own", a_toml_client_gets_a_table_of_its_own),
+    ("an_app_started_like_another_is_given_its_folders_the_same_way", an_app_started_like_another_is_given_its_folders_the_same_way),
     ("removing_an_app_finishes_when_a_clients_file_cant_be_read", removing_an_app_finishes_when_a_clients_file_cant_be_read),
     ("ports_already_given_or_taken_are_refused", ports_already_given_or_taken_are_refused),
     ("add_refuses_what_it_cant_use_and_changes_nothing", add_refuses_what_it_cant_use_and_changes_nothing),
@@ -414,6 +415,27 @@ fn enabling_a_client_keeps_its_file_from_before_the_hub() {
     assert_eq!(fs::read_to_string(&second).unwrap(), original);
 }
 
+/// A build of PhotoCraft added `--like photocraft` reads from several folders and saves into one,
+/// which can be chosen, as PhotoCraft does. The settings folder it is given is kept.
+fn an_app_started_like_another_is_given_its_folders_the_same_way() {
+    let hub = TestHub::new("an_app_started_like_another_is_given_its_folders_the_same_way");
+    hub.run(&["clients", "off", "claude-code"]);
+    hub.add_app_like("fork", "photocraft");
+    let (photos, exports) = (hub.user.join("photos"), hub.user.join("exports"));
+    for folder in [&photos, &exports] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    hub.run(&["root", "fork", arg(&photos), arg(&exports)]);
+    hub.run(&["root", "fork", "--save", arg(&exports)]);
+    let engine = listed(&hub, "fork")["engine"].clone();
+    let given: Vec<&str> = engine.as_array().unwrap().iter().skip(2).filter_map(Value::as_str).collect();
+    let (read, write) = ("--automation-read-root", "--automation-write-root");
+    assert_eq!(given, [read, arg(&photos), read, arg(&exports), write, arg(&exports)], "{engine}");
+
+    hub.run(&["add", "fork", "--settings", "MyFork", "--like", "photocraft", "--off"]);
+    assert_eq!(app_settings(&hub, "fork")["settings"].as_array().unwrap()[0].as_str(), Some("MyFork"));
+}
+
 /// A client described as TOML, with its servers under a key of its own, gets one table per app,
 /// and the rest of its file is kept; turning the app off gives back the file as it was.
 fn a_toml_client_gets_a_table_of_its_own() {
@@ -569,7 +591,7 @@ fn add_refuses_what_it_cant_use_and_changes_nothing() {
     let file = config_file(&hub);
     let before = fs::read(&file).unwrap();
 
-    let refusals: [(&[&str], String); 5] = [
+    let refusals: [(&[&str], String); 6] = [
         (&["add", "Fake", "--cli", engine, "--off"], "`Fake` can't be an app id: use lowercase letters, digits and dashes.".to_string()),
         (&["add", "my app", "--cli", engine, "--off"], "`my app` can't be an app id: use lowercase letters, digits and dashes.".to_string()),
         (
@@ -578,6 +600,10 @@ fn add_refuses_what_it_cant_use_and_changes_nothing() {
         ),
         (&["add", "fake", "--cli", missing, "--off"], format!("There is no file at {missing}.")),
         (&["add", "fake", "--cli", engine, "--like", "nothing", "--off"], "`nothing` has no verified profile to copy.".to_string()),
+        (
+            &["add", "photocraft", "--cli", engine, "--like", "vectorcraft", "--off"],
+            "The hub knows how to start photocraft, so it can't be started like another app.".to_string(),
+        ),
     ];
     for (args, why) in refusals {
         let said = hub.run_failing(args);

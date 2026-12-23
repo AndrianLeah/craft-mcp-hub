@@ -1,6 +1,7 @@
 use super::*;
 use crafthub::config::{AppConfig, Config, LiveConfig};
 use crafthub::control::Status;
+use crafthub::profiles::Start;
 
 /// An app as a scene has it.
 #[derive(Clone, Copy)]
@@ -387,7 +388,7 @@ fn rows(made: &[Made], absent: &[&str]) -> Vec<Row> {
             port: app.port,
             cli: vec![program.clone()],
             roots: app.roots.map(|roots| roots.iter().map(|root| root.to_string()).collect()),
-            root_flags: app.confinable.then(|| vec!["--read-root".to_string(), "--write-root".to_string()]),
+            start: Start { root_flags: app.confinable.then(|| vec!["--read-root".to_string(), "--write-root".to_string()]), ..Start::default() },
             ..AppConfig::default()
         };
         config.apps.insert(app.id.to_string(), saved);
