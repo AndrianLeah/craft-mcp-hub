@@ -28,6 +28,7 @@ use crate::control::{self, Occupant};
 use crate::logger::Logger;
 use crate::paths::{inside, same_path, same_place, trim_path};
 use crate::protocol::{self, initialized, list_id, listed, HubMethod, ENGINE_INIT_ID, INITIALIZED, MCP_VERSION, MCP_VERSIONS, ONCE, SHARED};
+use crate::protocol::{ENGINE_START_DEADLINE, START_TIMEOUT};
 use crate::route;
 use crate::rpc::{self, clip, read_line};
 use crate::status::{ChatStatus, EngineState, EngineStatus, LiveStatus, ProgramStatus, Status, WorkspaceStatus, NO_PROGRAM};
@@ -159,9 +160,6 @@ impl Default for UpdateTiming {
 /// The most a connection may send before it has presented the token.
 const HELLO_LIMIT: u64 = 4096;
 
-/// How long a session's `initialize` or request waits for an engine that is starting.
-const START_TIMEOUT: Duration = Duration::from_secs(25);
-
 /// How recently another session must have worked in a shared engine for a session starting to
 /// use it to be told (see `busy_notice`).
 const BUSY_WINDOW: Duration = Duration::from_secs(2 * 60);
@@ -174,9 +172,6 @@ fn workspace_counter(app: &str) -> PathBuf {
 fn last_workspace(app: &str) -> u64 {
     std::fs::read_to_string(workspace_counter(app)).ok().and_then(|text| text.trim().parse().ok()).unwrap_or(0)
 }
-
-/// How long an engine has to answer the hub's `initialize` before it is ended as a failed start.
-const ENGINE_START_DEADLINE: Duration = Duration::from_secs(60);
 
 /// [`ENGINE_START_DEADLINE`], or the milliseconds in `CRAFTHUB_START_DEADLINE_MS` (for the tests).
 fn start_deadline() -> Duration {
@@ -248,6 +243,10 @@ struct OwnAsk {
 struct Common {
     spec: ServerSpec,
     log: Logger,
+    /// This server among those the app has had. A session's bridge keeps it, and says after losing
+    /// its connection which server had the session's documents. A live server has none: they are in
+    /// the open app.
+    instance: Option<String>,
     clients: Mutex<Vec<Arc<Client>>>,
     /// The ids the sessions are asked the engines' requests and the server's own questions under,
     /// never the same in two workspaces, so a session's answer finds the one that asked.
@@ -255,6 +254,9 @@ struct Common {
     stopping: AtomicBool,
     /// A live server's: what its engine answered last time.
     cache: Mutex<Cache>,
+    /// Private workspaces taken out of the open ones, until their engines have exited: each has its
+    /// library until then.
+    retiring: Mutex<Vec<Arc<Workspace>>>,
 }
 
 /// An engine, and what is under way with it: the requests sent to it and those it put to sessions.
@@ -375,12 +377,14 @@ pub fn run(spec: ServerSpec) -> i32 {
     // A live server's engine waits for a request that needs it (see `engine_loop`).
     let first_state = if spec.live.is_some() { EngineState::Idle } else { EngineState::Starting };
     let common = Arc::new(Common {
+        instance: spec.live.is_none().then(new_instance),
         spec,
         log,
         clients: Mutex::new(Vec::new()),
         next_asked: AtomicU64::new(first_asked_id()),
         stopping: AtomicBool::new(false),
         cache: Mutex::new(cache),
+        retiring: Mutex::new(Vec::new()),
     });
     let server = Arc::new(Server {
         common: common.clone(),
@@ -478,6 +482,41 @@ impl Workspace {
 
     fn is_private(&self) -> bool {
         self.name != SHARED
+    }
+
+    /// Where a session of this workspace is, for its bridge to keep: with this server's instance
+    /// when it has something here that would go with the server. (It moved to a private one to
+    /// have.)
+    fn place(&self, client: &Client) -> Value {
+        let instance = self.common.instance.as_ref().filter(|_| self.is_private() || client.has_worked_in(&self.name));
+        match instance {
+            Some(instance) => json!({ "name": self.name, "instance": instance }),
+            None => json!({ "name": self.name }),
+        }
+    }
+
+    /// Tells the bridge of a session that is here where it is.
+    fn tell_place(&self, client: &Client) {
+        // Held, so that it can't be told of a move before this.
+        let at = lock(&client.workspace);
+        if *at == self.name {
+            client.send_value(&json!({ "jsonrpc": "2.0", "method": HubMethod::Workspace.as_str(), "params": self.place(client) }));
+        }
+    }
+
+    /// The session has something to lose here now, or no longer: in the shared engine its place
+    /// says so.
+    fn standing_changed(&self, client: &Client) {
+        if self.common.instance.is_some() && !self.is_private() {
+            self.tell_place(client);
+        }
+    }
+
+    /// What the session did here is done with: see [`Client::let_go`].
+    fn let_go(&self, client: &Client) {
+        if client.let_go(&self.name) {
+            self.standing_changed(client);
+        }
     }
 
     /// What sessions that worked in its engine are told once it is gone, given what happened to it.
@@ -608,8 +647,10 @@ impl Server {
     fn stop_engines(&self, grace: Duration) {
         self.common.stopping.store(true, Ordering::Relaxed);
         // All at once: they have the same time to exit.
+        let mut all = self.workspaces();
+        all.extend(lock(&self.common.retiring).iter().cloned());
         thread::scope(|scope| {
-            for workspace in self.workspaces() {
+            for workspace in all {
                 scope.spawn(move || workspace.finish_stop(workspace.begin_end(), grace));
             }
         });
@@ -736,16 +777,26 @@ impl Server {
     }
 }
 
+/// Something new each time the server starts.
+fn once() -> u32 {
+    let mut bytes = [0u8; 4];
+    if getrandom::fill(&mut bytes).is_err() {
+        bytes = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().subsec_nanos().to_le_bytes();
+    }
+    u32::from_le_bytes(bytes)
+}
+
+/// See `Common::instance`.
+fn new_instance() -> String {
+    format!("{:08x}-{}", once(), std::process::id())
+}
+
 /// Where the ids the sessions are asked under start: somewhere new each time the server starts, so
 /// an answer a session gives to a request of the server before (its bridge reconnects to the new
 /// one by itself) can't pass for the answer to another request. Below 2^53, so a JavaScript client
 /// reads every id exactly.
 fn first_asked_id() -> u64 {
-    let mut bytes = [0u8; 4];
-    if getrandom::fill(&mut bytes).is_err() {
-        bytes = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().subsec_nanos().to_le_bytes();
-    }
-    u64::from(u32::from_le_bytes(bytes)) << 20
+    u64::from(once()) << 20
 }
 
 /// One of the server's uses, for as long as it is held.

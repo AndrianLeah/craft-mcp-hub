@@ -3,6 +3,13 @@
 
 use super::*;
 
+/// How long whoever asks for a private engine waits for it: as long as it may take to get ready,
+/// and to be ended for not doing so. Given up on earlier it would be ended all the same, and start
+/// from nothing the next time.
+fn private_start() -> Duration {
+    start_deadline() + EXIT_GRACE
+}
+
 impl Server {
     /// Why a live server has no workspaces, for a session that asks for one all the same.
     fn has_workspaces(&self) -> Result<(), String> {
@@ -50,7 +57,7 @@ impl Server {
     /// Starts a private workspace and moves the session to it once its engine is ready.
     fn open_workspace(&self, client: &Arc<Client>) -> Result<String, String> {
         match self.start_workspace(None, client) {
-            Ok(workspace) => self.move_to(client, &workspace),
+            Ok((workspace, _)) => self.move_to(client, &workspace),
             Err(why) => {
                 let current = lock(&client.workspace).clone();
                 Err(format!("The private engine did not start: {why}. This session is still on `{current}`."))
@@ -59,9 +66,9 @@ impl Server {
     }
 
     /// The private workspace `name`, started if it isn't open (with a new name when `None`), once
-    /// its engine is ready. On failure, why its engine did not start; a workspace started for it
-    /// is gone then.
-    pub(super) fn start_workspace(&self, name: Option<&str>, by: &Client) -> Result<Arc<Workspace>, String> {
+    /// its engine is ready; and whether it was started now. On failure, why its engine did not
+    /// start; a workspace started for it is gone then.
+    fn start_workspace(&self, name: Option<&str>, by: &Client) -> Result<(Arc<Workspace>, bool), String> {
         let (workspace, started) = {
             // Looked for and added under one lock: two sessions rejoining the same workspace after
             // a restart start it once.
@@ -86,19 +93,16 @@ impl Server {
                 thread::spawn(move || watcher.idle_loop(limits));
             }
         }
-        if workspace.wait_ready(START_TIMEOUT).is_ok() {
-            return Ok(workspace);
+        if workspace.wait_ready(private_start()).is_ok() {
+            return Ok((workspace, started));
         }
         let why = lock(&workspace.engine).last_error.clone();
-        let why = if why.is_empty() { format!("it was not ready within {}", timefmt::span(START_TIMEOUT)) } else { why };
-        if started {
-            let mut private = lock(&self.private);
-            if private.get(&workspace.name).is_some_and(|open| Arc::ptr_eq(open, &workspace)) {
-                private.remove(&workspace.name);
-            }
-            drop(private);
-            let retired = workspace.clone();
-            thread::spawn(move || retired.retire("The private engine did not start: ending its workspace"));
+        let why = if why.is_empty() { format!("it was not ready within {}", timefmt::span(private_start())) } else { why };
+        let mut private = lock(&self.private);
+        let open = private.get(&workspace.name).is_some_and(|open| Arc::ptr_eq(open, &workspace));
+        // Unless another session has found it ready since.
+        if started && open && workspace.sessions() == 0 {
+            self.take_out(&mut private, &workspace, "The private engine did not start: ending its workspace".to_string());
         }
         Err(why)
     }
@@ -119,33 +123,59 @@ impl Server {
         }
     }
 
-    /// After the server restarted, the bridge puts its session back in the private workspace it
-    /// was in, so it can't fall onto the shared engine unnoticed. The workspace starts again
-    /// empty, and the session's next tool call says so. Answers with the workspace the session is
-    /// in now.
+    /// After its connection was lost, the bridge puts its session back where it was: in its private
+    /// workspace, so it can't fall onto the shared engine unnoticed, or on the shared engine it had
+    /// worked in. On another server than the one that had its documents, which `instance` names, the
+    /// workspace starts again empty, and the session's next tool call says so. (A bridge from before
+    /// it named one says so in every case.) Answers with the workspace the session is in now.
     pub(super) fn rejoin(&self, client: &Arc<Client>, params: Option<&Value>) -> Value {
-        let name = params.and_then(|params| params.get("name")).and_then(Value::as_str).unwrap_or(SHARED);
-        let ours = name.len() <= 32 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
-        if name == SHARED || !ours || self.common.spec.live.is_some() {
-            return json!({ "workspace": lock(&client.workspace).clone() });
+        let said = |key: &str| params.and_then(|params| params.get(key)).and_then(Value::as_str);
+        let name = said("name").unwrap_or(SHARED);
+        let known = name.len() <= 32 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        let instance = said("instance");
+        if let Some(ours) = self.common.instance.as_deref().filter(|_| known) {
+            if name != SHARED {
+                self.rejoin_private(client, name, instance == Some(ours));
+            } else if instance == Some(ours) {
+                let generation = lock(&self.shared.engine).generation;
+                client.works_in(SHARED, generation);
+            } else if instance.is_some() {
+                let app = &self.common.spec.app;
+                client.lost(SHARED, format!("The {app} server restarted: the documents that were open in its engine are gone. Send the call again to go on."));
+            }
         }
+        let mut place = json!({ "workspace": lock(&client.workspace).clone() });
+        if let Some(instance) = &self.common.instance {
+            place["instance"] = json!(instance);
+        }
+        place
+    }
+
+    /// `same_server`: the session was in the workspace on this server.
+    fn rejoin_private(&self, client: &Arc<Client>, name: &str, same_server: bool) {
         let app = &self.common.spec.app;
         match self.start_workspace(Some(name), client) {
-            Ok(workspace) => {
+            Ok((workspace, started)) => {
                 let _ = self.move_to(client, &workspace);
-                client.lost(
-                    name,
-                    format!(
-                        "The {app} server restarted, and workspace `{name}` came back empty: the documents open in it are gone. Send the call again to go on."
-                    ),
-                );
+                let happened = match (same_server, started) {
+                    (true, false) => {
+                        let generation = lock(&workspace.engine).generation;
+                        client.works_in(name, generation);
+                        return;
+                    }
+                    (true, true) => format!("Workspace `{name}` had ended, as no session was in it, and"),
+                    (false, _) => format!("The {app} server restarted, and workspace `{name}`"),
+                };
+                client.lost(name, format!("{happened} came back empty: the documents open in it are gone. Send the call again to go on."));
+            }
+            Err(why) if same_server => {
+                client.lost(SHARED, format!("Workspace `{name}` has no engine running: {why}. This session is on the shared engine now."));
             }
             Err(why) => client.lost(
                 SHARED,
                 format!("The {app} server restarted, and workspace `{name}` could not start again: {why}. This session is on the shared engine now."),
             ),
         }
-        json!({ "workspace": lock(&client.workspace).clone() })
     }
 
     /// Moves the session to an open private workspace, which shares its engine with the sessions
@@ -155,7 +185,7 @@ impl Server {
         if let Some(workspace) = found {
             // One still starting is joined once its engine is ready, never before: if it fails,
             // its workspace goes, and the session must not be in it.
-            if let Err(why) = workspace.wait_ready(START_TIMEOUT) {
+            if let Err(why) = workspace.wait_ready(private_start()) {
                 let current = lock(&client.workspace).clone();
                 return Err(format!("Workspace `{name}` has no engine running: {why}. This session is still on `{current}`."));
             }
@@ -205,7 +235,7 @@ impl Server {
             from
         };
         // The bridge keeps it, to put the session back in it after the server restarts.
-        client.send_value(&json!({ "jsonrpc": "2.0", "method": HubMethod::Workspace.as_str(), "params": { "name": to.name } }));
+        to.tell_place(client);
         // The quiet times start again: the one the session left may now have nobody.
         from.touch();
         to.touch();
@@ -259,9 +289,10 @@ impl Server {
             if workspace.retire_now(limit) != Idle::Stop {
                 return;
             }
-            private.remove(&workspace.name);
+            let why = format!("No session for {}: the private workspace ends, with its unsaved documents", timefmt::span(limit));
+            self.take_out(&mut private, workspace, why);
         }
-        self.retired(workspace, format!("No session for {}: the private workspace ends, with its unsaved documents", timefmt::span(limit)));
+        self.remember_ended(workspace);
     }
 
     /// Ends a private workspace nobody is in, now: its last session let it go.
@@ -271,21 +302,26 @@ impl Server {
             if workspace.sessions() > 0 || !private.contains_key(&workspace.name) {
                 return false;
             }
-            private.remove(&workspace.name);
+            self.take_out(&mut private, workspace, "Its last session let it go: the private workspace ends".to_string());
         }
-        self.retired(workspace, "Its last session let it go: the private workspace ends".to_string());
+        self.remember_ended(workspace);
         true
     }
 
-    /// A private workspace taken out of the list: remembered as ended, and its engine stopped.
-    pub(super) fn retired(&self, workspace: &Arc<Workspace>, why: String) {
+    /// Takes a private workspace out of the open ones, with these held, and stops its engine.
+    fn take_out(&self, private: &mut BTreeMap<String, Arc<Workspace>>, workspace: &Arc<Workspace>, why: String) {
+        lock(&self.common.retiring).push(workspace.clone());
+        private.remove(&workspace.name);
+        let retired = workspace.clone();
+        thread::spawn(move || retired.retire(&why));
+    }
+
+    /// Keeps the name of a workspace that has ended, to say so when it is asked for.
+    fn remember_ended(&self, workspace: &Workspace) {
         let mut ended = lock(&self.ended);
         ended.push_back((workspace.name.clone(), timefmt::now_secs()));
         while ended.len() > ENDED_KEPT {
             ended.pop_front();
         }
-        drop(ended);
-        let retired = workspace.clone();
-        thread::spawn(move || retired.retire(&why));
     }
 }

@@ -85,7 +85,7 @@ impl Workspace {
                 }
                 // The engine gives up on a request it put to a session: that session hears of it,
                 // under the id it knows the request by.
-                "notifications/cancelled" => {
+                protocol::CANCELLED => {
                     let wanted = message.get("params").and_then(|p| p.get("requestId")).cloned();
                     let found = {
                         let mut asked = lock(&self.asked);
@@ -228,10 +228,13 @@ impl Workspace {
             let loss = if method == "tools/call" { client.take_loss(&self.name, engine.generation, &engine.gone) } else { None };
             if let Some(told) = loss {
                 drop(engine);
+                self.standing_changed(client);
                 client.answer(&id, &rpc::result(&id, tool_result(Err(told))));
                 return false;
             }
-            client.works_in(&self.name, engine.generation);
+            if client.works_in(&self.name, engine.generation) {
+                self.standing_changed(client);
+            }
         }
         let mut sent = false;
         // In one step, sent included: a session giving up on it finds it on hold or with the engine,
@@ -260,8 +263,7 @@ impl Workspace {
             !its
         });
         for n in unwanted {
-            let params = json!({ "requestId": n, "reason": "The AI client session that asked has disconnected" });
-            self.send_to_engine(&json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": params }).to_string());
+            self.send_to_engine(&protocol::cancelled(&json!(n), "The AI client session that asked has disconnected").to_string());
         }
         let mut unanswered = Vec::new();
         {
@@ -396,8 +398,7 @@ mod tests {
     }
 
     fn cancelled(id: Value) -> Map<String, Value> {
-        let message = json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": id } });
-        message.as_object().cloned().unwrap()
+        protocol::cancelled(&id, "").as_object().cloned().unwrap()
     }
 
     #[test]

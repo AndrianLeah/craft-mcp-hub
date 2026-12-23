@@ -50,10 +50,12 @@ impl Stage {
         let common = Common {
             spec,
             log: Logger::in_folder(&logs, "figcraft"),
+            instance: None,
             clients: Mutex::new(Vec::new()),
             next_asked: AtomicU64::new(0),
             stopping: AtomicBool::new(false),
             cache: Mutex::new(Cache::default()),
+            retiring: Mutex::new(Vec::new()),
         };
         let workspace = Workspace::new(Arc::new(common), SHARED, EngineState::Ready);
         lock(&workspace.engine).generation = 1;

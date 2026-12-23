@@ -136,7 +136,7 @@ impl Workspace {
         self.save_cache();
         let Some((_, capability, _)) = LISTS.iter().find(|(list, _, _)| *list == method) else { return };
         // resources/list and resources/templates/list are both announced as the resources changing.
-        let notification = json!({ "jsonrpc": "2.0", "method": format!("notifications/{capability}/list_changed") }).to_string();
+        let notification = protocol::list_changed(capability).to_string();
         for session in self.members() {
             session.send(&notification);
         }
@@ -351,10 +351,7 @@ impl Server {
         };
         if lock(&self.own_asks).remove(&id).is_some() {
             // Nobody waits for the answer: it needn't stay on the person's screen.
-            client.send_value(&json!({
-                "jsonrpc": "2.0", "method": "notifications/cancelled",
-                "params": { "requestId": id, "reason": "The answer is no longer needed" }
-            }));
+            client.send_value(&protocol::cancelled(&json!(id), "The answer is no longer needed"));
         }
         let action = reply.as_ref().and_then(|reply| reply.get("result")).and_then(|result| result.get("action")).and_then(Value::as_str);
         match action {

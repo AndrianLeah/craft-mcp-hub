@@ -17,10 +17,10 @@
 //! until it is ended (this test program again, with `SLEEP_VAR` set), as an engine may start
 //! helpers, and writes it down as `{"child": pid, "of": its own pid}`. With one named `deaf`, it
 //! doesn't exit when its input closes, as an engine that hangs wouldn't. With one named `mute`, it
-//! never answers `initialize`, as an engine that hangs at start. With one named `tidy`, it takes half
+//! never answers `initialize`, as an engine that hangs at start; with one named `slow`, it answers
+//! after the milliseconds in it. With one named `tidy`, it takes half
 //! a second once its input has closed, as an engine that saves on its way out, and then writes its
-//! process id down in a file with the extension `tidied`. With one named `slow`, it takes a second
-//! and a half to answer `initialize`. With one named `silent-help`, it
+//! process id down in a file with the extension `tidied`. With one named `silent-help`, it
 //! doesn't answer `--help` either, as a tool an antivirus holds up right after an update.
 //!
 //! A library with a file named `in-use` in it is another program's: started on it, the engine says
@@ -142,9 +142,6 @@ pub fn run(record: PathBuf) -> ExitCode {
         eprintln!("fake-engine: told not to start");
         return ExitCode::from(3);
     }
-    if record.with_extension("slow").exists() {
-        thread::sleep(Duration::from_millis(1500));
-    }
     let library = value_of(&args, "--library").map(str::to_string);
     if library.as_ref().is_some_and(|library| PathBuf::from(library).join("in-use").exists()) {
         eprintln!("fake-engine: the library is already open in another program");
@@ -163,6 +160,9 @@ pub fn run(record: PathBuf) -> ExitCode {
 
     let attached = value_of(&args, "--attach").and_then(|port| port.parse::<u16>().ok());
     let mute = record.with_extension("mute").exists();
+    if let Some(ms) = std::fs::read_to_string(record.with_extension("slow")).ok().and_then(|ms| ms.parse().ok()) {
+        thread::sleep(Duration::from_millis(ms));
+    }
     let window = args.iter().any(|arg| arg == "--when-closed").then(|| window_folder(&record)).flatten();
     let window = window.map(|folder| Window { folder, consent_at_start: record.with_extension("consent").exists() });
     let mut engine = Engine { library, held: None, attached, mute, asking: None, asked: 0, window, in_window: None };

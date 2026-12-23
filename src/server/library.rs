@@ -53,7 +53,7 @@ impl Workspace {
             (None, None) => restarted(None, "as it was closed for the desktop app"),
         };
         if let Some(by) = by {
-            by.let_go(&self.name);
+            self.let_go(by);
         }
         {
             // An engine stopped for being idle has nothing open: closing its library needs no start,
@@ -185,8 +185,30 @@ impl Server {
         if let Some(holder) = holder {
             return Err(library_held(&path, &holder.name));
         }
+        self.wait_for_retiring(|open| same_place(open, &path))?;
         workspace.switch_library(Some(path.clone()), Some(client)).map_err(|why| format!("Could not open {path}: {why}"))?;
         Ok(format!("Library open: {path}"))
+    }
+
+    /// Waits until no private engine that is ending has a library, as `wanted` picks it, any more.
+    /// (Looked for after the open workspaces: one that ends goes from those to these.)
+    pub(super) fn wait_for_retiring(&self, wanted: impl Fn(&str) -> bool) -> Result<(), String> {
+        // Longer than an engine has to exit, and then takes to be ended.
+        let deadline = Instant::now() + 2 * EXIT_GRACE;
+        loop {
+            let retiring = lock(&self.common.retiring).clone();
+            let held = retiring.iter().find_map(|workspace| {
+                let library = lock(&workspace.engine).library.clone();
+                library.filter(|library| wanted(library)).map(|library| (library, &workspace.name))
+            });
+            match held {
+                None => return Ok(()),
+                Some((library, name)) if Instant::now() >= deadline => {
+                    return Err(format!("`{library}` is still being closed by workspace `{name}`, which has ended. Try again in a moment."));
+                }
+                Some(_) => thread::sleep(Duration::from_millis(20)),
+            }
+        }
     }
 }
 

@@ -38,6 +38,9 @@
 - **What you stop is stopped.** A request stopped while it waited for an app to open, for its engine to start or for you to let agents in was made all the same afterwards. It isn't any more, and what a chat was still waiting for when it's closed is called off too, instead of keeping the other chats waiting.
 - **You are asked once to let agents use an app's window.** An AI that sent several calls at once had the same question put to you for each, and answering one left the others waiting for up to ten minutes. One question covers them all, and it goes away by itself when you turn the setting on, or when you stop what it was for. A client that says it can't put questions to you is told what to turn on instead.
 - **A chat opened while an app's server restarts gets its tools.** It was told that the engine wasn't ready, and stayed without the app's tools. It waits for the new server now.
+- **A chat learns what a restart of the server took with it, and only then.** After a restart, a chat that had worked in an app's shared engine went on in an empty one without a word; now it hears that its documents are gone, as one with a private engine did. And a chat that had only lost its connection was told that its private engine had come back empty, with its documents still there: it goes on with them now.
+- **A private engine that is slow to start can be opened.** One that needed more than 25 seconds was ended just before it was ready, each time it was asked for.
+- **A library is opened again only once the engine that had it has closed it.** When a chat let go of its private engine and opened the same photo library in the shared one straight away, both could have it for a few seconds, which could spoil its catalog or make opening it fail for everyone.
 
 ## 1.2.2
 

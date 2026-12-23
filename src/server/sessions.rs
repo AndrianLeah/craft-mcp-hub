@@ -133,7 +133,7 @@ impl Server {
         match (method.as_str(), &id) {
             // The engine's roots are the hub's, not any one session's.
             (INITIALIZED | "notifications/roots/list_changed", _) => return None,
-            ("notifications/cancelled", _) => {
+            (protocol::CANCELLED, _) => {
                 self.workspace_of(client).touch();
                 let wanted = message.get("params").and_then(|p| p.get("requestId"));
                 if !wanted.is_some_and(|wanted| client.pass_on(wanted, || {})) {
@@ -409,6 +409,7 @@ impl Server {
                         outcome = outcome.and(workspace.switch_library(None, None));
                     }
                 }
+                let outcome = outcome.and_then(|()| self.wait_for_retiring(|_| true));
                 client.send_value(&rpc::result(&id, json!({ "ok": outcome.is_ok(), "error": outcome.err() })));
             }
             Some(HubMethod::Shutdown) => {
@@ -488,7 +489,7 @@ impl Server {
         // It no longer counts as using the app, and has nothing more to be told.
         let workspace = self.workspace_of(client);
         *lock(&client.last_work) = None;
-        client.let_go(&workspace.name);
+        workspace.let_go(client);
         let app = self.app_name();
         if workspace.is_private() {
             let name = workspace.name.clone();

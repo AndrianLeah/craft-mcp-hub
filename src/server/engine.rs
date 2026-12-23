@@ -519,17 +519,14 @@ impl Workspace {
         for pending in dropped {
             // It hears that the engine is gone now.
             if pending.work {
-                pending.client.let_go(&self.name);
+                self.let_go(&pending.client);
             }
             pending.client.send_value(&rpc::error(&pending.orig_id, rpc::FAILED, why));
         }
         // What the engine had asked the sessions is moot: nobody is left to take the answer.
         let moot: Vec<(u64, Asked)> = lock(&self.asked).drain().collect();
         for (n, asked) in moot {
-            asked.client.send_value(&json!({
-                "jsonrpc": "2.0", "method": "notifications/cancelled",
-                "params": { "requestId": n, "reason": format!("The engine that asked stopped: {why}") }
-            }));
+            asked.client.send_value(&protocol::cancelled(&json!(n), &format!("The engine that asked stopped: {why}")));
         }
     }
 
@@ -624,12 +621,13 @@ impl Workspace {
     }
 
     /// Ends a private workspace's engine for good. The engine loop then stops.
-    pub(super) fn retire(&self, why: &str) {
+    pub(super) fn retire(self: &Arc<Self>, why: &str) {
         self.retired.store(true, Ordering::SeqCst);
         lock(&self.engine).last_error = why.to_string();
         self.log(why);
         self.finish_stop(self.begin_end(), EXIT_GRACE);
         self.drop_pending(why);
+        lock(&self.common.retiring).retain(|retiring| !Arc::ptr_eq(retiring, self));
     }
 
     pub(super) fn not_ready(&self, last_error: &str) -> String {

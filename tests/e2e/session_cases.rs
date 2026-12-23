@@ -274,7 +274,7 @@ fn a_request_cancelled_while_it_waits_for_the_engine_never_runs() {
     let mut b = hub.connect("fake");
     b.initialize("client-b");
     hub.wait_for_server(port, "the engine to stop", |status| status["engine"]["state"] == "idle" && status["engine"]["pid"] == 0);
-    hub.engines_start_slowly();
+    hub.engines_take_to_start(Duration::from_millis(1500));
 
     // Every session hears an announcement, when it is made.
     let given_up = a.request("tools/call", json!({ "name": "announce", "arguments": { "text": "never said" } }));

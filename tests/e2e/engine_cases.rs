@@ -2,7 +2,7 @@
 //! and what a start, a stop and a library change do to the requests around them.
 
 use crate::scenarios::Test;
-use crate::support::{arg, Raw, Session, TestHub, SERVE_WITH_UPDATES};
+use crate::support::{arg, Process, Raw, Session, TestHub, SERVE_WITH_UPDATES};
 use crafthub::server::{self, ServerSpec, UpdateTiming};
 use serde_json::{json, Value};
 use std::fs;
@@ -23,6 +23,11 @@ pub const ALL: &[Test] = &[
     ("a_request_made_as_the_engine_exits_waits_for_the_next_one", a_request_made_as_the_engine_exits_waits_for_the_next_one),
     ("an_updated_engine_is_started_once_no_session_is_connected", an_updated_engine_is_started_once_no_session_is_connected),
     ("an_engine_started_since_the_update_is_left_running", an_engine_started_since_the_update_is_left_running),
+    ("a_session_back_on_the_same_server_has_lost_nothing", a_session_back_on_the_same_server_has_lost_nothing),
+    ("a_session_from_another_server_is_told_what_it_lost_with_it", a_session_from_another_server_is_told_what_it_lost_with_it),
+    ("a_bridge_knows_which_server_has_its_sessions_documents", a_bridge_knows_which_server_has_its_sessions_documents),
+    ("a_private_engine_that_starts_slowly_is_waited_for", a_private_engine_that_starts_slowly_is_waited_for),
+    ("a_library_is_free_once_the_private_engine_that_had_it_has_exited", a_library_is_free_once_the_private_engine_that_had_it_has_exited),
 ];
 
 /// What the stand-in engine put in a tool's answer.
@@ -334,8 +339,25 @@ impl Connected {
         self.0.answer(&json!(self.1)).expect("the server answers")["result"].clone()
     }
 
+    fn tool(&mut self, name: &str, arguments: Value) -> Value {
+        self.call("tools/call", json!({ "name": name, "arguments": arguments }))
+    }
+
     fn echo(&mut self) -> Value {
-        self.call("tools/call", json!({ "name": "echo", "arguments": { "text": "hello" } }))
+        self.tool("echo", json!({ "text": "hello" }))
+    }
+
+    /// Where the server says the session is as it calls a tool: what a bridge keeps, to say after
+    /// its connection is lost.
+    fn place_after(&mut self, tool: &str) -> Value {
+        let params = json!({ "name": tool, "arguments": { "text": "hello" } });
+        self.0.send(&json!({ "jsonrpc": "2.0", "id": "moves", "method": "tools/call", "params": params }));
+        loop {
+            let message = self.0.read().expect("the server says where the session is");
+            if message["method"] == "hub/workspace" {
+                return message["params"].clone();
+            }
+        }
     }
 }
 
@@ -377,4 +399,116 @@ fn an_engine_started_since_the_update_is_left_running() {
     thread::sleep(Duration::from_millis(700));
     assert_eq!(hub.status(port).expect("the server answers")["engine"]["restarts"], 0);
     assert_eq!(hub.engine_starts().len(), starts);
+}
+
+/// A connection that was lost, and the server that had it goes on: its session's documents are
+/// where they were.
+fn a_session_back_on_the_same_server_has_lost_nothing() {
+    let hub = TestHub::new("a_session_back_on_the_same_server_has_lost_nothing");
+    hub.stop_quiet_engines_after(0.05);
+    let port = hub.add_app("fake");
+    hub.run(&["restart", "fake"]);
+    let mut before = Connected::to(&hub, port);
+    let shared = content(&before.echo())["pid"].clone();
+    let place = before.place_after("workspace_open");
+    let apart = content(&before.echo())["pid"].clone();
+    drop(before);
+
+    let mut back = Connected::to(&hub, port);
+    assert_eq!(back.call("hub/workspace", place.clone()), json!({ "workspace": "w1", "instance": place["instance"] }));
+    assert_eq!(content(&back.echo())["pid"], apart);
+    drop(back);
+
+    let mut back = Connected::to(&hub, port);
+    let on_shared = json!({ "name": "shared", "instance": place["instance"] });
+    assert_eq!(back.call("hub/workspace", on_shared), json!({ "workspace": "shared", "instance": place["instance"] }));
+    assert_eq!(content(&back.echo())["pid"], shared);
+    // What happens to that engine from now on, it hears.
+    drop(back);
+    let mut back = Connected::to(&hub, port);
+    back.call("hub/workspace", json!({ "name": "shared", "instance": place["instance"] }));
+    wait_for_rest(&hub, port);
+    assert_eq!(back.echo()["isError"], true);
+    assert_eq!(back.echo()["isError"], false);
+}
+
+/// After a restart: every session that worked on the server before hears once that its documents
+/// went with it, in the shared engine as in a private one, whoever comes back first.
+fn a_session_from_another_server_is_told_what_it_lost_with_it() {
+    let hub = TestHub::new("a_session_from_another_server_is_told_what_it_lost_with_it");
+    let port = hub.add_app("fake");
+    hub.run(&["restart", "fake"]);
+    let mut first = Connected::to(&hub, port);
+    let mut second = Connected::to(&hub, port);
+    let text = |answer: Value| answer["content"][0]["text"].as_str().unwrap_or_default().to_string();
+    for session in [&mut first, &mut second] {
+        session.call("hub/workspace", json!({ "name": "w7", "instance": "another" }));
+        let lost = "The fake server restarted, and workspace `w7` came back empty: the documents open in it are gone. Send the call again to go on.";
+        assert_eq!(text(session.echo()), lost);
+        assert_eq!(session.echo()["isError"], false);
+    }
+    // A bridge from before servers had an instance says none.
+    let mut older = Connected::to(&hub, port);
+    older.call("hub/workspace", json!({ "name": "w7" }));
+    assert_eq!(older.echo()["isError"], true);
+
+    let mut worked = Connected::to(&hub, port);
+    worked.call("hub/workspace", json!({ "name": "shared", "instance": "another" }));
+    let lost = "The fake server restarted: the documents that were open in its engine are gone. Send the call again to go on.";
+    assert_eq!(text(worked.echo()), lost);
+    assert_eq!(worked.echo()["isError"], false);
+}
+
+/// It is told whenever that changes: the shared engine counts once its session has worked there,
+/// until it lets the app go.
+fn a_bridge_knows_which_server_has_its_sessions_documents() {
+    let hub = TestHub::new("a_bridge_knows_which_server_has_its_sessions_documents");
+    let port = hub.add_app("fake");
+    hub.run(&["restart", "fake"]);
+    let mut session = Connected::to(&hub, port);
+    session.call("tools/list", json!({}));
+    let instance = session.call("hub/workspace", json!({}))["instance"].clone();
+    assert!(instance.as_str().is_some_and(|instance| !instance.is_empty()), "{instance}");
+    assert_eq!(session.place_after("echo"), json!({ "name": "shared", "instance": instance }));
+    assert_eq!(session.place_after("workspace_open"), json!({ "name": "w1", "instance": instance }));
+    assert_eq!(session.place_after("workspace_leave"), json!({ "name": "shared", "instance": instance }));
+    assert_eq!(session.place_after("app_release"), json!({ "name": "shared" }));
+}
+
+/// An engine may take a minute to get ready. Whoever asked for a private one waits for it: given up
+/// on earlier, it would be ended, and start from nothing each time it's asked for.
+fn a_private_engine_that_starts_slowly_is_waited_for() {
+    let hub = TestHub::new("a_private_engine_that_starts_slowly_is_waited_for");
+    hub.add_app("fake");
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    // Longer than any request waits for the shared engine.
+    hub.engines_take_to_start(Duration::from_secs(26));
+    let opening = a.request("tools/call", json!({ "name": "workspace_open", "arguments": {} }));
+    thread::sleep(Duration::from_secs(20));
+    let opened = a.answer(&opening);
+    assert_eq!(opened["result"]["isError"], false, "{opened}");
+    echo(&mut a);
+}
+
+/// Two engines writing one catalog would spoil it.
+fn a_library_is_free_once_the_private_engine_that_had_it_has_exited() {
+    let hub = TestHub::new("a_library_is_free_once_the_private_engine_that_had_it_has_exited");
+    hub.add_app("fake");
+    let spain = library(&hub, "Spain");
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    a.tool("workspace_open", json!({}));
+    a.tool("library_open", json!({ "path": spain }));
+    let apart = Process::seen(echo(&mut a)["pid"].as_u64().unwrap());
+    // It takes its time to exit; the shared one won't.
+    hub.engines_ignore_closed_input();
+    a.tool("app_release", json!({}));
+    thread::sleep(Duration::from_millis(500));
+    hub.engines_heed_closed_input();
+    assert!(apart.runs(), "the engine is still closing the library");
+    let opened = a.tool("library_open", json!({ "path": spain }));
+    assert_eq!(opened["isError"], false, "{opened}");
+    assert!(!apart.runs(), "two engines have the library");
+    assert_eq!(echo(&mut a)["library"], spain);
 }

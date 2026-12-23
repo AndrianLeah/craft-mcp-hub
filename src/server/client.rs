@@ -214,9 +214,19 @@ impl Client {
     }
 
     /// Notes that the session works in a workspace, on this start of its engine. One that has yet
-    /// to be told of an engine it lost there still is: only a tool call can say so.
-    pub(super) fn works_in(&self, workspace: &str, generation: u64) {
-        lock(&self.standings).entry(workspace.to_string()).or_insert(Standing::Worked(generation));
+    /// to be told of an engine it lost there still is: only a tool call can say so. Returns whether
+    /// it had nothing there before.
+    pub(super) fn works_in(&self, workspace: &str, generation: u64) -> bool {
+        let mut standings = lock(&self.standings);
+        let new = !standings.contains_key(workspace);
+        standings.entry(workspace.to_string()).or_insert(Standing::Worked(generation));
+        new
+    }
+
+    /// Whether the session has worked in a workspace, and has yet to hear that it is gone or to say
+    /// that it is done.
+    pub(super) fn has_worked_in(&self, workspace: &str) -> bool {
+        lock(&self.standings).contains_key(workspace)
     }
 
     /// What the session had in a workspace went with the server before this one: `told` says so.
@@ -225,9 +235,9 @@ impl Client {
     }
 
     /// The session has nothing (more) to be told about what it did in a workspace: it has heard
-    /// what became of it, or it is done.
-    pub(super) fn let_go(&self, workspace: &str) {
-        lock(&self.standings).remove(workspace);
+    /// what became of it, or it is done. Returns whether it had anything there.
+    pub(super) fn let_go(&self, workspace: &str) -> bool {
+        lock(&self.standings).remove(workspace).is_some()
     }
 
     /// What a tool call of the session is told instead of being run on this start of a workspace's
