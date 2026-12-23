@@ -16,8 +16,9 @@ pub(super) fn ensure_cli(listed: &CatalogApp) -> Result<Vec<String>, Problem> {
 /// Fetches the tool again when the launcher has updated the desktop app since it was fetched, and
 /// stops the server running the old one. A failure keeps the tool there is.
 pub(super) fn refresh_fetched(app: &App) {
-    if update_tool(&app.id) == Ok(true) && app.port != 0 {
-        control::shutdown(&app.id, app.port);
+    if update_tool(&app.id) == Ok(true) {
+        // One that didn't goes on with the old one.
+        let _ = stop_server(app);
     }
 }
 

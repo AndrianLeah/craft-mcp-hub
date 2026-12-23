@@ -879,7 +879,7 @@ mod tests {
             (
                 Job::Remove(app()),
                 "remove photocraft",
-                Done::Removed { id: app() },
+                Done::Removed { id: app(), stopped: true },
                 codex(),
                 "PhotoCraft is out of the hub, but some assistants may still have it",
                 codex_says,
@@ -896,7 +896,7 @@ mod tests {
             (
                 Job::SetClient("codex", false),
                 "disable codex",
-                Done::ClientOff,
+                Done::ClientOff { stopped: true },
                 asked(),
                 "Codex is off, but it may still have your apps",
                 "config.toml can't be read: access denied",

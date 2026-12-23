@@ -2,10 +2,10 @@
 //! its session goes on.
 
 use crate::scenarios::Test;
-use crate::support::{kill_hard, use_test_client, wait_for, Program, Session, TestHub};
+use crate::support::{arg, kill_hard, listed, servers_in, use_test_client, wait_for, Program, Session, TestHub};
 use serde_json::{json, Value};
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -24,6 +24,8 @@ pub const ALL: &[Test] = &[
     ("a_connection_lost_to_a_server_that_goes_on_costs_a_session_nothing", a_connection_lost_to_a_server_that_goes_on_costs_a_session_nothing),
     ("what_was_open_on_the_shared_engine_is_said_to_be_gone_after_a_restart_too", what_was_open_on_the_shared_engine_is_said_to_be_gone_after_a_restart_too),
     ("a_session_stays_apart_though_its_server_goes_again_as_it_comes_back", a_session_stays_apart_though_its_server_goes_again_as_it_comes_back),
+    ("a_server_slow_to_say_who_it_is_is_stopped_all_the_same", a_server_slow_to_say_who_it_is_is_stopped_all_the_same),
+    ("what_may_be_a_server_that_says_nothing_is_not_said_to_be_stopped", what_may_be_a_server_that_says_nothing_is_not_said_to_be_stopped),
 ];
 
 /// What the app's bridges wrote in their log.
@@ -242,7 +244,17 @@ struct Between {
 }
 
 impl Between {
-    fn before(server: u16) -> Between {
+    /// Before the app `fake`, whose server runs on this port: from now on the app's leads to it
+    /// through this, and what the server says is held for a `pause`.
+    fn before(hub: &TestHub, server: u16, pause: Duration) -> Between {
+        let between = Between::to(server, pause);
+        let settings = hub.home.join("config.toml");
+        let text = fs::read_to_string(&settings).unwrap();
+        fs::write(&settings, text.replace(&format!("port = {server}"), &format!("port = {}", between.program.port))).unwrap();
+        between
+    }
+
+    fn to(server: u16, pause: Duration) -> Between {
         let ends = Arc::new(Mutex::new(Vec::new()));
         let kept = ends.clone();
         let program = Program::anywhere(move |bridge| {
@@ -254,7 +266,13 @@ impl Between {
                 let _ = std::io::copy(&mut from_bridge, &mut to_server);
                 let _ = to_server.shutdown(Shutdown::Both);
             });
-            let _ = std::io::copy(&mut &server, &mut &bridge);
+            let mut said = vec![0; 1 << 16];
+            while let Some(some) = (&server).read(&mut said).ok().filter(|some| *some > 0) {
+                thread::sleep(pause);
+                if (&bridge).write_all(&said[..some]).is_err() {
+                    break;
+                }
+            }
             let _ = bridge.shutdown(Shutdown::Both);
             let _ = up.join();
         });
@@ -274,11 +292,7 @@ fn a_connection_lost_to_a_server_that_goes_on_costs_a_session_nothing() {
     let port = hub.add_app("fake");
     let mut other = hub.connect("fake");
     other.initialize("client-b");
-    // The server runs: from now on the app's port leads to it through what can cut the connections.
-    let between = Between::before(port);
-    let settings = hub.home.join("config.toml");
-    let text = fs::read_to_string(&settings).unwrap();
-    fs::write(&settings, text.replace(&format!("port = {port}"), &format!("port = {}", between.program.port))).unwrap();
+    let between = Between::before(&hub, port, Duration::ZERO);
 
     let mut a = hub.connect("fake");
     a.initialize("client-a");
@@ -344,4 +358,44 @@ fn a_session_stays_apart_though_its_server_goes_again_as_it_comes_back() {
         let status = hub.status(port).expect("the server answers");
         assert_eq!((&back["structuredContent"]["pid"], &status["workspaces"][0]["name"]), (&status["workspaces"][0]["pid"], &json!("w1")), "{status}");
     }
+}
+
+/// On a busy computer a server may take seconds to say even who it is. It was taken for another
+/// program then, and went on with the app said to be off.
+fn a_server_slow_to_say_who_it_is_is_stopped_all_the_same() {
+    let hub = TestHub::new("a_server_slow_to_say_who_it_is_is_stopped_all_the_same");
+    use_test_client(&hub);
+    let port = hub.add_app("fake");
+    hub.run(&["on", "fake"]);
+    let _between = Between::before(&hub, port, Duration::from_millis(4500));
+    hub.run(&["off", "fake"]);
+    assert_eq!(hub.status(port), None, "it has stopped");
+}
+
+/// What has the app's port may be its server, too busy to say so, or another program: the hub can't
+/// tell, and says that. The app can be taken out all the same, and moved away from there.
+fn what_may_be_a_server_that_says_nothing_is_not_said_to_be_stopped() {
+    let hub = TestHub::new("what_may_be_a_server_that_says_nothing_is_not_said_to_be_stopped");
+    let client = use_test_client(&hub);
+    let port = hub.add_app("fake");
+    fs::write(&client, hub.run(&["snippet", "fake"])).unwrap();
+    let docs = hub.user.join("Docs");
+    fs::create_dir(&docs).unwrap();
+    // It lets go of each connection at once: one that keeps it is waited for half a minute.
+    let _silent = Program::on(port, drop);
+    let may_run = format!("The fake server may still run as it was: the program on port {port} does not answer.");
+
+    let said = hub.run_failing(&["root", "fake", arg(&docs)]);
+    assert!(said.contains(&may_run), "it may go on with the folders of before: {said}");
+    assert_eq!(hub.run(&["root", "fake"]).trim(), format!("fake: only {}.", docs.display()));
+    let said = hub.run_failing(&["off", "fake"]);
+    assert!(said.contains(&may_run), "{said}");
+    assert_eq!(servers_in(&client), json!({}));
+    let moved = hub.move_app("fake");
+    assert_eq!(listed(&hub, "fake")["port"], moved);
+
+    let _silent = Program::on(moved, drop);
+    let said = hub.run_failing(&["remove", "fake"]);
+    assert!(said.contains("fake is removed from the hub, but") && said.contains("may still run as it was"), "{said}");
+    assert!(hub.run_failing(&["port", "fake", "7900"]).contains("`fake` is not"), "it is out of the hub");
 }

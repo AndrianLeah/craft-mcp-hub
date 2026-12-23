@@ -388,10 +388,12 @@ pub fn in_part(done: &Done, name: &str) -> String {
     match done {
         Done::TurnedOn { .. } => tr!("{name} is on, but could not be registered everywhere.", name = name),
         Done::TurnedOff => tr!("{name} is off, but some assistants may still have it.", name = name),
-        Done::Removed { .. } => tr!("{name} is out of the hub, but some assistants may still have it.", name = name),
+        Done::Removed { stopped: true, .. } => tr!("{name} is out of the hub, but some assistants may still have it.", name = name),
+        Done::Removed { stopped: false, .. } => tr!("{name} is out of the hub, but its server may still run.", name = name),
         Done::Changed => tr!("The change is kept, but {name} couldn't restart.", name = name),
         Done::ClientOn => tr!("{client} is on, but your apps couldn't be added to it.", client = name),
-        Done::ClientOff => tr!("{client} is off, but it may still have your apps.", client = name),
+        Done::ClientOff { stopped: true } => tr!("{client} is off, but it may still have your apps.", client = name),
+        Done::ClientOff { stopped: false } => tr!("{client} is off, but some apps' servers may still run.", client = name),
         Done::DescribedAnew { .. } => tr!("{client} is described anew, but it may not have your apps yet.", client = name),
         Done::Forgotten { .. } => tr!("{client} is forgotten, but it may still have your apps.", client = name),
     }
@@ -440,6 +442,9 @@ fn problem(problem: &Problem) -> String {
         Problem::Client(why) => client_error(why),
         Problem::OldPlace(why) => tr!("your apps may still be where they were: {why}", why = client_error(why)),
         Problem::Description(why) => description_error(why),
+        Problem::MayRun { app, port } => {
+            tr!("The {name} server may still run as it was: the program on port {port} does not answer.", name = app, port = port)
+        }
         Problem::EngineFailed { app, why } => tr!("The server is up, but the {name} engine does not start: {why}", name = app, why = why),
         Problem::NoServer(why) => no_start(why),
         Problem::Settings(why) => settings_error(why),
@@ -794,6 +799,7 @@ mod tests {
             Problem::OwnProfile { id: id() },
             Problem::NoProfile { like: owned("fork") },
             Problem::NoPort { id: id() },
+            Problem::MayRun { app: app(), port: 7801 },
             Problem::NoClient,
             Problem::EngineFailed { app: app(), why: owned("no licence") },
             Problem::NoFile(owned("D:/x")),
@@ -827,15 +833,17 @@ mod tests {
         problems
     }
 
-    fn done_in_part() -> [Done; 8] {
+    fn done_in_part() -> [Done; 10] {
         let app = || owned("PhotoCraft");
         [
             Done::TurnedOn { app: app() },
             Done::TurnedOff,
-            Done::Removed { id: app() },
+            Done::Removed { id: app(), stopped: true },
+            Done::Removed { id: app(), stopped: false },
             Done::Changed,
             Done::ClientOn,
-            Done::ClientOff,
+            Done::ClientOff { stopped: true },
+            Done::ClientOff { stopped: false },
             Done::DescribedAnew { id: owned("mine") },
             Done::Forgotten { id: owned("mine") },
         ]

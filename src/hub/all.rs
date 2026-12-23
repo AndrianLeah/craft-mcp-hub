@@ -16,7 +16,7 @@ pub fn all_added_even_gone() -> Result<Vec<App>, String> {
 
 /// Every app whose own server is running.
 pub fn all_running() -> Result<Vec<App>, String> {
-    let running = |app: &App| matches!(control::occupant(&app.id, app.port), Occupant::Ours(_));
+    let running = |app: &App| runs(app).unwrap_or(false);
     Ok(all_added_even_gone()?.into_iter().filter(running).collect())
 }
 

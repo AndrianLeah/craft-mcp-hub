@@ -371,9 +371,27 @@ fn wait_for_server(app: &str, port: u16, mut started: proc::Detached, wait: Dura
     Err(StartError::TooSlow { port, seconds: wait.as_secs(), log: log.to_path_buf() })
 }
 
-/// Stops the app's server if it is the one on the port. Returns whether a server was stopped.
-pub fn shutdown(app: &str, port: u16) -> bool {
-    let Occupant::Ours(running) = occupant(app, port) else { return false };
+/// What has an app's port says nothing for as long as the app's server may need to say who it is: it
+/// may be that server, or another program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoWord;
+
+/// Whether the app's server runs.
+pub fn runs(app: &str, port: u16) -> Result<bool, NoWord> {
+    match settled_occupant(app, port, ANSWER) {
+        Occupant::Ours(_) => Ok(true),
+        Occupant::Other(Stranger::Silent) => Err(NoWord),
+        Occupant::Free | Occupant::Other(_) => Ok(false),
+    }
+}
+
+/// Stops the app's server, if it is on the port.
+pub fn shutdown(app: &str, port: u16) -> Result<(), NoWord> {
+    let running = match settled_occupant(app, port, ANSWER) {
+        Occupant::Ours(running) => running,
+        Occupant::Other(Stranger::Silent) => return Err(NoWord),
+        Occupant::Free | Occupant::Other(_) => return Ok(()),
+    };
     // While it is there: its number may be another program's once it has ended.
     let server = proc::Seen::now(running.pid);
     if let Some(mut conn) = Conn::open(port, Duration::from_millis(700)) {
@@ -389,7 +407,7 @@ pub fn shutdown(app: &str, port: u16) -> bool {
         }
         thread::sleep(Duration::from_millis(100));
     }
-    true
+    Ok(())
 }
 
 /// Makes sure that the app's own server is the one on its port, before it is asked for something.

@@ -203,7 +203,7 @@ pub enum Stage {
 /// Why a step of uninstalling couldn't be done. As text, it is what the command line prints.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Undone {
-    /// The app is still in some AI client.
+    /// The app may still be in some AI client, or its server run.
     TurnOff(ActionError),
     /// This file or folder is still there, for what the system says.
     Delete { path: PathBuf, why: String },

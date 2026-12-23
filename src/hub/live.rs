@@ -106,8 +106,6 @@ pub fn set_control(id: &str, port: u16) -> Result<(), ActionError> {
     }
     set_up(&app.id)?;
     let changed = set_up_live(&app.id, None, Some(port))?;
-    if was_running(&changed) {
-        start_server(&changed).map_err(|error| error.after(Done::Changed))?;
-    }
-    Ok(())
+    let restarted = runs(&changed).map_err(ActionError::from).and_then(|running| if running { start_server(&changed) } else { Ok(()) });
+    restarted.map_err(|error| error.after(Done::Changed))
 }

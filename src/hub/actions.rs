@@ -207,15 +207,17 @@ pub(super) fn set_up(id: &str) -> Result<App, ActionError> {
     Ok(app)
 }
 
-/// Turns an app off: removes it from every client and stops its server.
+/// Turns an app off: removes it from every client and stops its server. It isn't off while that may
+/// run.
 pub fn turn_off(id: &str) -> Result<(), ActionError> {
     let app = known(id)?;
     // Every client the hub knows, not only the enabled ones: nothing of ours is left behind.
     let left_in: Vec<_> = clients::all().iter().filter_map(|client| Some((client.name, client.unregister(&[&app.id]).err()?))).collect();
-    if app.port != 0 {
-        control::shutdown(&app.id, app.port);
-    }
-    outcome(Some(Done::TurnedOff), if left_in.is_empty() { Vec::new() } else { vec![Problem::Clients(left_in)] })
+    let mut problems = if left_in.is_empty() { Vec::new() } else { vec![Problem::Clients(left_in)] };
+    let stopped = stop_server(&app);
+    let done = stopped.is_ok().then_some(Done::TurnedOff);
+    problems.extend(stopped.err());
+    outcome(done, problems)
 }
 
 pub(super) fn edit(id: &str, change: impl FnOnce(&mut AppConfig)) -> Result<(), ActionError> {
@@ -236,11 +238,12 @@ pub fn set_port(id: &str, port: u16) -> Result<(), ActionError> {
     if let Some(conflict) = port_conflict(&Config::load(), id, port) {
         return Err(conflict.into());
     }
-    let running = was_running(&app);
+    // (What says nothing there may well be why the app is moved.)
+    let running = runs(&app).unwrap_or(false);
     let start = |moved: &App| start_server(moved).map_err(|error| error.after(Done::Changed));
     if let Some(live) = &app.live {
         if running {
-            control::shutdown(id, app.port);
+            stop_server(&app)?;
         }
         set_up(&live.base)?;
         let moved = set_up_live(&live.base, Some(port), None)?;
@@ -250,7 +253,7 @@ pub fn set_port(id: &str, port: u16) -> Result<(), ActionError> {
         add(id, AddOptions { port: Some(port), ..Default::default() })?;
     } else {
         if running {
-            control::shutdown(id, app.port);
+            stop_server(&app)?;
         }
         edit(id, |saved| saved.port = port)?;
     }
@@ -310,13 +313,20 @@ pub fn set_roots(id: &str, dirs: &[String], save: Option<&str>) -> Result<(), Ac
     // other: neither may go on with the folders of before.
     let hub = Hub::load();
     let mut problems = Vec::new();
-    for before in servers.iter().filter(|app| was_running(app)) {
+    for before in &servers {
         let Some(now) = hub.app(&before.id) else { continue };
-        // Said here: from outside, a drive chosen for it looks like one of every drive (see `stale`).
-        if now.files() != before.files() {
-            control::shutdown(&now.id, now.port);
-        }
-        problems.extend(start_server(&now).err().into_iter().flat_map(|error| error.problems));
+        let restarted = runs(before).map_err(ActionError::from).and_then(|running| {
+            // Said here: from outside, a drive chosen for it looks like one of every drive (see `stale`).
+            if running && now.files() != before.files() {
+                stop_server(&now)?;
+            }
+            if running {
+                start_server(&now)
+            } else {
+                Ok(())
+            }
+        });
+        problems.extend(restarted.err().into_iter().flat_map(|error| error.problems));
     }
     outcome(Some(Done::Changed), problems)
 }
@@ -348,9 +358,11 @@ pub fn remove(id: &str) -> Result<(), ActionError> {
     removed_but(id, left)
 }
 
-/// Removed, but some clients' files couldn't be read, so they may still have it.
+/// Removed, but some clients' files couldn't be read, so they may still have it, or its server may run.
 fn removed_but(id: &str, left: Vec<ActionError>) -> Result<(), ActionError> {
-    outcome(Some(Done::Removed { id: id.to_string() }), left.into_iter().flat_map(|error| error.problems).collect())
+    let problems: Vec<Problem> = left.into_iter().flat_map(|error| error.problems).collect();
+    let stopped = !problems.iter().any(|problem| matches!(problem, Problem::MayRun { .. }));
+    outcome(Some(Done::Removed { id: id.to_string(), stopped }), problems)
 }
 
 /// Keeps the control panel's language, by its code.

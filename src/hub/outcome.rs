@@ -20,14 +20,16 @@ pub enum Done {
     TurnedOn { app: String },
     /// Its server is stopped, but some clients may still have it.
     TurnedOff,
-    /// The hub has forgotten it, but some clients may still have it.
-    Removed { id: String },
+    /// The hub has forgotten it, but some clients may still have it, or its server wasn't surely
+    /// `stopped`.
+    Removed { id: String, stopped: bool },
     /// The setting is changed, but a server didn't start again with it.
     Changed,
     /// The client is given the apps from now on, but it couldn't be given those that are on.
     ClientOn,
-    /// The client is given no more apps, but it may still have some.
-    ClientOff,
+    /// The client is given no more apps, but it may still have some, or the servers of apps that are
+    /// in no other weren't all surely `stopped`.
+    ClientOff { stopped: bool },
     /// The client goes by its new description, but the hub's servers may be where the old one said, or
     /// not yet where this one says.
     DescribedAnew { id: String },
@@ -73,6 +75,11 @@ pub enum Problem {
     },
     NoPort {
         id: String,
+    },
+    /// What has the app's port says nothing: it may be its server, which goes on then.
+    MayRun {
+        app: String,
+        port: u16,
     },
     Port(PortConflict),
     /// As [`Problem::Port`], of the port the live server reaches the app's window on: moving the server
@@ -163,6 +170,9 @@ impl fmt::Display for Problem {
             ),
             Problem::NoProfile { like } => write!(f, "`{like}` has no verified profile to copy."),
             Problem::NoPort { id } => write!(f, "{id} has no port: `crafthub port {id} <port>` gives it one."),
+            Problem::MayRun { app, port } => {
+                write!(f, "The {app} server may still run as it was: the program on port {port} does not answer.")
+            }
             Problem::Port(conflict) | Problem::ControlPort(conflict) => conflict.fmt(f),
             Problem::NoClient => f.write_str(&no_client_hint()),
             Problem::Clients(clients) => f.write_str(&clients.iter().map(|(client, why)| format!("{client}: {why}")).collect::<Vec<_>>().join("\n")),
@@ -203,10 +213,11 @@ impl fmt::Display for ActionError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match &self.done {
             Some(Done::TurnedOn { app }) => writeln!(f, "{app} is on, but could not be registered everywhere.")?,
-            Some(Done::Removed { id }) => writeln!(f, "{id} is removed from the hub, but it may still be in these clients:")?,
+            Some(Done::Removed { id, stopped: true }) => writeln!(f, "{id} is removed from the hub, but it may still be in these clients:")?,
+            Some(Done::Removed { id, stopped: false }) => writeln!(f, "{id} is removed from the hub, but not everything of it may be gone:")?,
             Some(Done::DescribedAnew { id }) => write!(f, "{id} is described anew, but ")?,
             Some(Done::Forgotten { id }) => writeln!(f, "{id} is forgotten, but the hub's servers could not be taken out of it:")?,
-            Some(Done::TurnedOff | Done::Changed | Done::ClientOn | Done::ClientOff) | None => {}
+            Some(Done::TurnedOff | Done::Changed | Done::ClientOn | Done::ClientOff { .. }) | None => {}
         }
         for (index, problem) in self.problems.iter().enumerate() {
             if index > 0 {
@@ -289,11 +300,19 @@ mod tests {
             format!("The server is up, but the FigCraft engine does not start: no licence\nIt could not be registered everywhere either.\n{of_each}")
         );
         assert_eq!(
-            said(Some(Done::Removed { id: "figcraft".to_string() }), vec![clients()]),
+            said(Some(Done::Removed { id: "figcraft".to_string(), stopped: true }), vec![clients()]),
             format!("figcraft is removed from the hub, but it may still be in these clients:\n{of_each}")
         );
+        let may_run = Problem::MayRun { app: "FigCraft".to_string(), port: 7805 };
+        assert_eq!(
+            said(Some(Done::Removed { id: "figcraft".to_string(), stopped: false }), vec![clients(), may_run]),
+            format!(
+                "figcraft is removed from the hub, but not everything of it may be gone:\n{of_each}\n\
+                 The FigCraft server may still run as it was: the program on port 7805 does not answer."
+            )
+        );
         let (id, refused) = (|| "mine".to_string(), "Claude Code did not accept the server: gone");
-        for done in [Done::ClientOn, Done::ClientOff] {
+        for done in [Done::ClientOn, Done::ClientOff { stopped: true }] {
             assert_eq!(said(Some(done), vec![Problem::Client(why("gone"))]), refused);
         }
         assert_eq!(

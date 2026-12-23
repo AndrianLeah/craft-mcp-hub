@@ -52,10 +52,9 @@ pub fn disable_client(id: &str) -> Result<(), ActionError> {
         config.clients = Some(clients::enabled(config).iter().map(|c| c.id.to_string()).filter(|enabled| enabled != id).collect());
         Ok(())
     })?;
-    for app in apps.iter().filter(|app| app.port != 0 && !clients::registered_anywhere(&app.id)) {
-        control::shutdown(&app.id, app.port);
-    }
-    removed.map_err(|why| ActionError::from(Problem::Client(why)).after(Done::ClientOff))
+    let may_run: Vec<Problem> = apps.iter().filter(|app| !clients::registered_anywhere(&app.id)).filter_map(|app| stop_server(app).err()).collect();
+    let stopped = may_run.is_empty();
+    outcome(Some(Done::ClientOff { stopped }), removed.err().map(Problem::Client).into_iter().chain(may_run).collect())
 }
 
 /// How an AI client the hub doesn't know keeps its MCP servers.

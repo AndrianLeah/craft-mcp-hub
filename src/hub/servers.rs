@@ -13,7 +13,8 @@ pub(super) fn start_server(app: &App) -> Result<(), ActionError> {
     }
     if let Occupant::Ours(running) = control::occupant(&app.id, app.port) {
         if stale(app, &running) {
-            control::shutdown(&app.id, app.port);
+            // One that didn't is found on the port next.
+            let _ = control::shutdown(&app.id, app.port);
         }
     }
     let mut status = control::ensure_server(&app.id, app.port, Duration::from_secs(25)).map_err(Problem::NoServer)?;
@@ -40,12 +41,21 @@ pub fn restart(id: &str) -> Result<(), ActionError> {
         // Nothing is done to an app, or a live server, that the hub has no settings of.
         return Err(Problem::NotAdded { live: app.live.is_some(), id: app.id }.into());
     }
-    control::shutdown(&app.id, app.port);
+    stop_server(&app)?;
     start_server(&app)
 }
 
-pub(super) fn was_running(app: &App) -> bool {
-    matches!(control::occupant(&app.id, app.port), Occupant::Ours(_))
+/// Stops the app's server, if it runs.
+pub(super) fn stop_server(app: &App) -> Result<(), Problem> {
+    if app.port == 0 {
+        return Ok(());
+    }
+    control::shutdown(&app.id, app.port).map_err(|NoWord| Problem::MayRun { app: app.name.clone(), port: app.port })
+}
+
+/// Whether the app's server runs.
+pub(super) fn runs(app: &App) -> Result<bool, Problem> {
+    control::runs(&app.id, app.port).map_err(|NoWord| Problem::MayRun { app: app.name.clone(), port: app.port })
 }
 
 /// A full MCP round trip through the app's server. A registered app whose server is waiting for
