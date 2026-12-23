@@ -466,4 +466,74 @@ mod tests {
         assert_eq!(session.gets()["error"]["message"], "The figcraft engine is not answering");
         session.gets_nothing();
     }
+
+    /// Has the engine put a question to the person, for a session whose call it is working on.
+    /// Returns the id the session was asked under.
+    fn ask(stage: &Stage, session: &Session) -> Value {
+        *lock(&session.client.capabilities) = json!({ "elicitation": {} }).as_object().cloned().unwrap();
+        send(stage, session, 1, "tools/call");
+        let n = stage.engine_gets()["id"].clone();
+        let params = json!({ "message": "Overwrite it?", "_meta": { "relatedRequestId": n } });
+        let question = json!({ "jsonrpc": "2.0", "id": "q1", "method": "elicitation/create", "params": params });
+        stage.workspace.handle_engine_message(question.as_object().cloned().unwrap(), "");
+        let asked = session.gets();
+        assert_eq!((&asked["method"], &asked["params"]["message"]), (&json!("elicitation/create"), &json!("Overwrite it?")), "{asked}");
+        assert_eq!(asked["params"]["_meta"]["relatedRequestId"], 1, "the session knows its request by its own id: {asked}");
+        asked["id"].clone()
+    }
+
+    fn accepted(id: &Value) -> Map<String, Value> {
+        json!({ "jsonrpc": "2.0", "id": id, "result": { "action": "accept", "content": {} } }).as_object().cloned().unwrap()
+    }
+
+    #[test]
+    fn an_engines_question_to_the_person_is_answered_by_the_session_it_was_put_to() {
+        let stage = Stage::new(spec(false, false));
+        let (session, other) = (stage.session(1), stage.session(2));
+        let id = ask(&stage, &session);
+        other.gets_nothing();
+        assert!(!stage.workspace.answer_engine(&other.client, &accepted(&id)));
+        stage.engine_gets_nothing();
+        assert!(stage.workspace.answer_engine(&session.client, &accepted(&id)));
+        let answer = stage.engine_gets();
+        assert_eq!((&answer["id"], &answer["result"]["action"]), (&json!("q1"), &json!("accept")), "{answer}");
+        assert!(!stage.workspace.answer_engine(&session.client, &accepted(&id)), "only once");
+    }
+
+    #[test]
+    fn a_question_the_engine_gives_up_on_is_withdrawn_under_the_id_it_was_put_under() {
+        let stage = Stage::new(spec(false, false));
+        let session = stage.session(1);
+        let id = ask(&stage, &session);
+        stage.workspace.handle_engine_message(cancelled(json!("q1")), "");
+        let withdrawn = session.gets();
+        assert_eq!((&withdrawn["method"], &withdrawn["params"]["requestId"]), (&json!(protocol::CANCELLED), &id), "{withdrawn}");
+        // An answer on its way meanwhile is nobody's.
+        assert!(!stage.workspace.answer_engine(&session.client, &accepted(&id)));
+        stage.engine_gets_nothing();
+    }
+
+    #[test]
+    fn the_questions_of_an_engine_that_ends_are_withdrawn() {
+        let stage = Stage::new(spec(false, false));
+        let session = stage.session(1);
+        let id = ask(&stage, &session);
+        stage.workspace.drop_pending("The engine exited (code 3)");
+        assert_eq!(session.gets()["error"]["message"], "The engine exited (code 3)");
+        let withdrawn = session.gets();
+        assert_eq!((&withdrawn["method"], &withdrawn["params"]["requestId"]), (&json!(protocol::CANCELLED), &id), "{withdrawn}");
+        assert_eq!(stage.workspace.in_flight(), 0);
+    }
+
+    #[test]
+    fn a_session_that_leaves_answers_the_engines_questions_with_that() {
+        let stage = Stage::new(spec(false, false));
+        let session = stage.session(1);
+        ask(&stage, &session);
+        stage.workspace.forget_session(&session.client);
+        assert_eq!(stage.engine_gets()["method"], protocol::CANCELLED, "its call is off");
+        let answer = stage.engine_gets();
+        assert_eq!(answer["id"], "q1", "{answer}");
+        assert!(answer["error"]["message"].as_str().is_some_and(|why| why.contains("has disconnected")), "{answer}");
+    }
 }

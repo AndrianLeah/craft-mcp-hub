@@ -419,6 +419,8 @@ fn a_session_that_arrives_as_its_server_stops_starts_a_new_one() {
     hub.stop_idle_engines_after(0.02);
     hub.run(&["on", "fake"]);
     wait_for("the unused server to stop", || (hub.status(port).is_none() && !port_in_use(port)).then_some(()));
+    // The one the session starts waits for it, however long it takes to connect.
+    hub.stop_idle_engines_after(10.0);
 
     let stopping = a_server_on_its_way_out(port);
     let mut a = hub.connect("fake");

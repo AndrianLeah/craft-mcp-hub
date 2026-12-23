@@ -513,8 +513,10 @@ impl TestHub {
     fn set_top(&self, key: &str, minutes: f64) {
         let file = self.home.join("config.toml");
         let settings = fs::read_to_string(&file).unwrap_or_default();
+        let before = format!("{key} = ");
+        let others: String = settings.split_inclusive('\n').filter(|line| !line.starts_with(&before)).collect();
         // At the top: a setting for every app goes before the apps' tables.
-        fs::write(&file, format!("{key} = {minutes}\n{settings}")).expect("the hub's settings can be written");
+        fs::write(&file, format!("{key} = {minutes}\n{others}")).expect("the hub's settings can be written");
     }
 
     /// Moves the app's server to another free port (`crafthub port`). Returns the new port.
