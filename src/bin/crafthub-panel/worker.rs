@@ -176,6 +176,12 @@ fn run(job: &Job, shared: &Mutex<Shared>, ctx: &egui::Context, hub: &dyn Actions
         (said, failure)
     });
     let mut state = lock(shared);
+    // A diagnosis closed and opened again meanwhile wasn't asked for anew, as this wasn't over: the
+    // one open now still waits for its answer.
+    if matches!(job, Job::Diagnose(id) if state.diagnosis.as_ref().is_some_and(|view| view.id == *id && view.report.is_none())) {
+        drop(state);
+        return run(job, shared, ctx, hub);
+    }
     state.over(job);
     if let Some((said, failure)) = failure {
         state.failed(said, failure);
@@ -188,11 +194,7 @@ fn run(job: &Job, shared: &Mutex<Shared>, ctx: &egui::Context, hub: &dyn Actions
 
 /// What to do with apps just turned on, one or more.
 fn start_a_chat(apps: usize) -> String {
-    if apps == 1 {
-        tr!("Start a new chat to use it.")
-    } else {
-        tr!("Start a new chat to use them.")
-    }
+    trn!("Start a new chat to use it.", "Start a new chat to use them.", apps)
 }
 
 /// A job under way: what the window shows of it, and the window to draw again.
@@ -233,18 +235,13 @@ impl Work<'_> {
                 self.on_app(job, name, || self.hub.set_roots(id, folders, save.as_deref()), || files_note(name, folders, save.as_deref()))
             }
             Job::AddCustom { id, options } => self.add_custom(job, id, options),
-            Job::SetUpNew => self.on_each(
-                job,
-                |id| self.hub.turn_on(id),
-                |n| Note::done(if n == 1 { tr!("1 new app is on.") } else { tr!("{n} new apps are on.", n = n) }, start_a_chat(n)),
-            ),
+            Job::SetUpNew => self.on_each(job, |id| self.hub.turn_on(id), |n| Note::done(trn!("1 new app is on.", "{n} new apps are on.", n), start_a_chat(n))),
             Job::AllOn => self.on_each(
                 job,
                 |id| self.hub.turn_on(id),
                 |n| match n {
                     0 => Note::plain(tr!("There is no app to turn on yet."), tr!("Add one first.")),
-                    1 => Note::done(tr!("1 app is on."), start_a_chat(1)),
-                    n => Note::done(tr!("{n} apps are on.", n = n), start_a_chat(n)),
+                    n => Note::done(trn!("1 app is on.", "{n} apps are on.", n), start_a_chat(n)),
                 },
             ),
             Job::AllOff => self.on_each(
@@ -252,14 +249,13 @@ impl Work<'_> {
                 |id| self.hub.turn_off(id),
                 |n| match n {
                     0 => Note::plain(tr!("No app was on."), ""),
-                    1 => Note::done(tr!("1 app is off."), ""),
-                    n => Note::done(tr!("{n} apps are off.", n = n), ""),
+                    n => Note::done(trn!("1 app is off.", "{n} apps are off.", n), ""),
                 },
             ),
             Job::CheckAll => Ok(Some(self.check_all(job))),
             Job::UpdateCatalog => {
                 self.says(job, None, name, None);
-                self.hub.update_catalog().map(|n| Some(Note::done(tr!("The list of apps is up to date."), tr!("It has {n} apps.", n = n))))
+                self.hub.update_catalog().map(|n| Some(Note::done(tr!("The list of apps is up to date."), trn!("It has 1 app.", "It has {n} apps.", n))))
             }
             Job::LookAgain => Ok(Some(self.look_again(job))),
             Job::SetAppFolders(folders) => self.look_in(job, folders),
@@ -273,9 +269,7 @@ impl Work<'_> {
             Job::SetTheme(theme) => self.hub.set_theme(theme.as_deref()).map(|()| None),
             // These have a window of their own, which says it all.
             Job::Diagnose(id) => {
-                if !self.diagnose(job, id, name) {
-                    return None;
-                }
+                self.diagnose(job, id, name);
                 Ok(None)
             }
             Job::PlanUninstall => {
@@ -369,8 +363,7 @@ impl Work<'_> {
         let see = tr!("See what's wrong");
         match (ids.len(), failing.as_slice()) {
             (0, _) => Note::plain(tr!("No app is on."), tr!("Turn one on first.")),
-            (1, []) => Note::done(tr!("The app that is on answers."), ""),
-            (n, []) => Note::done(tr!("All {n} apps that are on answer.", n = n), ""),
+            (n, []) => Note::done(trn!("The app that is on answers.", "All {n} apps that are on answer.", n), ""),
             (_, [one]) => Note::problem(tr!("{name} doesn't answer.", name = self.name(one)), &see, Link::Diagnose(one.clone())),
             (_, [first, ..]) => {
                 let apps = names(&failing.iter().map(|id| self.name(id)).collect::<Vec<_>>());
@@ -409,25 +402,25 @@ impl Work<'_> {
         self.says(job, None, client, None);
         let apps = self.hub.enable_client(id)?;
         let restart = clients::get(id).is_some_and(|client| client.needs_restart);
-        Ok(Some(match (apps, restart) {
-            (0, _) => Note::done(tr!("{client} is on.", client = client), tr!("Turn an app on to add it there.")),
-            (1, true) => Note::done(tr!("{client} has your app now.", client = client), tr!("Restart {client} to load it.", client = client)),
-            (1, false) => Note::done(tr!("{client} has your app now.", client = client), tr!("Start a new chat in {client} to use it.", client = client)),
-            (n, true) => Note::done(tr!("{client} has your {n} apps now.", client = client, n = n), tr!("Restart {client} to load them.", client = client)),
-            (n, false) => {
-                Note::done(tr!("{client} has your {n} apps now.", client = client, n = n), tr!("Start a new chat in {client} to use them.", client = client))
-            }
-        }))
+        if apps == 0 {
+            return Ok(Some(Note::done(tr!("{client} is on.", client = client), tr!("Turn an app on to add it there."))));
+        }
+        let next = if restart {
+            trn!("Restart {client} to load it.", "Restart {client} to load them.", apps, client = client)
+        } else {
+            trn!("Start a new chat in {client} to use it.", "Start a new chat in {client} to use them.", apps, client = client)
+        };
+        Ok(Some(Note::done(trn!("{client} has your app now.", "{client} has your {n} apps now.", apps, client = client), next)))
     }
 
-    /// Runs an app's checks into its window. False when the window was closed before its turn came:
-    /// there is nothing to check for.
-    fn diagnose(&self, job: &Job, id: &str, name: &str) -> bool {
+    /// Runs an app's checks into its window, unless it was closed before its turn came: there is
+    /// nothing to check for then.
+    fn diagnose(&self, job: &Job, id: &str, name: &str) {
         {
             let mut state = lock(self.shared);
             // Opened before the apps were loaded, the window had only the app's id.
             let on = state.rows.iter().any(|row| row.app.id == id && row.state.is_on());
-            let Some(view) = state.diagnosis.as_mut().filter(|view| view.id == id) else { return false };
+            let Some(view) = state.diagnosis.as_mut().filter(|view| view.id == id) else { return };
             (view.name, view.on) = (name.to_string(), on);
         }
         self.says(job, Some(id), name, None);
@@ -440,7 +433,6 @@ impl Work<'_> {
         if let Some(view) = lock(self.shared).diagnosis.as_mut().filter(|view| view.id == id) {
             (view.checks, view.report) = (found.checks, Some(found.report));
         }
-        true
     }
 
     /// Uninstalls the hub, saying in its window how far along it is. Nothing is looked for after it:
@@ -488,7 +480,7 @@ fn names(names: &[String]) -> String {
 mod tests {
     use super::*;
     use crate::actions::{Removed, ThisHub};
-    use crate::demo;
+    use crate::demo::{self, Scene};
     use crate::shared::{DiagnosisView, Removal, Tone};
     use crate::testing::Folder;
     use crafthub::control::CheckOk;
@@ -517,6 +509,8 @@ mod tests {
         asked: Mutex<Vec<String>>,
         fails: Vec<&'static str>,
         breaks: Vec<&'static str>,
+        /// A diagnosis whose window opens again while the apps are looked at after it.
+        reopened: Mutex<Option<DiagnosisView>>,
     }
 
     impl PretendHub {
@@ -536,8 +530,13 @@ mod tests {
     }
 
     impl Actions for PretendHub {
-        fn refresh(&self, _: &Mutex<Shared>) {
+        fn refresh(&self, shared: &Mutex<Shared>) {
             let _ = self.does("refresh".into());
+            if lock(&self.asked).iter().any(|asked| asked.starts_with("diagnose")) {
+                if let Some(view) = lock(&self.reopened).take() {
+                    lock(shared).diagnosis = Some(view);
+                }
+            }
         }
         fn turn_on(&self, id: &str) -> Result<(), String> {
             self.does(format!("turn on {id}"))
@@ -562,7 +561,7 @@ mod tests {
         }
         fn add(&self, id: &str, options: AddOptions) -> Result<App, String> {
             self.does(format!("add {id}"))?;
-            let mut app = demo::shared("main").rows.remove(0).app;
+            let mut app = demo::shared(Scene::Main).rows.remove(0).app;
             (app.id, app.name, app.port) = (id.to_string(), options.name.unwrap_or_default(), 7850);
             Ok(app)
         }
@@ -597,7 +596,7 @@ mod tests {
         }
         fn removal(&self) -> Removal {
             let _ = self.does("removal".into());
-            demo::shared("uninstall-confirm").removal.unwrap()
+            demo::shared(Scene::UninstallConfirm).removal.unwrap()
         }
         fn uninstall(&self, progress: &mut dyn FnMut(Stage)) -> (Vec<Removed>, Option<String>) {
             progress(Stage::Programs);
@@ -611,7 +610,7 @@ mod tests {
     #[test]
     fn the_window_that_asks_before_uninstalling_gets_its_plan() {
         let hub = PretendHub::default();
-        let mut shared = demo::shared("main");
+        let mut shared = demo::shared(Scene::Main);
         (shared.removal, shared.note) = (None, None);
         let shared = worked(&hub, shared, &[Job::PlanUninstall]);
         assert_eq!(hub.asked(), ["refresh", "removal"]);
@@ -633,6 +632,11 @@ mod tests {
         std::mem::take(&mut *now)
     }
 
+    /// An app's diagnosis as its window opens, with nothing checked yet.
+    fn to_diagnose(id: &str) -> DiagnosisView {
+        DiagnosisView { id: id.into(), name: id.into(), on: false, planned: Vec::new(), checks: Vec::new(), report: None }
+    }
+
     /// Runs `job` as the panel's worker does, on `shared`.
     fn done(job: Job, shared: &Mutex<Shared>) {
         run(&job, shared, &egui::Context::default(), &ThisHub);
@@ -640,7 +644,7 @@ mod tests {
 
     /// A scene's apps, under ids no catalog has: the jobs fail on them as on an app the hub doesn't
     /// know, and never reach a real app installed on this computer.
-    fn made_up(scene: &str) -> Shared {
+    fn made_up(scene: Scene) -> Shared {
         let mut shared = demo::shared(scene);
         for (index, row) in shared.rows.iter_mut().enumerate() {
             row.app.id = format!("testcraft-{index}");
@@ -739,7 +743,7 @@ mod tests {
         ];
         for (job, asks, text, next, failed) in cases {
             let hub = PretendHub::default();
-            let shared = worked(&hub, demo::shared("main"), std::slice::from_ref(&job));
+            let shared = worked(&hub, demo::shared(Scene::Main), std::slice::from_ref(&job));
             assert_eq!(hub.asked().get(1).map(String::as_str), Some(asks), "{job:?}");
             let note = shared.note.expect("a note");
             assert_eq!((note.tone, note.text.as_str(), note.next.as_str()), (Tone::Done, text, next), "{job:?}");
@@ -750,7 +754,7 @@ mod tests {
                 continue;
             }
             let hub = PretendHub { fails: vec![asks], ..Default::default() };
-            let shared = worked(&hub, demo::shared("main"), std::slice::from_ref(&job));
+            let shared = worked(&hub, demo::shared(Scene::Main), std::slice::from_ref(&job));
             let failure = shared.failure.expect("the window");
             assert_eq!((failure.title.as_str(), failure.text), (failed, format!("{asks} failed")), "{job:?}");
             assert!(shared.note.is_some_and(|note| note.tone == Tone::Problem) && shared.busy.is_none(), "{job:?}");
@@ -760,7 +764,7 @@ mod tests {
     #[test]
     fn a_job_on_every_app_goes_on_when_one_fails() {
         let on = |shared: &Shared| -> Vec<String> { shared.rows.iter().filter(|row| row.state.is_on()).map(|row| row.app.id.clone()).collect() };
-        let shared = demo::shared("main");
+        let shared = demo::shared(Scene::Main);
         let ids = on(&shared);
         let hub = PretendHub { fails: vec!["turn off figcraft"], ..Default::default() };
         let shared = worked(&hub, shared, &[Job::AllOff]);
@@ -771,7 +775,7 @@ mod tests {
 
         // The port first, then on; when the port can't be changed, it isn't turned on elsewhere.
         let hub = PretendHub::default();
-        let shared = worked(&hub, demo::shared("main"), &[Job::MoveAndTurnOn("photocraft".into(), 7900)]);
+        let shared = worked(&hub, demo::shared(Scene::Main), &[Job::MoveAndTurnOn("photocraft".into(), 7900)]);
         assert_eq!(hub.asked(), ["refresh", "port photocraft 7900", "turn on photocraft", "refresh"]);
         assert_eq!(shared.note.expect("a note").text, "PhotoCraft is on, on port 7900.");
     }
@@ -781,7 +785,7 @@ mod tests {
     #[test]
     fn the_apps_are_looked_at_once_after_each_job() {
         let hub = PretendHub::default();
-        worked(&hub, demo::shared("main"), &[Job::Restart("photocraft".into()), Job::Restart("figcraft".into())]);
+        worked(&hub, demo::shared(Scene::Main), &[Job::Restart("photocraft".into()), Job::Restart("figcraft".into())]);
         assert_eq!(hub.asked(), ["refresh", "restart photocraft", "refresh", "restart figcraft", "refresh"]);
     }
 
@@ -789,7 +793,7 @@ mod tests {
     #[test]
     fn a_job_on_an_app_forgets_its_last_check() {
         let checked = || {
-            let mut shared = demo::shared("main");
+            let mut shared = demo::shared(Scene::Main);
             for id in ["photocraft", "figcraft"] {
                 let check = CheckResult { ok: false, short: "no answer in 30 s".into(), text: String::new(), at: Instant::now() };
                 shared.checks.insert(id.into(), check);
@@ -805,17 +809,16 @@ mod tests {
     fn a_fault_in_a_job_is_said_and_the_next_one_runs() {
         let hub = PretendHub { breaks: vec!["restart photocraft", "diagnose photocraft"], ..Default::default() };
         let broken = Job::Restart("photocraft".into());
-        let shared = worked(&hub, demo::shared("main"), std::slice::from_ref(&broken));
+        let shared = worked(&hub, demo::shared(Scene::Main), std::slice::from_ref(&broken));
         assert!(shared.busy.is_none() && shared.asked.is_empty(), "nothing waits for it");
         let failure = shared.failure.expect("the window");
         assert_eq!((failure.title.as_str(), failure.text.as_str()), ("PhotoCraft couldn't restart", "a fault in restart photocraft"));
-        let shared = worked(&hub, demo::shared("main"), &[broken, Job::Restart("figcraft".into())]);
+        let shared = worked(&hub, demo::shared(Scene::Main), &[broken, Job::Restart("figcraft".into())]);
         assert_eq!(shared.note.expect("a note").text, "FigCraft restarted.");
 
         // A diagnosis isn't left checking for ever.
-        let mut shared = demo::shared("main");
-        shared.diagnosis =
-            Some(DiagnosisView { id: "photocraft".into(), name: "PhotoCraft".into(), on: true, planned: Vec::new(), checks: Vec::new(), report: None });
+        let mut shared = demo::shared(Scene::Main);
+        shared.diagnosis = Some(to_diagnose("photocraft"));
         let shared = worked(&hub, shared, &[Job::Diagnose("photocraft".into())]);
         assert!(shared.diagnosis.is_none());
         assert_eq!(shared.failure.expect("the window").title, "Something went wrong in the hub");
@@ -826,7 +829,7 @@ mod tests {
     #[test]
     fn nothing_is_looked_at_after_uninstalling() {
         let uninstalling = || {
-            let mut shared = demo::shared("uninstall-working");
+            let mut shared = demo::shared(Scene::UninstallWorking);
             shared.busy = None;
             shared
         };
@@ -883,7 +886,7 @@ mod tests {
     #[test]
     fn acting_on_every_app_says_which_ones_failed() {
         in_a_scratch_hub("acting_on_every_app_says_which_ones_failed", || {
-            let shared = Mutex::new(made_up("main"));
+            let shared = Mutex::new(made_up(Scene::Main));
             let names = |keep: &dyn Fn(&Row) -> bool| -> Vec<(String, String)> {
                 lock(&shared).rows.iter().filter(|row| keep(row)).map(|row| (row.app.id.clone(), row.app.name.clone())).collect()
             };
@@ -903,7 +906,7 @@ mod tests {
 
             // The checks fail on every app that is on, each kept for its card, and the note leads to
             // the first one's diagnosis.
-            let shared = Mutex::new(made_up("main"));
+            let shared = Mutex::new(made_up(Scene::Main));
             done(Job::CheckAll, &shared);
             let state = lock(&shared);
             for (id, _) in &on {
@@ -981,13 +984,25 @@ mod tests {
             done(Job::Diagnose("testcraft".into()), &shared);
             assert!(lock(&shared).diagnosis.is_none() && lock(&shared).busy.is_none(), "the window was closed: nothing to check");
 
-            lock(&shared).diagnosis =
-                Some(DiagnosisView { id: "testcraft".into(), name: "testcraft".into(), on: false, planned: Vec::new(), checks: Vec::new(), report: None });
+            lock(&shared).diagnosis = Some(to_diagnose("testcraft"));
             done(Job::Diagnose("testcraft".into()), &shared);
             let state = lock(&shared);
             let report = state.diagnosis.as_ref().and_then(|view| view.report.clone()).expect("a report");
             assert!(report.contains("not an app the hub knows"), "{report}");
             assert!(state.note.is_none() && state.busy.is_none(), "the window says it all");
         });
+    }
+
+    /// The panel asks once for what isn't over yet: the window closed and opened again meanwhile has
+    /// its answer all the same, and doesn't say it is checking for ever.
+    #[test]
+    fn a_diagnosis_opened_again_before_it_is_over_is_answered_too() {
+        let hub = PretendHub { reopened: Mutex::new(Some(to_diagnose("photocraft"))), ..Default::default() };
+        let mut shared = demo::shared(Scene::Main);
+        shared.diagnosis = Some(to_diagnose("photocraft"));
+        let shared = worked(&hub, shared, &[Job::Diagnose("photocraft".into())]);
+        assert_eq!(hub.asked(), ["refresh", "diagnose photocraft", "refresh", "diagnose photocraft", "refresh"]);
+        assert_eq!(shared.diagnosis.and_then(|view| view.report).as_deref(), Some("the report of photocraft"));
+        assert!(shared.busy.is_none() && shared.asked.is_empty());
     }
 }

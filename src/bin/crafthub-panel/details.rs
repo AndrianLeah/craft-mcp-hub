@@ -234,12 +234,12 @@ impl Panel {
             self.clear_details_filters();
         }
         // In alphabetical order, an app's window right after it.
-        let mut present: Vec<&Row> = rows.iter().filter(|row| model::present(row)).collect();
-        present.sort_by_key(|row| (row.app.base_name().to_lowercase(), row.app.live.is_some()));
-        self.details_filters(ui, &present, overview);
+        let mut listed: Vec<&Row> = rows.iter().filter(|row| model::listed(row)).collect();
+        listed.sort_by_key(|row| (row.app.base_name().to_lowercase(), row.app.live.is_some()));
+        self.details_filters(ui, &listed, overview);
         ui.add_space(12.0);
         let (search, states, by) = (self.details_search.clone(), self.details_show.clone(), self.details_by.clone());
-        let shown: Vec<&Row> = present.into_iter().filter(|row| model::shows(row, overview, &states, &search, &by)).collect();
+        let shown: Vec<&Row> = listed.into_iter().filter(|row| model::shows(row, overview, &states, &search, &by)).collect();
         if shown.is_empty() {
             ui.add_space(20.0);
             ui.vertical_centered(|ui| {
@@ -282,7 +282,7 @@ impl Panel {
     /// The search, and two menus where several can be picked: the states, with how many apps each
     /// has, and the assistants using them. On one line, or the search over the menus when the
     /// window is too narrow for both.
-    fn details_filters(&mut self, ui: &mut Ui, present: &[&Row], overview: &Overview) {
+    fn details_filters(&mut self, ui: &mut Ui, listed: &[&Row], overview: &Overview) {
         // The assistants that used an app recently; one picked that no longer has goes from the filter.
         let users: Vec<&model::Assistant> = overview.assistants.iter().filter(|assistant| !assistant.apps.is_empty()).collect();
         self.details_by.retain(|picked| users.iter().any(|assistant| assistant.key() == *picked));
@@ -325,7 +325,7 @@ impl Panel {
             let at = button.rect.left_bottom() + vec2(0.0, 6.0);
             Popup { id, name: &tr!("State"), button: &button, at, pivot: egui::Align2::LEFT_TOP, width: 230.0, stays: true }.show(ui, |ui| {
                 for show in model::Show::EVERY {
-                    let count = present.iter().filter(|row| model::shows(row, overview, &[show], &search, &by)).count();
+                    let count = listed.iter().filter(|row| model::shows(row, overview, &[show], &search, &by)).count();
                     let chosen = states.contains(&show);
                     let color = if show == model::Show::NeedYou && count > 0 { th().amber_text } else { th().text };
                     if check_item(ui, &show.label(), color, count, chosen, None).clicked() {
@@ -350,7 +350,7 @@ impl Panel {
             Popup { id, name: &tr!("Assistants"), button: &button, at, pivot: egui::Align2::LEFT_TOP, width: 250.0, stays: true }.show(ui, |ui| {
                 for assistant in &users {
                     let key = assistant.key();
-                    let count = present.iter().filter(|row| model::shows(row, overview, &states, &search, std::slice::from_ref(&key))).count();
+                    let count = listed.iter().filter(|row| model::shows(row, overview, &states, &search, std::slice::from_ref(&key))).count();
                     let chosen = by.contains(&key);
                     if check_item(ui, &assistant.name, th().text, count, chosen, Some(theme::client_color(assistant.client))).clicked() {
                         toggle(&mut this.details_by, key);
@@ -620,7 +620,7 @@ impl Panel {
             label,
             word,
             color,
-            chats: chat_groups(&status.chats, clients),
+            chats: chat_groups(&status.chats, status.engine.quiet_stop, clients),
             pid: status.engine.pid,
             started: status.engine.started_at,
             memory: status.engine.memory,
@@ -632,7 +632,7 @@ impl Panel {
                 label: tr!("Private {name}", name = workspace.name),
                 word,
                 color,
-                chats: chat_groups(&workspace.chats, clients),
+                chats: chat_groups(&workspace.chats, status.engine.quiet_stop, clients),
                 pid: workspace.pid,
                 started: workspace.started_at,
                 memory: workspace.memory,

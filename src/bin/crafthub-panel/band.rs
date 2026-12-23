@@ -19,10 +19,11 @@ const LAUNCHER_URL: &str = "https://getartcraft.com";
 fn figures_row(ui: &mut Ui, overview: &Overview, small: bool, right_aligned: bool) {
     let number_size = if small { 26.0 } else { 30.0 };
     let gap = if small { 16.0 } else { 20.0 };
+    let (working, chats, problems) = (overview.apps_working(), overview.chats(), overview.problems());
     let mut parts: Vec<(String, String, Option<Color32>)> =
-        vec![(overview.apps_working().to_string(), tr!("apps working"), None), (overview.chats().to_string(), tr!("chats"), None)];
-    if overview.problems() > 0 {
-        parts.push((overview.problems().to_string(), tr!("need you"), Some(theme::LIGHT.red)));
+        vec![(working.to_string(), trn!("app working", "apps working", working), None), (chats.to_string(), trn!("chat", "chats", chats), None)];
+    if problems > 0 {
+        parts.push((problems.to_string(), trn!("needs you", "need you", problems), Some(theme::LIGHT.red)));
     }
     let laid: Vec<_> = parts
         .iter()
@@ -77,7 +78,7 @@ impl Panel {
         // A low window: the band gives up its numbers when they would go under the words (the
         // words say the same), so the apps keep most of the window.
         let short = ui.ctx().screen_rect().height() < 560.0;
-        let tabs = now.loaded && now.has_apps;
+        let tabs = now.loaded && now.has_details;
         // The tabs sit by the hub's name whenever they fit there, measured, and under the words
         // only when they don't.
         let top_row = 30.0 + galley(ui, "Craft MCP Hub", 14.5, theme::INK).size().x + 6.0 + TABS_WIDTH + 32.0 + 4.0 * 10.0;
@@ -104,7 +105,7 @@ impl Panel {
         } else {
             model::headline(&now.overview)
         };
-        let figures = tabs && !now.first_run;
+        let figures = now.loaded && now.has_apps && !now.first_run;
         let stacked = ui.available_width() < 760.0;
         let hero = |panel: &mut Panel, ui: &mut Ui| {
             ui.vertical(|ui| {

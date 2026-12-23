@@ -17,11 +17,14 @@ use eframe::egui::{self, RichText};
 fn steps_of(summary: &Summary) -> Vec<(Stage, String)> {
     let mut steps = Vec::new();
     if summary.apps > 0 {
-        let step = match (summary.apps, summary.clients.as_slice()) {
-            (1, []) => tr!("Turn off your app"),
-            (n, []) => tr!("Turn off your {n} apps", n = n),
-            (1, clients) => tr!("Turn off your app and take it out of {clients}", clients = and_list(clients)),
-            (n, clients) => tr!("Turn off your {n} apps and take them out of {clients}", n = n, clients = and_list(clients)),
+        let step = match summary.clients.as_slice() {
+            [] => trn!("Turn off your app", "Turn off your {n} apps", summary.apps),
+            clients => trn!(
+                "Turn off your app and take it out of {clients}",
+                "Turn off your {n} apps and take them out of {clients}",
+                summary.apps,
+                clients = and_list(clients)
+            ),
         };
         steps.push((Stage::Apps, step));
     }
@@ -36,19 +39,14 @@ fn steps_of(summary: &Summary) -> Vec<(Stage, String)> {
 
 /// A part of uninstalling as it reads while it is under way, once done, and before.
 fn stage_words(stage: Stage, apps: usize) -> [String; 3] {
-    match (stage, apps) {
-        (Stage::Apps, 1) => [
-            tr!("Turning off your app and taking it out of your assistants…"),
-            tr!("Turned off your app and took it out of your assistants"),
-            tr!("Turn off your app and take it out of your assistants"),
+    match stage {
+        Stage::Apps => [
+            trn!("Turning off your app and taking it out of your assistants…", "Turning off your {n} apps and taking them out of your assistants…", apps),
+            trn!("Turned off your app and took it out of your assistants", "Turned off your {n} apps and took them out of your assistants", apps),
+            trn!("Turn off your app and take it out of your assistants", "Turn off your {n} apps and take them out of your assistants", apps),
         ],
-        (Stage::Apps, n) => [
-            tr!("Turning off your {n} apps and taking them out of your assistants…", n = n),
-            tr!("Turned off your {n} apps and took them out of your assistants", n = n),
-            tr!("Turn off your {n} apps and take them out of your assistants", n = n),
-        ],
-        (Stage::Programs, _) => [tr!("Deleting the app and its programs…"), tr!("Deleted the app and its programs"), tr!("Delete the app and its programs")],
-        (Stage::Data, _) => [
+        Stage::Programs => [tr!("Deleting the app and its programs…"), tr!("Deleted the app and its programs"), tr!("Delete the app and its programs")],
+        Stage::Data => [
             tr!("Deleting its settings, logs and downloaded tools…"),
             tr!("Deleted its settings, logs and downloaded tools"),
             tr!("Delete its settings, logs and downloaded tools"),
