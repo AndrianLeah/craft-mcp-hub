@@ -91,17 +91,17 @@ pub struct Diagnosis {
 }
 
 /// The checklist's lines before the checks run, by topic and name: what the panel shows as waiting.
-pub fn planned(id: &str) -> Vec<(Topic, String)> {
-    let app = Hub::load().app(id);
+/// For this app, if the hub knows it, and the enabled clients' names.
+pub fn planned<'a>(app: Option<&App>, clients: impl Iterator<Item = &'a str>) -> Vec<(Topic, String)> {
     let mut lines = vec![(Topic::Program, "Program".to_string())];
-    if app.as_ref().is_some_and(|app| app.live.is_some()) {
+    if app.is_some_and(|app| app.live.is_some()) {
         lines.push((Topic::App, "App".to_string()));
     }
     lines.push((Topic::Files, "Files".to_string()));
     if app.is_some_and(|app| app.installed()) {
         lines.extend([(Topic::Server, "Server".to_string()), (Topic::Engine, "Engine".to_string())]);
     }
-    lines.extend(clients::enabled(&Config::load()).iter().map(|client| (Topic::Client, client.name.to_string())));
+    lines.extend(clients.map(|name| (Topic::Client, name.to_string())));
     lines
 }
 
@@ -314,12 +314,13 @@ fn files(app: &App, out: &mut Vec<String>, checks: &mut Vec<Check>) {
 }
 
 /// Which copy of the app catalog the hub uses, which tells it what the app's program is called; and
-/// the copies it passed over, with why.
+/// what it passed over, with why. With a signed copy in use there is nothing to do about that.
 fn catalog(catalog: &Catalog, out: &mut Vec<String>, todo: &mut Vec<String>) {
-    let mark = if catalog.skipped.is_empty() { "[OK]" } else { "[!!]" };
+    let no_good_copy = !catalog.signed && !catalog.skipped.is_empty();
+    let mark = if no_good_copy { "[!!]" } else { "[OK]" };
     out.push(format!("{mark}  Catalog   {}", catalog.source));
     out.extend(catalog.skipped.iter().map(|skipped| format!("                {skipped}")));
-    if !catalog.skipped.is_empty() && !catalog.signed {
+    if no_good_copy {
         todo.push("Fetch a signed copy of the app catalog: crafthub catalog --update.".to_string());
     }
 }
@@ -568,5 +569,16 @@ mod tests {
         assert_eq!(spoken(now - 2 * 3600 - 60), "2 hours");
         assert_eq!(spoken(now - 3 * 86_400), "3 days");
         assert_eq!(spoken(now - 2 * 86_400), "2 days");
+    }
+
+    /// An app left out of a good copy, or another copy that is bad, is told but isn't a problem.
+    #[test]
+    fn the_catalog_is_marked_only_when_no_signed_copy_is_in_use() {
+        for (signed, skipped, mark, to_do) in [(true, 0, "[OK]", 0), (true, 1, "[OK]", 0), (false, 0, "[OK]", 0), (false, 1, "[!!]", 1)] {
+            let used = Catalog { apps: Vec::new(), source: "a copy".into(), signed, skipped: vec!["Something was not used.".to_string(); skipped] };
+            let (mut out, mut todo) = (Vec::new(), Vec::new());
+            catalog(&used, &mut out, &mut todo);
+            assert_eq!((out[0].as_str(), out.len(), todo.len()), (format!("{mark}  Catalog   a copy").as_str(), 1 + skipped, to_do), "{signed} {skipped}");
+        }
     }
 }

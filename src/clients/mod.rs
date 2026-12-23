@@ -588,6 +588,11 @@ impl Snapshot {
         !self.entries.is_empty() && self.entries.iter().all(|(_, servers)| servers.is_none())
     }
 
+    /// The clients whose settings couldn't be read just now.
+    pub fn unread(&self) -> impl Iterator<Item = &'static Client> + '_ {
+        self.entries.iter().filter(|(_, servers)| servers.is_none()).map(|(client, _)| *client)
+    }
+
     pub fn of(&self, app: &str) -> Summary {
         let mut summary = Summary::default();
         for (client, servers) in &self.entries {

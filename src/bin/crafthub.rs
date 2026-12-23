@@ -714,7 +714,7 @@ fn install_app(link: Option<&std::path::Path>) -> bool {
 
 fn uninstall_hub(yes: bool) -> bool {
     use std::io::{BufRead, IsTerminal, Write};
-    let plan = uninstall::plan();
+    let plan = uninstall::plan(&Hub::load().apps());
     if plan.is_empty() {
         println!("Craft MCP Hub is not installed here: there is nothing to remove.");
         return true;
