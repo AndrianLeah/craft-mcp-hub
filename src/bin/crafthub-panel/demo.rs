@@ -8,6 +8,7 @@ use crate::app::{Panel, Tab};
 use crate::forms::{CustomForm, RootEdit};
 use crate::shared::{Busy, CheckResult, ClientRow, DiagnosisView, Failure, Link, Note, Removal, Row, Shared, Uninstalling};
 use crate::text::{from_home, home_as_tilde};
+use crate::widgets::Menu;
 use crate::windows::Window;
 use crate::{lang, model};
 use crafthub::config::{AppConfig, Config, LiveConfig};
@@ -764,29 +765,29 @@ pub fn arrange(panel: &mut Panel, ctx: &egui::Context, scene: Scene) {
     match scene {
         Scene::Rows2 => {
             panel.tab = Tab::Details;
-            ctx.memory_mut(|memory| memory.open_popup(egui::Id::new(("more", "photocraft-menu"))));
+            Menu::App("photocraft-menu").open(ctx);
         }
         Scene::Absent => panel.absent_open = true,
-        Scene::Menu => ctx.memory_mut(|memory| memory.open_popup(egui::Id::new("hub menu"))),
+        Scene::Menu => Menu::Hub.open(ctx),
         Scene::Details | Scene::ManyDetails | Scene::Crowded => panel.tab = Tab::Details,
         Scene::DetailsStates => {
             panel.tab = Tab::Details;
             panel.details_show = vec![model::Show::InUse, model::Show::NeedYou];
-            ctx.memory_mut(|memory| memory.open_popup(egui::Id::new("details states")));
+            Menu::States.open(ctx);
         }
         Scene::DetailsAssistants => {
             panel.tab = Tab::Details;
             panel.details_by = vec!["codex".to_string()];
-            ctx.memory_mut(|memory| memory.open_popup(egui::Id::new("details assistants")));
+            Menu::Assistants.open(ctx);
         }
         Scene::AppMenu | Scene::Live => {
             panel.tab = Tab::Details;
-            ctx.memory_mut(|memory| memory.open_popup(egui::Id::new(("more", "photocraft"))));
+            Menu::App("photocraft").open(ctx);
         }
         Scene::Assistant => {
-            ctx.memory_mut(|memory| memory.open_popup(egui::Id::new(("assistant", "claude-code")).with("menu")));
+            Menu::Assistant("claude-code").open(ctx);
         }
-        Scene::ClientsMore | Scene::ClientsNone | Scene::ClientsHidden => ctx.memory_mut(|memory| memory.open_popup(egui::Id::new("add an assistant"))),
+        Scene::ClientsMore | Scene::ClientsNone | Scene::ClientsHidden => Menu::AddAssistant.open(ctx),
         Scene::Files => {
             panel.window = Some(Window::Files(RootEdit {
                 id: "photocraft".to_string(),

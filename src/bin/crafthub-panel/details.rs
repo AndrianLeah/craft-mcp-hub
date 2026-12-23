@@ -11,7 +11,7 @@ use crate::text::{bytes, figures_in_words, since};
 use crate::theme::{self, th};
 use crate::widgets::{
     caption, cell, galley, label_up_to, link, menu_item, name_field, paint_check, paint_fold, paint_more, paint_text, paint_turning, place_of, words, Flat,
-    Look, Popup, BODY_SIZE, SMALL_SIZE,
+    Look, Menu, Popup, BODY_SIZE, SMALL_SIZE,
 };
 use crate::windows::Window;
 use crafthub::control::EngineState;
@@ -126,12 +126,12 @@ fn filter_button_width(ui: &Ui, label: &str, dot: bool) -> f32 {
 }
 
 /// A filter's button: what is picked, a dot in the first assistant picked's colour, and a small
-/// triangle. A click opens its menu, `id`.
-fn filter_button(ui: &mut Ui, id: egui::Id, label: &str, dot: Option<Color32>, active: bool) -> egui::Response {
+/// triangle. A click opens its menu.
+fn filter_button(ui: &mut Ui, menu: Menu, label: &str, dot: Option<Color32>, active: bool) -> egui::Response {
     let width = filter_button_width(ui, label, dot.is_some());
     let (rect, button) = ui.allocate_exact_size(vec2(width, 30.0), Sense::click());
     button.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, label));
-    let open = ui.memory(|memory| memory.is_popup_open(id));
+    let open = menu.is_open(ui.ctx());
     let fill = if active || open {
         th().wash
     } else if button.hovered() {
@@ -150,7 +150,7 @@ fn filter_button(ui: &mut Ui, id: egui::Id, label: &str, dot: Option<Color32>, a
     paint_fold(ui.painter(), pos2(said.right() + 9.0, rect.center().y), true, th().muted);
     let button = button.on_hover_cursor(egui::CursorIcon::PointingHand);
     if button.clicked() {
-        ui.memory_mut(|memory| memory.toggle_popup(id));
+        menu.toggle(ui.ctx());
     }
     button
 }
@@ -320,10 +320,10 @@ impl Panel {
             ui.spacing_mut().item_spacing.x = 8.0;
             let (search, states, by) = (this.details_search.clone(), this.details_show.clone(), this.details_by.clone());
             // The states.
-            let id = egui::Id::new("details states");
-            let button = filter_button(ui, id, &states_label, None, !states.is_empty());
+            let menu = Menu::States;
+            let button = filter_button(ui, menu, &states_label, None, !states.is_empty());
             let at = button.rect.left_bottom() + vec2(0.0, 6.0);
-            Popup { id, name: &tr!("State"), button: &button, at, pivot: egui::Align2::LEFT_TOP, width: 230.0, stays: true }.show(ui, |ui| {
+            Popup { menu, name: &tr!("State"), button: &button, at, pivot: egui::Align2::LEFT_TOP, width: 230.0, stays: true }.show(ui, |ui| {
                 for show in model::Show::EVERY {
                     let count = listed.iter().filter(|row| model::shows(row, overview, &[show], &search, &by)).count();
                     let chosen = states.contains(&show);
@@ -343,11 +343,11 @@ impl Panel {
                 return;
             }
             // The assistants.
-            let id = egui::Id::new("details assistants");
+            let menu = Menu::Assistants;
             let first = picked_users.first().map(|assistant| theme::client_color(assistant.client));
-            let button = filter_button(ui, id, &users_label, first, first.is_some());
+            let button = filter_button(ui, menu, &users_label, first, first.is_some());
             let at = button.rect.left_bottom() + vec2(0.0, 6.0);
-            Popup { id, name: &tr!("Assistants"), button: &button, at, pivot: egui::Align2::LEFT_TOP, width: 250.0, stays: true }.show(ui, |ui| {
+            Popup { menu, name: &tr!("Assistants"), button: &button, at, pivot: egui::Align2::LEFT_TOP, width: 250.0, stays: true }.show(ui, |ui| {
                 for assistant in &users {
                     let key = assistant.key();
                     let count = listed.iter().filter(|row| model::shows(row, overview, &states, &search, std::slice::from_ref(&key))).count();
@@ -729,20 +729,20 @@ impl Panel {
     /// Every action for an app, in its ···.
     fn app_menu(&mut self, ui: &mut Ui, row: &Row, wait: bool) {
         let (app, state) = (&row.app, &row.state);
-        let id = egui::Id::new(("more", &app.id));
-        let open = ui.memory(|memory| memory.is_popup_open(id));
+        let menu = Menu::App(&app.id);
+        let open = menu.is_open(ui.ctx());
         let more = ui.add_enabled(!wait, Flat::new("", if open { Look::Outline } else { Look::Plain }).padding(8.0).min_width(30.0)).on_hover_text(tr!("More"));
         more.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, !wait, tr!("More: {app}", app = app.name)));
         paint_more(ui.painter(), more.rect.center(), if wait { th().caption } else { th().text });
         if more.clicked() {
-            ui.memory_mut(|memory| memory.toggle_popup(id));
+            menu.toggle(ui.ctx());
         }
         let on = state.is_on();
         let custom = app.origin == Origin::Custom;
         let live = app.live.is_some();
         let can_go_live = row.can_go_live && app.configured && app.installed() && !row.live_set_up;
         let at = more.rect.right_bottom() + vec2(0.0, 4.0);
-        Popup { id, name: &app.name, button: &more, at, pivot: egui::Align2::RIGHT_TOP, width: 228.0, stays: false }.show(ui, |ui| {
+        Popup { menu, name: &app.name, button: &more, at, pivot: egui::Align2::RIGHT_TOP, width: 228.0, stays: false }.show(ui, |ui| {
             match state.kind {
                 StateKind::New => {
                     if menu_item(ui, &tr!("Add"), th().text, None, app.available()).clicked() {

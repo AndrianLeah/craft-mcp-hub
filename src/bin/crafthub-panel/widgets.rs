@@ -807,10 +807,46 @@ fn dashed_rect(painter: &egui::Painter, rect: Rect, radius: f32, stroke: Stroke)
     painter.extend(egui::Shape::dashed_line(&points, stroke, 5.0, 4.0));
 }
 
-/// A menu, while `id` is the open popup: `width` wide, with its `pivot` corner at `at`. A click
-/// outside it, or Escape, closes it, and so does one in it.
+/// The panel's menus, each by what it is the menu of. What opens one and what draws it name it the
+/// same way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Menu<'a> {
+    /// The hub's own, at the top.
+    Hub,
+    /// The states, and the assistants, to show in the Details.
+    States,
+    Assistants,
+    /// An app's in the Details, by its id.
+    App(&'a str),
+    /// An assistant's in the overview, by its key.
+    Assistant(&'a str),
+    /// The assistants there are to add.
+    AddAssistant,
+}
+
+impl Menu<'_> {
+    fn id(self) -> egui::Id {
+        egui::Id::new(self)
+    }
+
+    pub fn is_open(self, ctx: &egui::Context) -> bool {
+        ctx.memory(|memory| memory.is_popup_open(self.id()))
+    }
+
+    pub fn open(self, ctx: &egui::Context) {
+        ctx.memory_mut(|memory| memory.open_popup(self.id()));
+    }
+
+    /// Opens it, or closes it when it is open.
+    pub fn toggle(self, ctx: &egui::Context) {
+        ctx.memory_mut(|memory| memory.toggle_popup(self.id()));
+    }
+}
+
+/// A menu, while it is open: `width` wide, with its `pivot` corner at `at`. A click outside it, or
+/// Escape, closes it, and so does one in it.
 pub struct Popup<'a> {
-    pub id: egui::Id,
+    pub menu: Menu<'a>,
     /// What screen readers call it: as what opens it.
     pub name: &'a str,
     /// What opens it, whose own click isn't one outside it.
@@ -824,10 +860,11 @@ pub struct Popup<'a> {
 
 impl Popup<'_> {
     pub fn show(self, ui: &Ui, add: impl FnOnce(&mut Ui)) {
-        let Popup { id, name, button, at, pivot, width, stays } = self;
-        if !ui.memory(|memory| memory.is_popup_open(id)) {
+        let Popup { menu, name, button, at, pivot, width, stays } = self;
+        if !menu.is_open(ui.ctx()) {
             return;
         }
+        let id = menu.id();
         let area = egui::Area::new(id).kind(egui::UiKind::Popup).order(egui::Order::Foreground).fixed_pos(at).pivot(pivot);
         let group = id.with("menu group");
         let shown = area.show(ui.ctx(), |ui| {

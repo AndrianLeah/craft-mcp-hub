@@ -8,7 +8,7 @@ use crate::lang;
 use crate::model::{self, Overview};
 use crate::text::{apps, home_as_tilde};
 use crate::theme::{self, th};
-use crate::widgets::{galley, menu_heading, menu_item, paint_more, paint_turning, words, Flat, Look, Popup};
+use crate::widgets::{galley, menu_heading, menu_item, paint_more, paint_turning, words, Flat, Look, Menu, Popup};
 use crate::windows::Window;
 use crafthub::config::Theme;
 use eframe::egui::{self, pos2, vec2, Align, Color32, CornerRadius, FontId, Layout, Margin, Rect, Sense, Ui, UiBuilder};
@@ -213,8 +213,8 @@ impl Panel {
     /// The hub's own ⋯: what acts on every app, a custom app, the language and theme, uninstalling.
     fn hub_menu(&mut self, ui: &mut Ui, now: &Now) {
         let (free, loaded) = (!now.working(), now.loaded);
-        let id = egui::Id::new("hub menu");
-        let open = ui.memory(|memory| memory.is_popup_open(id));
+        let menu = Menu::Hub;
+        let open = menu.is_open(ui.ctx());
         let (rect, button) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
         let fill = if open {
             theme::IVORY
@@ -228,12 +228,12 @@ impl Panel {
         button.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tr!("More")));
         let button = button.on_hover_text(tr!("More")).on_hover_cursor(egui::CursorIcon::PointingHand);
         if button.clicked() {
-            ui.memory_mut(|memory| memory.toggle_popup(id));
+            menu.toggle(ui.ctx());
         }
         let any_added = now.rows.iter().any(|row| row.app.configured && row.app.installed());
         let any_on = now.rows.iter().any(|row| row.state.is_on());
         let at = button.rect.right_bottom() + vec2(0.0, 6.0);
-        Popup { id, name: &tr!("More"), button: &button, at, pivot: egui::Align2::RIGHT_TOP, width: 290.0, stays: false }.show(ui, |ui| {
+        Popup { menu, name: &tr!("More"), button: &button, at, pivot: egui::Align2::RIGHT_TOP, width: 290.0, stays: false }.show(ui, |ui| {
             if now.new_apps > 0 && menu_item(ui, &tr!("Set up new apps ({n})", n = now.new_apps), th().text, None, free).clicked() {
                 self.send(Job::SetUpNew);
             }
