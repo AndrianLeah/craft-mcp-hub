@@ -855,6 +855,15 @@ pub fn put_button(ui: &mut Ui, right: Pos2, button: Flat, enabled: bool) -> egui
     response
 }
 
+/// A place for one of the things a list shows. What is in it goes by `id`, not by how many things
+/// come before it: when the list changes, the focus and a click stay with their thing.
+pub fn place_of(ui: &Ui, id: impl std::hash::Hash, rect: Rect) -> Ui {
+    let builder = UiBuilder::new().layer_id(ui.layer_id()).max_rect(rect).style(ui.style().clone());
+    let mut place = Ui::new(ui.ctx().clone(), ui.id().with(id), builder);
+    place.set_clip_rect(ui.clip_rect());
+    place
+}
+
 /// ⋯, as three dots.
 pub fn paint_more(painter: &egui::Painter, center: Pos2, color: Color32) {
     for dx in [-5.0, 0.0, 5.0] {

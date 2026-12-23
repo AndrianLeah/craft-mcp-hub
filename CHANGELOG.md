@@ -9,6 +9,7 @@
 - **What turns no longer keeps the processor busy.** While Diagnose checked an app, the hub was being uninstalled or a custom app's file was looked at, the panel drew itself again at the screen's full rate for a small turning mark. It does so twenty times a second now, as everywhere else, and the mark is the same one.
 - **An assistant's lines keep standing out while its menu is open.** On the map they went back to the others as soon as the pointer moved from the assistant to its menu, which is where you look to see what it is working in.
 - **A second click isn't a second action.** A button in the panel showed nothing until the hub had looked at every app, which can take seconds, and some stayed live while it worked: *Restart* clicked twice restarted the app twice, the second time under the chats that had just come back to it. What you click says so at once now, the same action isn't asked for twice, and every button that starts one waits for the one under way.
+- **What you type or click stays with its app.** When *Check all*, or anything else that goes through the apps, reached the one whose port you were typing, the port half typed was taken: PhotoCraft was moved to port 78. What is typed waits now, and you go on with it afterwards. And when an app left the list while you typed or clicked, the port or the click went to the one that took its place; it stays with the app it was for.
 
 ## 1.2.2
 

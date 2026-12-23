@@ -9,8 +9,8 @@ use crate::shared::{ClientRow, Note};
 use crate::text::{and_list, file_name};
 use crate::theme::{self, th};
 use crate::widgets::{
-    caption, dot, fold, galley, in_the_middle, link, menu_heading, menu_item, paint_caption, paint_text, paint_turning, put_button, words, Flat, Look, Popup,
-    SMALL_SIZE,
+    caption, dot, fold, galley, in_the_middle, link, menu_heading, menu_item, paint_caption, paint_text, paint_turning, place_of, put_button, words, Flat,
+    Look, Popup, SMALL_SIZE,
 };
 use crafthub::sync::lock;
 use crafthub::update_check::{self, Newer};
@@ -95,7 +95,8 @@ impl Panel {
             self.legend(ui, now);
             for card in &overview.in_use {
                 let width = ui.available_width();
-                self.app_card(ui, card, width, room, now);
+                let (rect, _) = ui.allocate_exact_size(vec2(width, CARD_HEIGHT), Sense::hover());
+                self.app_card(ui, card, rect, room, now);
                 ui.add_space(CARD_GAP);
             }
             if overview.in_use.is_empty() {
@@ -116,8 +117,7 @@ impl Panel {
                 let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
                 for (i, card) in line.iter().enumerate() {
                     let place = Rect::from_min_size(pos2(row.left() + i as f32 * (width + 12.0), row.top()), vec2(width, 56.0));
-                    let mut cell = ui.new_child(UiBuilder::new().max_rect(place));
-                    self.waiting_card(&mut cell, card, width, now);
+                    self.waiting_card(ui, card, place, now);
                 }
                 ui.add_space(10.0);
             }
@@ -264,9 +264,7 @@ impl Panel {
 
         // The apps in use.
         for (i, card) in cards.iter().enumerate() {
-            let rect = card_rect(i);
-            let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
-            self.app_card(&mut child, card, rect.width(), room, now);
+            self.app_card(ui, card, card_rect(i), room, now);
         }
         if cards.is_empty() {
             let rect = Rect::from_min_size(pos2(app_x, area.top() + 20.0), vec2(app_width, height - 40.0));
@@ -372,8 +370,9 @@ impl Panel {
 
     /// An app in use: its state and activity, or what is wrong with its one fix. A click on it
     /// opens its details.
-    fn app_card(&mut self, ui: &mut Ui, card: &Card, width: f32, room: Room, now: &Now) {
-        let (rect, response) = ui.allocate_exact_size(vec2(width, CARD_HEIGHT), Sense::click());
+    fn app_card(&mut self, ui: &mut Ui, card: &Card, rect: Rect, room: Room, now: &Now) {
+        let ui = &mut place_of(ui, &card.id, rect);
+        let (rect, response) = ui.allocate_exact_size(rect.size(), Sense::click());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &card.name));
         let fill = match &card.problem {
             Some(problem) if problem.is_mild() => th().tile_amber,
@@ -456,8 +455,9 @@ impl Panel {
     }
 
     /// An app that isn't in use: its state, and its one button when it needs one.
-    fn waiting_card(&mut self, ui: &mut Ui, card: &Card, width: f32, now: &Now) {
-        let (rect, response) = ui.allocate_exact_size(vec2(width, 56.0), Sense::click());
+    fn waiting_card(&mut self, ui: &mut Ui, card: &Card, rect: Rect, now: &Now) {
+        let ui = &mut place_of(ui, &card.id, rect);
+        let (rect, response) = ui.allocate_exact_size(rect.size(), Sense::click());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &card.name));
         ui.painter().rect_filled(rect, CornerRadius::same(12), if response.hovered() { th().popup } else { th().surface });
         let bar = Rect::from_center_size(pos2(rect.left() + 16.0, rect.center().y), vec2(4.0, 26.0));

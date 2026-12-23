@@ -264,6 +264,12 @@ impl Driver {
         rows.into_iter().map(|(_, name)| name).collect()
     }
 
+    /// The middle of the Details' search: the text field at the top; the ports' fields come after it.
+    fn search(&self) -> Pos2 {
+        let fields = self.nodes.iter().map(|(_, node)| node).filter(|node| node.role() == Role::TextInput).filter_map(|node| node.bounds());
+        middle(fields.min_by(|a, b| a.y0.partial_cmp(&b.y0).unwrap_or(std::cmp::Ordering::Equal)).expect("the search"))
+    }
+
     /// The windows (dialogs) or menus open, each with the widgets in it.
     fn groups(&self, role: Role) -> Vec<(String, egui::accesskit::Rect, Vec<&Node>)> {
         let by_id: HashMap<NodeId, &Node> = self.nodes.iter().map(|(id, node)| (*id, node)).collect();
@@ -931,16 +937,8 @@ fn the_search_finds_apps_as_you_type_and_its_cross_clears_it() {
     for width in [480.0, 1000.0] {
         let mut panel = Driver::new("details", width, 900.0);
         let every = panel.listed();
-        // The search is the text field at the top; the ports' fields come after it.
-        let search = panel
-            .nodes
-            .iter()
-            .map(|(_, node)| node)
-            .filter(|node| node.role() == Role::TextInput)
-            .filter_map(|node| node.bounds())
-            .min_by(|a, b| a.y0.partial_cmp(&b.y0).unwrap_or(std::cmp::Ordering::Equal))
-            .expect("the search");
-        panel.click_at(middle(search));
+        let search = panel.search();
+        panel.click_at(search);
         panel.type_text("vector");
         assert_eq!(panel.listed(), ["VectorCraft"], "at {width}");
         panel.type_text("zzz");
@@ -949,7 +947,7 @@ fn the_search_finds_apps_as_you_type_and_its_cross_clears_it() {
         panel.click(Role::Button, "Clear the search");
         assert_eq!(panel.listed(), every);
         // Show every app, from the empty list, clears every filter.
-        panel.click_at(middle(search));
+        panel.click_at(search);
         panel.type_text("zzz");
         panel.click(Role::Link, "Show every app");
         assert_eq!(panel.listed(), every);
@@ -963,16 +961,9 @@ fn the_details_describe_the_apps_in_the_panel_s_language() {
         let mut panel = Driver::new("details", 1000.0, 900.0);
         assert!(panel.has(Role::Label, "Design di interfacce e prototipi"), "{:?}", panel.names());
         assert!(!panel.has(Role::Label, "Interface design and prototyping"));
-        let search = panel
-            .nodes
-            .iter()
-            .map(|(_, node)| node)
-            .filter(|node| node.role() == Role::TextInput)
-            .filter_map(|node| node.bounds())
-            .min_by(|a, b| a.y0.partial_cmp(&b.y0).unwrap_or(std::cmp::Ordering::Equal))
-            .expect("the search");
+        let search = panel.search();
         for words in ["prototipi", "prototyping"] {
-            panel.click_at(middle(search));
+            panel.click_at(search);
             panel.type_text(words);
             let listed = panel.listed();
             assert!(!listed.is_empty() && listed.iter().all(|name| name == "FigCraft"), "{words}: {listed:?}");
@@ -1000,6 +991,72 @@ fn the_port_field_moves_an_app_to_the_port_typed() {
         panel.key(egui::Key::Enter, egui::Modifiers::NONE);
         assert!(panel.jobs().is_empty(), "at {width}");
     }
+}
+
+/// A job that starts while a port is being typed (another app's turn in Check all) makes the field
+/// wait: the digits typed so far are no port to move to, and are there to go on with once it is over.
+#[test]
+fn a_port_half_typed_waits_for_the_job_under_way() {
+    let mut panel = Driver::new("details", 1000.0, 1400.0);
+    panel.click(Role::TextInput, "7801");
+    panel.retype("78");
+    lock(&panel.panel.shared).ask(Job::CheckAll);
+    panel.settle();
+    assert!(!panel.enabled(Role::TextInput, "78"), "the field waits, with what was typed: {:?}", panel.names());
+    lock(&panel.panel.shared).over(&Job::CheckAll);
+    panel.settle();
+    assert!(panel.jobs().is_empty(), "nothing was asked for");
+    panel.type_text("35");
+    panel.key(egui::Key::Enter, egui::Modifiers::NONE);
+    assert_eq!(panel.jobs(), [r#"SetPort("photocraft", 7835)"#], "typing goes on where it was");
+
+    // Left for another field meanwhile, it shows the app's port again.
+    let mut panel = Driver::new("details", 1000.0, 1400.0);
+    panel.click(Role::TextInput, "7801");
+    panel.retype("78");
+    lock(&panel.panel.shared).ask(Job::CheckAll);
+    panel.settle();
+    let search = panel.search();
+    panel.click_at(search);
+    lock(&panel.panel.shared).over(&Job::CheckAll);
+    panel.settle();
+    assert!(panel.has(Role::TextInput, "7801") && panel.jobs().is_empty(), "{:?}", panel.names());
+}
+
+/// The apps come and go every couple of seconds while something is typed or clicked: the focus and
+/// the click stay with their app, not with the place it had in the list.
+#[test]
+fn the_focus_and_a_click_stay_with_their_app_when_the_list_changes() {
+    let gone = |panel: &mut Driver, id: &str| lock(&panel.panel.shared).rows.retain(|row| row.app.base_id() != id);
+    for width in [480.0, 1000.0] {
+        // SolidCraft's port is being typed when PhotoCraft, listed above it, goes.
+        let mut panel = Driver::new("details", width, 1400.0);
+        let port = lock(&panel.panel.shared).rows.iter().find(|row| row.app.id == "solidcraft").map(|row| row.app.port.to_string()).expect("SolidCraft");
+        panel.click(Role::TextInput, &port);
+        panel.retype("79");
+        gone(&mut panel, "photocraft");
+        panel.settle();
+        panel.type_text("05");
+        panel.key(egui::Key::Enter, egui::Modifiers::NONE);
+        assert_eq!(panel.jobs(), [r#"SetPort("solidcraft", 7905)"#], "at {width}");
+    }
+    // The button goes down on one app and up after another took its place: nothing is turned on.
+    let two_off = |panel: &mut Panel| {
+        for row in lock(&panel.shared).rows.iter_mut().filter(|row| row.app.id == "gridcraft") {
+            (row.app.configured, row.state.kind) = (true, crafthub::hub::StateKind::Off);
+        }
+    };
+    let mut panel = Driver::with("main", 1000.0, 1200.0, two_off);
+    let turn_on = panel.find(Role::Button, "Turn on").expect("GridCraft's");
+    let button = |pressed| egui::Event::PointerButton { pos: turn_on, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    panel.frame(vec![egui::Event::PointerMoved(turn_on)]);
+    panel.frame(vec![button(true)]);
+    gone(&mut panel, "gridcraft");
+    panel.frame(Vec::new());
+    panel.frame(vec![button(false)]);
+    panel.settle();
+    assert_eq!(panel.find(Role::Button, "Turn on"), Some(turn_on), "LightCraft is where GridCraft was");
+    assert!(panel.jobs().is_empty(), "and wasn't turned on");
 }
 
 #[test]

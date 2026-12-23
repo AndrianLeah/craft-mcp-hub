@@ -10,8 +10,8 @@ use crate::shared::Row;
 use crate::text::{bytes, figures_in_words, file_name, since};
 use crate::theme::{self, th};
 use crate::widgets::{
-    caption, cell, galley, label_up_to, link, menu_item, paint_check, paint_fold, paint_more, paint_text, paint_turning, words, Flat, Look, Popup, BODY_SIZE,
-    SMALL_SIZE,
+    caption, cell, galley, label_up_to, link, menu_item, paint_check, paint_fold, paint_more, paint_text, paint_turning, place_of, words, Flat, Look, Popup,
+    BODY_SIZE, SMALL_SIZE,
 };
 use crate::windows::Window;
 use crafthub::hub::{self, App, AppState, Origin, StateKind};
@@ -256,10 +256,12 @@ impl Panel {
             let focused = focus.as_deref() == Some(row.app.base_id()) && row.app.live.is_none();
             let frame = egui::Frame::new().fill(th().surface).corner_radius(12).inner_margin(Margin { left: 16, right: 14, top: 10, bottom: 10 });
             let frame = if focused { frame.stroke(Stroke::new(1.5_f32, th().jade)) } else { frame };
-            let shown = frame.show(ui, |ui| {
+            let mut place = place_of(ui, &row.app.id, ui.available_rect_before_wrap());
+            let shown = frame.show(&mut place, |ui| {
                 ui.set_width(ui.available_width());
                 self.detail_block(ui, row, now);
             });
+            ui.advance_cursor_after_rect(shown.response.rect);
             if focused {
                 shown.response.scroll_to_me(Some(Align::TOP));
             }
@@ -554,7 +556,9 @@ impl Panel {
 
     /// The port, in a field: typed, then taken on Enter or when the field is left.
     fn port_field(&mut self, ui: &mut Ui, app: &App, busy: bool) {
-        let mut text = self.ports.get(&app.id).cloned().unwrap_or_else(|| app.port.to_string());
+        let typed = self.ports.get(&app.id).cloned();
+        let half_typed = typed.is_some();
+        let mut text = typed.unwrap_or_else(|| app.port.to_string());
         let field = ui.add_enabled(
             !busy,
             egui::TextEdit::singleline(&mut text)
@@ -564,6 +568,11 @@ impl Panel {
                 .desired_width(45.0)
                 .char_limit(5),
         );
+        // A field that waits loses the focus, which isn't leaving it: what is typed so far stays, to
+        // go on with afterwards.
+        if busy {
+            return;
+        }
         text.retain(|c| c.is_ascii_digit());
         if field.lost_focus() {
             self.ports.remove(&app.id);
@@ -574,6 +583,8 @@ impl Panel {
             }
         } else if field.has_focus() {
             self.ports.insert(app.id.clone(), text);
+        } else if half_typed && ui.memory(|memory| memory.focused().is_none()) {
+            field.request_focus();
         } else {
             self.ports.remove(&app.id);
         }
