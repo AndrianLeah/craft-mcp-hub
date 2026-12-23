@@ -218,10 +218,11 @@ struct Engine {
     state: EngineState,
     pid: u32,
     started_at: u64,
-    /// Counts engine starts, so a restart can tell the new engine from the old one.
+    /// Which start this is, of all the server's engines (0 before the first): it tells the new engine
+    /// from the one before, also in a private workspace that has ended and is open again.
     generation: u64,
-    /// The starts that woke an engine stopped for being idle: not restarts.
-    wakeups: u64,
+    /// The starts but the first and those by a request, after a rest.
+    restarts: u64,
     /// When a session last said or heard something, or left.
     last_activity: Instant,
     /// The engine's answer to `initialize`, replayed to every session.
@@ -273,6 +274,8 @@ struct Common {
     /// The ids the sessions are asked the engines' requests and the server's own questions under,
     /// never the same in two workspaces, so a session's answer finds the one that asked.
     next_asked: AtomicU64,
+    /// The last `Engine::generation`.
+    starts: AtomicU64,
     stopping: AtomicBool,
     /// A live server's: what its engine answered last time.
     cache: Mutex<Cache>,
@@ -407,6 +410,7 @@ pub fn run(spec: ServerSpec) -> i32 {
         log,
         clients: Mutex::new(Vec::new()),
         next_asked: AtomicU64::new(first_asked_id()),
+        starts: AtomicU64::new(0),
         stopping: AtomicBool::new(false),
         cache: Mutex::new(cache),
         retiring: Mutex::new(Vec::new()),
@@ -481,7 +485,7 @@ impl Workspace {
                 pid: 0,
                 started_at: 0,
                 generation: 0,
-                wakeups: 0,
+                restarts: 0,
                 last_activity: Instant::now(),
                 init: None,
                 last_error: String::new(),
@@ -513,13 +517,13 @@ impl Workspace {
 
     /// Where a session of this workspace is, for its bridge to keep: with this server's instance
     /// when it has something here that would go with the server. (It moved to a private one to
-    /// have.) The start of the engine it works on follows after a dot: that may go before.
+    /// have.) The start of the engine it has it on follows after a dot: that may go before.
     fn place(&self, client: &Client) -> Value {
-        let mut place = json!({ "name": self.name });
-        if let Some(ours) = self.common.instance.as_ref().filter(|_| self.is_private() || client.has_worked_in(&self.name)) {
-            place["instance"] = json!(client.worked_on(&self.name).map_or(ours.clone(), |start| format!("{ours}.{start}")));
+        match (&self.common.instance, client.start_in(&self.name)) {
+            (Some(ours), Some(start)) => json!({ "name": self.name, "instance": format!("{ours}.{start}") }),
+            (Some(ours), None) if self.is_private() => json!({ "name": self.name, "instance": ours }),
+            _ => json!({ "name": self.name }),
         }
-        place
     }
 
     /// Tells the bridge of a session that is here where it is.

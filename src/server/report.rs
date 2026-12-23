@@ -76,9 +76,7 @@ impl Server {
                 state: engine.state,
                 pid: engine.pid,
                 started_at: engine.started_at,
-                // Starting again after an idle stop is not a restart, and neither is a live server's
-                // first start, which a request wakes too.
-                restarts: engine.generation.saturating_sub(engine.wakeups + u64::from(spec.live.is_none())),
+                restarts: engine.restarts,
                 server: engine.init.as_ref().map(rpc::server_label).unwrap_or_default(),
                 command: proc::display_command(&spec.engine),
                 idle_stop: spec.idle_stop.map_or(0, |limit| limit.as_secs()),

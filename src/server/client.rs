@@ -230,17 +230,12 @@ impl Client {
         new
     }
 
-    /// Whether the session has worked in a workspace, and has yet to hear that it is gone or to say
-    /// that it is done.
-    pub(super) fn has_worked_in(&self, workspace: &str) -> bool {
-        lock(&self.standings).contains_key(workspace)
-    }
-
-    /// The start of a workspace's engine that the session has something on.
-    pub(super) fn worked_on(&self, workspace: &str) -> Option<u64> {
+    /// The start of a workspace's engine that the session has something on, until it has heard that
+    /// it is gone or said that it is done. 0, which is no start, when it went before this connection.
+    pub(super) fn start_in(&self, workspace: &str) -> Option<u64> {
         match lock(&self.standings).get(workspace)? {
             Standing::Worked(generation) => Some(*generation),
-            Standing::Lost(_) => None,
+            Standing::Lost(_) => Some(0),
         }
     }
 

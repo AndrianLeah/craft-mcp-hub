@@ -53,6 +53,7 @@ impl Stage {
             instance: None,
             clients: Mutex::new(Vec::new()),
             next_asked: AtomicU64::new(0),
+            starts: AtomicU64::new(1),
             stopping: AtomicBool::new(false),
             cache: Mutex::new(Cache::default()),
             retiring: Mutex::new(Vec::new()),

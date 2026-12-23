@@ -236,8 +236,7 @@ impl Workspace {
             return;
         }
         let first = {
-            let mut engine = lock(&self.engine);
-            engine.wakeups += 1;
+            let engine = lock(&self.engine);
             engine.generation == 0
         };
         self.log(if first { "Starting the engine" } else { "Starting the engine again" });
@@ -291,7 +290,10 @@ impl Workspace {
             }
             engine.state = EngineState::Starting;
             engine.started_at = timefmt::now_secs();
-            engine.generation += 1;
+            if engine.generation > 0 && !woken {
+                engine.restarts += 1;
+            }
+            engine.generation = self.common.starts.fetch_add(1, Ordering::SeqCst) + 1;
             engine.init = None;
             engine.stderr_tail.clear();
             // This start answers every wake and every restart asked for before it.
