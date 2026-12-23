@@ -227,9 +227,9 @@ ArtCraft launcher from updating its app. So nothing of the hub runs longer than 
 
 Set the minutes in `~/.crafthub/config.toml`, for every app or for one: `idle_stop_minutes` with
 no session (also how long a server with nothing connected waits before it exits) and
-`quiet_stop_minutes` with sessions connected but silent. A fraction is fine; 0 never stops. For one
-app they go in the table the hub wrote when the app was added, below its port. A running server
-applies them when restarted:
+`quiet_stop_minutes` with sessions connected but silent (also how long the panel shows a silent
+chat as using the app). A fraction is fine; 0 never stops. For one app they go in the table the hub
+wrote when the app was added, below its port. A running server applies them when restarted:
 
 ```toml
 idle_stop_minutes = 30
@@ -326,7 +326,17 @@ LightCraft-style engines pick their library when they start, and a library can b
 
 The panel is in English and Italian, and follows the system's language. Its **···** menu switches it; the choice is kept as `language` in `~/.crafthub/config.toml`, and `CRAFTHUB_LANG=it` sets it for one run. The theme, light or dark, follows the system's too until one is chosen in the same menu (`theme` in the settings). The command-line tool is in English.
 
-To add a language, copy [`assets/lang/it.toml`](assets/lang/it.toml) to `~/.crafthub/lang/<code>.toml` (**Another language…** in the panel's **···** menu opens the folder), set `name`, and replace the Italian on the right of each `=`, keeping words in braces like `{name}`. Lines you haven't translated show in English; a file with a mistake in it is greyed in the menu, with the line to look at. A pull request adding the file to `assets/lang` is welcome (it also needs a line in `BUILT_IN` in [`src/bin/crafthub-panel/lang.rs`](src/bin/crafthub-panel/lang.rs)).
+To add a language, copy [`assets/lang/it.toml`](assets/lang/it.toml) to `~/.crafthub/lang/<code>.toml` (**Another language…** in the panel's **···** menu opens the folder), set `name`, and replace the Italian on the right of each `=`, keeping words in braces like `{name}`. Lines you haven't translated show in English. A language where the word changes with more numbers than one and the others adds each further form after the rest of the file, with the endings of its numbers and the `{n} …` texts as they read there, as in Polish:
+
+```toml
+[[forms]]
+ends_in = [2, 3, 4]
+except = [12, 13, 14]
+[forms.text]
+"{n} apps" = "{n} aplikacje"
+```
+
+A file with a mistake in it is greyed in the menu, with the line to look at. A pull request adding the file to `assets/lang` is welcome (it also needs a line in `BUILT_IN` in [`src/bin/crafthub-panel/lang.rs`](src/bin/crafthub-panel/lang.rs)).
 
 ## Troubleshooting
 

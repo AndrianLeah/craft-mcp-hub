@@ -20,6 +20,17 @@ macro_rules! tr {
     };
 }
 
+/// The panel's own text with a count in it, in its language: the first text for one, the second for
+/// any other number, or the form that language gives the number. The number fills `{n}`; the other
+/// words in braces are given after it.
+macro_rules! trn {
+    ($one:literal, $many:literal, $n:expr $(, $name:ident = $value:expr)* $(,)?) => {{
+        let n: usize = $n;
+        let text = $crate::lang::counted($one, $many, n);
+        $crate::lang::fill(&text, &[("n", &n as &dyn std::fmt::Display) $(, (stringify!($name), &$value as &dyn std::fmt::Display))*])
+    }};
+}
+
 mod actions;
 mod app;
 mod band;

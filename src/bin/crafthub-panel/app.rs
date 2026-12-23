@@ -1,14 +1,15 @@
 //! The panel itself: what it keeps from one frame to the next, and how a frame is put together.
 
 use crate::actions::ThisHub;
+use crate::demo::{self, Scene};
 use crate::jobs::Job;
+use crate::lang;
 use crate::model::{self, Card, Overview};
 use crate::shared::{Busy, CheckResult, ClientRow, Failure, Note, Row, Shared};
 use crate::theme::{self, th};
 use crate::widgets::{focus_ring, style_panel};
 use crate::windows::Window;
 use crate::worker::worker;
-use crate::{demo, lang};
 use crafthub::config::Config;
 use crafthub::hub::{self, StateKind};
 use crafthub::sync::lock;
@@ -37,6 +38,8 @@ pub struct Now {
     pub loaded: bool,
     /// There is an app on this computer.
     pub has_apps: bool,
+    /// The Details have an app to list.
+    pub has_details: bool,
     /// How many of them were never added to the hub.
     pub new_apps: usize,
     /// The first run: apps found, none added yet. One button then sets them all up, and the rows'
@@ -61,6 +64,7 @@ impl Now {
             overview: model::overview(&rows, &clients),
             loaded: shared.loaded,
             has_apps: rows.iter().any(model::present),
+            has_details: rows.iter().any(model::listed),
             new_apps,
             // Not even one added and uninstalled since.
             first_run: shared.loaded && new_apps >= 2 && rows.iter().all(|row| !row.app.configured),
@@ -104,9 +108,10 @@ pub struct Panel {
     pub focus: Option<String>,
     /// The app the Details open on, when a card was clicked.
     pub details_focus: Option<String>,
-    /// The Details' search, quick filter, and the assistant picked there (by its key).
+    /// What is searched for in the Details.
     pub details_search: String,
-    /// The states and the assistants picked in the Details' filters: none picked lets every app through.
+    /// The states and the assistants (by their keys) picked in the Details' filters: none picked
+    /// lets every app through.
     pub details_show: Vec<model::Show>,
     pub details_by: Vec<String>,
     /// The theme chosen in the panel: `light`, `dark`, or none for the system's.
@@ -140,8 +145,8 @@ impl Panel {
         lang::choose(&lang::initial());
         style_panel(&cc.egui_ctx, Config::load().theme.as_deref());
         // Made-up apps for the pictures: nothing runs and nothing is saved.
-        let scene = std::env::var("CRAFTHUB_PANEL_DEMO").ok().filter(|scene| !scene.is_empty());
-        let (mut panel, queue) = Panel::with(&cc.egui_ctx, scene.as_deref());
+        let scene = std::env::var("CRAFTHUB_PANEL_DEMO").ok().filter(|scene| !scene.is_empty()).map(|scene| Scene::named(&scene));
+        let (mut panel, queue) = Panel::with(&cc.egui_ctx, scene);
         if scene.is_none() {
             let (for_worker, ctx) = (panel.shared.clone(), cc.egui_ctx.clone());
             thread::spawn(move || worker(for_worker, queue, ctx, &ThisHub));
@@ -166,7 +171,7 @@ impl Panel {
 
     /// The panel, with the apps of a demo scene or (none) waiting for the hub's, and where the
     /// jobs it asks for go: to the worker, or to a test.
-    pub fn with(ctx: &egui::Context, scene: Option<&str>) -> (Panel, Receiver<Job>) {
+    pub fn with(ctx: &egui::Context, scene: Option<Scene>) -> (Panel, Receiver<Job>) {
         let icon = decode_png(include_bytes!("../../../assets/icons/linux/hicolor/96x96/apps/craft-mcp-hub.png")).map(|(rgba, width, height)| {
             let image = egui::ColorImage::from_rgba_unmultiplied([width as usize, height as usize], &rgba);
             let smooth = egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR };
@@ -272,7 +277,7 @@ impl Panel {
         egui::CentralPanel::default().frame(body).show(ctx, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 match self.tab {
-                    Tab::Details if now.loaded && now.has_apps => self.details_tab(ui, &now),
+                    Tab::Details if now.loaded && now.has_details => self.details_tab(ui, &now),
                     _ => self.overview_tab(ui, &now),
                 }
                 ui.add_space(30.0);
@@ -283,7 +288,7 @@ impl Panel {
         self.windows(ctx, &now);
         focus_ring(ctx);
         // Uninstalling can't be taken up again where it stopped: the window waits for its end.
-        let uninstalling = lock(&self.shared).uninstalling.as_ref().is_some_and(|uninstalling| !uninstalling.finished);
+        let uninstalling = lock(&self.shared).asked.contains(&Job::Uninstall);
         if uninstalling && ctx.input(|input| input.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }

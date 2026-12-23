@@ -284,9 +284,11 @@ pub fn name_field(response: &egui::Response, words: &str) {
     response.ctx.accesskit_node_builder(response.id, |node| node.set_label(words));
 }
 
-/// Shows where the keyboard is: a ring around the control that has the focus, whichever it is.
+/// Shows where the keyboard is: a ring around the control that has the focus, whichever it is, while
+/// it can be seen.
 pub fn focus_ring(ctx: &egui::Context) {
-    let Some(focused) = ctx.memory(|memory| memory.focused()).and_then(|id| ctx.read_response(id)) else { return };
+    let focused = ctx.memory(|memory| memory.focused()).and_then(|id| ctx.read_response(id));
+    let Some(focused) = focused.filter(|focused| focused.interact_rect.is_positive()) else { return };
     let around = focused.interact_rect.expand(2.0);
     ctx.layer_painter(focused.layer_id).rect_stroke(around, CornerRadius::same(8), Stroke::new(1.5_f32, th().strong), egui::StrokeKind::Outside);
 }
@@ -925,8 +927,8 @@ pub fn put_button(ui: &mut Ui, right: Pos2, button: Flat, enabled: bool) -> egui
     let mut place = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(right - vec2(size.x, size.y / 2.0), size)));
     let response = place.add_enabled(enabled, button);
     if !enabled {
-        // A button that waits keeps its click from the card under it.
-        ui.interact(response.rect, response.id.with("waits"), Sense::click());
+        // A button that waits keeps its click from the card under it, and the keyboard passes it by.
+        ui.interact(response.rect, response.id.with("waits"), Sense::CLICK);
     }
     response
 }

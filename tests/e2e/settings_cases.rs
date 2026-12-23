@@ -252,9 +252,13 @@ fn checks_that_nothing_started_ask_the_hub() {
     for entry in fs::read_dir(&dir).expect("the tests' folder").flatten() {
         let path = entry.path();
         let Ok(source) = fs::read_to_string(&path) else { continue };
-        for (n, line) in source.lines().enumerate() {
-            if line.contains(free) && line.to_lowercase().contains("started") {
-                wrong.push(format!("{}:{}: {}", path.file_name().unwrap_or_default().to_string_lossy(), n + 1, line.trim()));
+        // The whole statement: a long one goes over several lines.
+        for (at, _) in source.match_indices(free) {
+            let start = source[..at].rfind([';', '{', '}']).map_or(0, |before| before + 1);
+            let end = source[at..].find(';').map_or(source.len(), |after| at + after);
+            if source[start..end].to_lowercase().contains("started") {
+                let line = source[..at].lines().count();
+                wrong.push(format!("{}:{line}: {}", path.file_name().unwrap_or_default().to_string_lossy(), source[start..end].trim()));
             }
         }
     }

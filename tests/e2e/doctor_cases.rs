@@ -104,8 +104,12 @@ fn the_doctors_report_reads_as_ever() {
     failing.run(&["restart", "fake"]);
     said.push(("an app with libraries that is only another's name in the client", report("fake")));
     failing.refuse_engine_starts();
-    failing.run_failing(&["restart", "fake"]);
-    said.push(("an engine that doesn't start", report("fake")));
+    // The server may see the engine end before it has read its last words.
+    let refused = || {
+        failing.run_failing(&["restart", "fake"]);
+        Some(report("fake")).filter(|report| report.matches("(code 3): fake-engine: told not to start").count() == 2)
+    };
+    said.push(("an engine that doesn't start", wait_for("the engine's last words", refused)));
     let said: String = said.iter().map(|(what, report)| format!("=== {what}\n{report}\n")).collect();
     let expected = REPORTS.replace("\r\n", "\n");
     if said != expected {
