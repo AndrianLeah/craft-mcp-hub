@@ -50,7 +50,7 @@ pub(super) fn live_instructions(live: &LiveSpec) -> String {
 }
 
 /// What a live server's engine answered last time, kept on disk.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Cache {
     init: Option<Map<String, Value>>,
     /// The answers to the requests in [`LISTS`], by method.
@@ -144,7 +144,9 @@ impl Workspace {
 
     pub(super) fn save_cache(&self) {
         let Some(live) = &self.common.spec.live else { return };
-        if let Err(e) = lock(&self.common.cache).save(&live.cache) {
+        // A copy, as sessions are answered from it meanwhile.
+        let cache = lock(&self.common.cache).clone();
+        if let Err(e) = cache.save(&live.cache) {
             self.log(&format!("Could not keep the engine's tools in {}: {e}", live.cache.display()));
         }
     }

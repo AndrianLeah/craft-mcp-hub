@@ -23,6 +23,13 @@
 //! sessions can join by name. Everything the session sends goes to its workspace's engine, and what
 //! an engine announces reaches only its workspace's sessions. A private workspace with no session
 //! for a while ends, with its engine. A live server drives one window, so it has none.
+//!
+//! Locks are taken in this order, never the other way round, and none of them is held while the disk
+//! or another program is waited for:
+//! - `private`, then `clients`, then a client's `workspace`;
+//! - `private`, or `library_gate` and then `switch_gate`, or `app_gate`, then an `engine`;
+//! - an `engine`, then `clients` or a client's `on_hold`, then the workspace's others (`pending`,
+//!   `asked`, `child`, `engine_in`, `wake`).
 
 use crate::control::{self, Occupant};
 use crate::logger::Logger;
@@ -302,7 +309,10 @@ struct Server {
     private: Mutex<BTreeMap<String, Arc<Workspace>>>,
     /// Private workspaces that ended, with when (seconds since the epoch), the latest last.
     ended: Mutex<VecDeque<(String, u64)>>,
-    next_workspace: AtomicU64,
+    /// The number of the last new private workspace.
+    last_workspace: AtomicU64,
+    /// Held while that is written to disk, so that an earlier one can't be written over a later one.
+    counter_gate: Mutex<()>,
     /// Held while a library is opened, so two workspaces can't open the same one at once.
     library_gate: Mutex<()>,
     requests: AtomicU64,
@@ -394,7 +404,8 @@ pub fn run(spec: ServerSpec) -> i32 {
         shared: Arc::new(Workspace::new(common.clone(), SHARED, first_state)),
         private: Mutex::new(BTreeMap::new()),
         ended: Mutex::new(VecDeque::new()),
-        next_workspace: AtomicU64::new(last_workspace(&common.spec.app)),
+        last_workspace: AtomicU64::new(last_workspace(&common.spec.app)),
+        counter_gate: Mutex::new(()),
         library_gate: Mutex::new(()),
         requests: AtomicU64::new(0),
         activity: Mutex::new(Activity::new()),

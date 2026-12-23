@@ -84,6 +84,7 @@ impl Server {
             }
         };
         if started {
+            self.keep_last_workspace();
             workspace.log(&format!("Private workspace opened for session {} ({})", by.id, lock(&by.name)));
             let engine = workspace.clone();
             thread::spawn(move || engine.engine_loop());
@@ -109,18 +110,23 @@ impl Server {
 
     /// The next name no workspace has had since the server started: after a restart, sessions put
     /// back in theirs may hold some.
-    pub(super) fn fresh_name(&self, private: &BTreeMap<String, Arc<Workspace>>) -> String {
+    fn fresh_name(&self, private: &BTreeMap<String, Arc<Workspace>>) -> String {
         let ended = lock(&self.ended);
         loop {
-            let number = self.next_workspace.fetch_add(1, Ordering::Relaxed) + 1;
-            let name = format!("w{number}");
+            let name = format!("w{}", self.last_workspace.fetch_add(1, Ordering::SeqCst) + 1);
             if !private.contains_key(&name) && !ended.iter().any(|(gone, _)| *gone == name) {
-                // Kept, so that after a restart a new workspace can't take the name of one a
-                // session's bridge is about to put it back in.
-                let _ = files::write_atomic(&workspace_counter(&self.common.spec.app), number.to_string().as_bytes());
                 return name;
             }
         }
+    }
+
+    /// Keeps the number of the last new workspace, before any session is in it: after a restart a
+    /// new one can't take the name of one a session's bridge is about to put it back in. (Without
+    /// the workspaces held, which every message needs: the disk may take its time.)
+    fn keep_last_workspace(&self) {
+        let _one_at_a_time = lock(&self.counter_gate);
+        let number = self.last_workspace.load(Ordering::SeqCst);
+        let _ = files::write_atomic(&workspace_counter(&self.common.spec.app), number.to_string().as_bytes());
     }
 
     /// After its connection was lost, the bridge puts its session back where it was: in its private
