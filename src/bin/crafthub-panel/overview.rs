@@ -258,7 +258,8 @@ impl Panel {
                 th().strong.gamma_multiply(alpha),
                 room_for_text,
             );
-            paint_text(ui, pos2(text_x, rect.center().y + 10.0), &model::assistant_words(assistant), 12.0, th().muted.gamma_multiply(alpha), room_for_text);
+            let color = if assistant.unread { th().amber_text } else { th().muted };
+            paint_text(ui, pos2(text_x, rect.center().y + 10.0), &model::assistant_words(assistant), 12.0, color.gamma_multiply(alpha), room_for_text);
             if response.hovered() {
                 hovered = Some(assistant.key());
             }

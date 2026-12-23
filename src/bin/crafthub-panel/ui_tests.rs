@@ -434,6 +434,7 @@ fn sweep_screens() {
         "feedback-problem",
         "feedback-client",
         "clients-many",
+        "clients-unread",
         "rows-1",
     ];
     for scene in scenes {
@@ -916,6 +917,23 @@ fn a_check_shows_on_every_card() {
         assert_eq!(panel.said_of("PhotoCraft"), "ok", "its window was checked, at {width}");
         assert_eq!(panel.said_of("WordCraft"), "Not added to Codex yet", "at {width}");
     }
+}
+
+/// An assistant whose settings can't be read is something that needs the person, wherever the
+/// panel says what does.
+#[test]
+fn an_assistant_that_cant_be_read_needs_you() {
+    for width in [480.0, 1000.0] {
+        let panel = Driver::new("clients-unread", width, 900.0);
+        let said = |name: &String| {
+            name.contains("The settings of Claude Desktop can't be read: look at ")
+                && name.contains("claude_desktop_config.json. ")
+                && name.contains("WordCraft isn't added to Codex yet")
+        };
+        assert!(panel.names().iter().any(said), "at {width}: {:?}", panel.names());
+    }
+    let panel = Driver::with("first-run-found", 1000.0, 900.0, |panel| lock(&panel.shared).clients[0].unread = Some("settings.json".into()));
+    assert!(panel.names().iter().any(|name| name.starts_with("The settings of ") && name.contains("Set them all up")), "{:?}", panel.names());
 }
 
 /// A note that names many apps goes over several lines instead of past the window's edges.

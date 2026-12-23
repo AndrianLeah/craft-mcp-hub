@@ -27,14 +27,18 @@ pub fn sentence(text: &str) -> String {
     chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
 }
 
+/// A path with the home folder written `~`.
+pub fn from_home(path: &Path) -> String {
+    match path.strip_prefix(paths::home_dir()) {
+        Ok(rest) => format!("~{MAIN_SEPARATOR}{}", rest.display()),
+        Err(_) => path.display().to_string(),
+    }
+}
+
 /// A path with the home folder written `~`, and cut at the front, where it matters least, when it
 /// is long.
 pub fn home_as_tilde(path: &Path) -> String {
-    let home = paths::home_dir();
-    let text = match path.strip_prefix(&home) {
-        Ok(rest) => format!("~{MAIN_SEPARATOR}{}", rest.display()),
-        Err(_) => path.display().to_string(),
-    };
+    let text = from_home(path);
     const MAX: usize = 54;
     let count = text.chars().count();
     if count <= MAX {

@@ -14,13 +14,14 @@
 //! `diagnose-good`, `diagnose-live`, `files`, `files-any`, `custom-start`, `custom-chosen`,
 //! `error`, `uninstall-confirm`, `uninstall-working` and `uninstall-done`; `languages` (the menu
 //! with the languages), `clients-more` (adding an assistant), `clients-none`, `clients-gone`,
-//! `clients-many` and `clients-hidden` (assistants in other numbers), and `live` (apps with their
-//! windows, in Details, with the ··· that adds one).
+//! `clients-many` and `clients-hidden` (assistants in other numbers), `clients-unread` (one whose
+//! settings can't be read), and `live` (apps with their windows, in Details, with the ··· that adds
+//! one).
 
 use crate::app::{Panel, Tab};
 use crate::forms::{CustomForm, RootEdit};
 use crate::shared::{Busy, CheckResult, ClientRow, DiagnosisView, Failure, Link, Note, Row, Shared, Uninstalling};
-use crate::text::home_as_tilde;
+use crate::text::{from_home, home_as_tilde};
 use crate::windows::Window;
 use crate::{lang, model};
 use crafthub::config::{AppConfig, Config, LiveConfig};
@@ -507,6 +508,7 @@ pub fn shared(scene: &str) -> Shared {
             enabled: on.contains(&client.id),
             needs_restart: client.needs_restart,
             file: home_as_tilde(&client.settings_file()),
+            unread: (scene == "clients-unread" && client.id == "claude-desktop").then(|| from_home(&client.settings_file())),
         })
         .collect();
     Shared {

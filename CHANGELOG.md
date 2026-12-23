@@ -13,6 +13,7 @@
 - **A failed check leaves with what fixed it.** After *Check all* found that an app didn't answer, its card went on saying so in red for up to a minute and a half after the app was restarted, turned off or fixed.
 - **Doing a thing twice says so twice.** The note at the bottom didn't come back when it had the same words as the last one, so *Check all*, *Copy report* or *Restart* a second time looked as if it had done nothing.
 - **Check all says what it found on every app.** What it found showed only on the cards of apps in use, so with nobody using them you read *2 apps don't answer* and nothing said which. It shows on every card now, also when it is the app's window that doesn't answer, and the note names the apps.
+- **An assistant whose settings can't be read no longer stops the panel.** With one assistant enabled and its settings file broken (a comma too many after an edit by hand), the panel looked for the apps for ever, or kept showing how they were before, and said nothing. After a few seconds it shows the apps now, and says which file to look at.
 
 ## 1.2.2
 

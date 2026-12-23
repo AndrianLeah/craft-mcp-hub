@@ -143,7 +143,9 @@ impl Panel {
                         }
                     });
                 } else if now.first_run {
-                    ui.add(egui::Label::new(words(tr!("Set them all up in one go, or add them one by one below."), 13.5, theme::BAND_TEXT)).wrap());
+                    let mut said = model::unread_words(&now.overview);
+                    said.push(tr!("Set them all up in one go, or add them one by one below."));
+                    ui.add(egui::Label::new(words(said.join(" "), 13.5, theme::BAND_TEXT)).wrap());
                     ui.add_space(4.0);
                     let set_up = Flat::new(tr!("Set up everything"), Look::Ink);
                     if ui.add(set_up).on_hover_text(tr!("Add and turn on every app found")).clicked() {

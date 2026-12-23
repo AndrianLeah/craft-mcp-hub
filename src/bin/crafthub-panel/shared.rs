@@ -85,7 +85,14 @@ pub struct ClientRow {
     pub needs_restart: bool,
     /// Its settings file, with the home folder as `~`: where turning it on writes.
     pub file: String,
+    /// The same file, never cut short, when what is in it can't be read: whether it has the apps
+    /// isn't known then.
+    pub unread: Option<String>,
 }
+
+/// How many times in a row an AI client's settings can't be read before that is a problem: they
+/// can't for an instant whenever the client writes them.
+pub const PATIENCE: u32 = 3;
 
 /// How the status line starts: a tick for what is done, a dot for a problem, or for news that is
 /// neither.
@@ -150,6 +157,8 @@ pub struct Shared {
     /// Whether the apps have been looked for: until then the panel says it is looking.
     pub loaded: bool,
     pub clients: Vec<ClientRow>,
+    /// The AI clients whose settings couldn't be read the last times, and how many times in a row.
+    pub missed: HashMap<&'static str, u32>,
     /// What the last action did.
     pub note: Option<Note>,
     /// The jobs asked for and not over, the one under way first: the same one isn't asked for

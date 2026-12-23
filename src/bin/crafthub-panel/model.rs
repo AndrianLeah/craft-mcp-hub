@@ -107,9 +107,15 @@ pub struct Assistant {
     pub apps: Vec<String>,
     /// Those it is working in now.
     pub working: Vec<String>,
+    /// Its settings can't be read: whether it has the apps isn't known.
+    pub unread: bool,
 }
 
 impl Assistant {
+    fn new(client: Option<&'static str>, name: &str) -> Assistant {
+        Assistant { client, name: name.to_string(), apps: Vec::new(), working: Vec::new(), unread: false }
+    }
+
     /// What tells an assistant from the others, on the map and in the filters: its client id, or
     /// the name it gave.
     pub fn key(&self) -> String {
@@ -130,6 +136,8 @@ pub struct Overview {
     /// The apps the computer doesn't have: name and tagline.
     pub not_installed: Vec<(String, String)>,
     pub assistants: Vec<Assistant>,
+    /// The AI clients whose settings can't be read, and those settings' files.
+    pub unread: Vec<(String, String)>,
 }
 
 impl Overview {
@@ -143,7 +151,7 @@ impl Overview {
     }
 
     pub fn problems(&self) -> usize {
-        self.in_use.iter().chain(&self.not_in_use).filter(|card| card.problem.is_some()).count()
+        self.in_use.iter().chain(&self.not_in_use).filter(|card| card.problem.is_some()).count() + self.unread.len()
     }
 }
 
@@ -272,14 +280,14 @@ pub fn overview(rows: &[Row], clients: &[ClientRow]) -> Overview {
     let mut assistants: Vec<Assistant> = clients
         .iter()
         .filter(|client| client.enabled)
-        .map(|client| Assistant { client: Some(client.id), name: client.name.to_string(), apps: Vec::new(), working: Vec::new() })
+        .map(|client| Assistant { unread: client.unread.is_some(), ..Assistant::new(Some(client.id), client.name) })
         .collect();
     for card in &overview.in_use {
         for chat in &card.chats {
             let index = match assistants.iter().position(|a| a.client == chat.client && (chat.client.is_some() || a.name == chat.name)) {
                 Some(index) => index,
                 None => {
-                    assistants.push(Assistant { client: chat.client, name: chat.name.clone(), apps: Vec::new(), working: Vec::new() });
+                    assistants.push(Assistant::new(chat.client, &chat.name));
                     assistants.len() - 1
                 }
             };
@@ -292,6 +300,7 @@ pub fn overview(rows: &[Row], clients: &[ClientRow]) -> Overview {
         }
     }
     overview.assistants = assistants;
+    overview.unread = clients.iter().filter_map(|client| Some((client.name.to_string(), client.unread.clone()?))).collect();
     overview
 }
 
@@ -407,7 +416,7 @@ pub fn in_words(overview: &Overview) -> String {
             None => groups.push((problem, vec![name])),
         }
     }
-    if groups.is_empty() {
+    if groups.is_empty() && overview.unread.is_empty() {
         return if overview.chats() == 0 { tr!("Each app starts when a chat needs it, and stops when none does.") } else { tr!("Nothing needs you.") };
     }
     let phrases: Vec<String> = groups
@@ -429,7 +438,17 @@ pub fn in_words(overview: &Overview) -> String {
         })
         .collect();
     let phrases: Vec<&str> = phrases.iter().map(String::as_str).collect();
-    format!("{}.", sentence(&and_list(&phrases)))
+    let mut said = unread_words(overview);
+    if !phrases.is_empty() {
+        said.push(format!("{}.", sentence(&and_list(&phrases))));
+    }
+    said.join(" ")
+}
+
+/// A sentence for each AI client whose settings can't be read, with the file to look at.
+pub fn unread_words(overview: &Overview) -> Vec<String> {
+    let said = |(client, file): &(String, String)| tr!("The settings of {client} can't be read: look at {file}.", client = client, file = file);
+    overview.unread.iter().map(said).collect()
 }
 
 /// A card's state in a word or two.
@@ -532,6 +551,9 @@ pub fn fix_words(problem: &Problem) -> String {
 
 /// "In 4 apps", "not working now".
 pub fn assistant_words(assistant: &Assistant) -> String {
+    if assistant.unread {
+        return tr!("its settings can't be read");
+    }
     match (assistant.working.len(), assistant.apps.len()) {
         (0, 0) => tr!("not working now"),
         (0, 1) => tr!("used 1 app recently"),

@@ -3,8 +3,8 @@
 
 use crate::actions::Actions;
 use crate::jobs::{Doing, Job};
-use crate::shared::{Busy, CheckResult, ClientRow, Failure, Link, Note, Row, Shared};
-use crate::text::{and_list, apps, home_as_tilde};
+use crate::shared::{Busy, CheckResult, ClientRow, Failure, Link, Note, Row, Shared, PATIENCE};
+use crate::text::{and_list, apps, from_home, home_as_tilde};
 use crate::{lang, model};
 use crafthub::clients::{self, Snapshot};
 use crafthub::config::{self, Config};
@@ -49,10 +49,16 @@ impl Failure {
 pub fn refresh(shared: &Mutex<Shared>) {
     let hub = Hub::load();
     let registered = Snapshot::take(&hub.config);
-    // Clients rewrite their settings often: when none can be read this instant, keep what we have.
-    if registered.unreadable() {
-        return;
-    }
+    // Clients rewrite their settings often: when none can be read this instant, keep what we have,
+    // unless it has been so for a while.
+    let unread = {
+        let mut shared = lock(shared);
+        shared.missed = registered.unread().map(|client| (client.id, shared.missed.get(client.id).map_or(1, |times| times + 1))).collect();
+        if registered.unreadable() && shared.missed.values().any(|times| *times < PATIENCE) {
+            return;
+        }
+        shared.missed.iter().filter(|(_, times)| **times >= PATIENCE).map(|(id, _)| *id).collect::<Vec<_>>()
+    };
     let rows: Vec<Row> = hub
         .apps()
         .into_iter()
@@ -75,6 +81,7 @@ pub fn refresh(shared: &Mutex<Shared>) {
             enabled: enabled.contains(&client.id),
             needs_restart: client.needs_restart,
             file: home_as_tilde(&client.settings_file()),
+            unread: unread.contains(&client.id).then(|| from_home(&client.settings_file())),
         })
         .collect();
     {
@@ -626,6 +633,39 @@ mod tests {
         let state = lock(shared);
         let note = state.note.as_ref().expect("a note");
         (note.tone, note.text.clone(), note.next.clone())
+    }
+
+    /// An assistant's settings broken by hand: the panel shows the apps all the same, and which file
+    /// to look at.
+    #[test]
+    fn settings_that_cant_be_read_are_said_and_the_apps_are_shown() {
+        in_a_scratch_hub("settings_that_cant_be_read_are_said_and_the_apps_are_shown", || {
+            let home = paths::hub_home();
+            std::fs::write(home.join("config.toml"), "clients = [\"claude-code\"]\n").unwrap();
+            std::fs::create_dir_all(home.join("claude")).unwrap();
+            let settings = home.join("claude").join(".claude.json");
+            let unread = |shared: &Mutex<Shared>| {
+                refresh(shared);
+                let shared = lock(shared);
+                shared.loaded.then(|| shared.clients.iter().filter(|client| client.unread.is_some()).map(|client| client.id).collect::<Vec<_>>())
+            };
+            std::fs::write(&settings, "{").unwrap();
+            let shared = Mutex::new(Shared::default());
+            // At first it may be the assistant writing them.
+            assert_eq!((unread(&shared), unread(&shared)), (None, None));
+            assert_eq!(unread(&shared), Some(vec!["claude-code"]));
+            let said = {
+                let shared = lock(&shared);
+                assert!(!shared.rows.is_empty(), "the apps show");
+                model::in_words(&model::overview(&shared.rows, &shared.clients))
+            };
+            assert!(said.contains("The settings of Claude Code can't be read: look at ") && said.contains(".claude.json"), "{said}");
+            std::fs::write(&settings, "{}").unwrap();
+            assert_eq!(unread(&shared), Some(vec![]), "mended, it is a problem no more");
+            // Broken again while the panel is open.
+            std::fs::write(&settings, "{ \"mcpServers\": {},, }").unwrap();
+            assert_eq!((unread(&shared), unread(&shared), unread(&shared)), (Some(vec![]), Some(vec![]), Some(vec!["claude-code"])));
+        });
     }
 
     #[test]
