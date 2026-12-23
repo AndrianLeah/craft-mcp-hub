@@ -271,9 +271,7 @@ impl Client {
     }
 
     pub(super) fn send(&self, line: &str) {
-        let mut text = Vec::with_capacity(line.len() + 1);
-        text.extend_from_slice(line.as_bytes());
-        text.push(b'\n');
+        let text = rpc::framed(line);
         // A session that has stopped reading would hold everything sent its way in memory: it is
         // disconnected instead (its bridge reconnects if its client is still there).
         if let Err(TrySendError::Full(_)) = self.out.try_send(Some(Line { text, _keeps_the_server: InUse::of(&self.uses) })) {

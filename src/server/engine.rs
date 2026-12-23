@@ -426,10 +426,7 @@ impl Workspace {
     }
 
     pub(super) fn send_to_engine(&self, line: &str) -> bool {
-        let mut data = Vec::with_capacity(line.len() + 1);
-        data.extend_from_slice(line.as_bytes());
-        data.push(b'\n');
-        lock(&self.engine_in).as_ref().is_some_and(|to_engine| to_engine.send(data).is_ok())
+        lock(&self.engine_in).as_ref().is_some_and(|to_engine| to_engine.send(rpc::framed(line)).is_ok())
     }
 
     /// Gives the engine `grace` to exit, then ends it if it hasn't, and in every case what it
