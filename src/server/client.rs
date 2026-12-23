@@ -68,6 +68,14 @@ pub(super) fn session_line(reader: &mut BufReader<Incoming>, client: &Client) ->
     Some(rpc::line_text(buf))
 }
 
+/// Something a session asks its workspace's engine for, or tells it.
+pub(super) struct Request {
+    /// None: a notification.
+    pub(super) id: Option<Value>,
+    pub(super) method: String,
+    pub(super) message: Map<String, Value>,
+}
+
 /// A line on its way to a session.
 pub(super) struct Line {
     pub(super) text: Vec<u8>,
@@ -104,6 +112,13 @@ pub(super) struct Client {
     pub(super) last_work: Mutex<Option<Instant>>,
     /// It has been told that another session is working in the workspace it is in: only once.
     pub(super) told_busy: AtomicBool,
+    /// The ids of its requests that no engine has yet, nor have been answered: those that wait for
+    /// their turn, for the engine, the app or the person. Held while one goes on to an engine, so
+    /// that giving up on it finds it here or there.
+    on_hold: Mutex<Vec<Value>>,
+    /// Its calls that wait for the person to let agents use the app's window, in order. While there
+    /// are any, the person is being asked.
+    pub(super) awaiting_consent: Mutex<Vec<Request>>,
 }
 
 /// How a session stands in a workspace it worked in. Once the engine it worked in is gone, with
@@ -147,12 +162,55 @@ impl Client {
             standings: Mutex::new(HashMap::new()),
             last_work: Mutex::new(None),
             told_busy: AtomicBool::new(false),
+            on_hold: Mutex::new(Vec::new()),
+            awaiting_consent: Mutex::new(Vec::new()),
         }
     }
 
     /// Whether its AI client can put a question to the person (MCP elicitation).
     pub(super) fn can_ask_person(&self) -> bool {
-        lock(&self.capabilities).contains_key("elicitation")
+        route::declares(&lock(&self.capabilities), "elicitation")
+    }
+
+    /// Notes a request that has arrived: it is on hold until it is answered, goes on to an engine or
+    /// is given up on.
+    pub(super) fn hold(&self, id: &Value) {
+        lock(&self.on_hold).push(id.clone());
+    }
+
+    /// Whether a request is still on hold: neither answered nor given up on.
+    pub(super) fn holds(&self, id: &Value) -> bool {
+        lock(&self.on_hold).contains(id)
+    }
+
+    /// Takes a request off hold, `on` to wherever it goes. Returns whether it was on hold: one that
+    /// has been given up on goes nowhere.
+    pub(super) fn pass_on(&self, id: &Value, on: impl FnOnce()) -> bool {
+        let mut on_hold = lock(&self.on_hold);
+        let Some(at) = on_hold.iter().position(|held| held == id) else { return false };
+        on_hold.remove(at);
+        on();
+        true
+    }
+
+    /// Answers a request on hold, unless it has been given up on. Returns whether it did.
+    pub(super) fn answer(&self, id: &Value, answer: &Value) -> bool {
+        self.pass_on(id, || self.send_value(answer))
+    }
+
+    /// The session has gone: nothing it asked for and no engine has yet is wanted any more.
+    pub(super) fn drop_held(&self) {
+        lock(&self.on_hold).clear();
+    }
+
+    /// Whether a call of the session's still waits for the person.
+    pub(super) fn awaits_consent(&self) -> bool {
+        lock(&self.awaiting_consent).iter().any(|call| call.id.as_ref().is_some_and(|id| self.holds(id)))
+    }
+
+    /// Ends the connection.
+    pub(super) fn disconnect(&self) {
+        (self.hang_up)();
     }
 
     /// Notes that the session works in a workspace, on this start of its engine. One that has yet
@@ -193,7 +251,7 @@ impl Client {
         // disconnected instead (its bridge reconnects if its client is still there).
         if let Err(TrySendError::Full(_)) = self.out.try_send(Line { text, _keeps_the_server: InUse::of(&self.uses) }) {
             if !self.stalled.swap(true, Ordering::SeqCst) {
-                (self.hang_up)();
+                self.disconnect();
             }
         }
     }

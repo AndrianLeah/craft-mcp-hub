@@ -224,7 +224,7 @@ ArtCraft launcher from updating its app. So nothing of the hub runs longer than 
   requests.
 - **A session that is done** calls `app_release` (the sessions are told to, when they connect): the engine stops at once, unless another session sent it a request within the quiet time (30 minutes), in which case it keeps running for them. Sessions that never sent one don't hold it. A private workspace the session leaves empty ends at once; a live server lets go of the app, which stays open.
 - **An engine that exits while no request waits for it**, as when the app's updater closes it, starts again on the next request, not at once: started again, it would hold the app's files while the update replaces them. One that exits during a request, or as it starts, is started again after a pause that grows while it keeps failing.
-- Requests that arrive while an engine starts wait for it.
+- Requests that arrive while an engine starts wait for it, each session's in order. One that its session gives up on meanwhile is never made; one the engine already has is cancelled there, as are those of a session that disconnects.
 - **A session is told once that the engine it worked in is gone**, with the documents it had open, whatever ended it: nothing asking for it, another session letting it go or opening another library, the desktop app taking its library back, an update, a crash. Its next tool call is answered with what happened instead of running on an engine that has nothing of its own; sent again, it goes through. Sessions that never worked in the engine aren't told, nor is the one that asked for the change, nor one whose own request failed with the engine. A live server's sessions aren't either: their documents are in the open app.
 
 Set the minutes in `~/.crafthub/config.toml`, for every app or for one: `idle_stop_minutes` with
@@ -268,8 +268,8 @@ start windowless, then ask the AI to save the document and open it in the app.
   hub never changes it. The hub opens the app plainly (a window opened with a control port never
   lets agents in), and checks before each call that the window lets them in: the tool would
   otherwise do the work without a window, out of your sight. When the app keeps them out, a session
-  whose AI client can put questions to you (MCP elicitation) asks you to turn it on and goes on
-  once you have; other sessions are told what to turn on.
+  whose AI client can put questions to you (MCP elicitation) asks you to turn it on, once for all
+  the calls it is waiting with, and goes on once you have; other sessions are told what to turn on.
 - **Other apps are opened with a control port** (`--control <port>`, 7707 for DeckCraft and so on:
   `crafthub control <app> <port>` changes it), and the app's tool attaches to it. An app already
   open on that port is used as it is, so you can open it yourself, from the ArtCraft launcher for

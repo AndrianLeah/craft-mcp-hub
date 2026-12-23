@@ -97,11 +97,6 @@ pub fn listed(id: &Value) -> Option<&str> {
     id.as_str()?.strip_prefix(ENGINE_LIST_PREFIX)
 }
 
-/// The id of a question the server itself puts to a session. The engines' questions get numbers.
-pub fn ask_id(n: u64) -> String {
-    format!("hub-ask-{n}")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,7 +119,7 @@ mod tests {
         assert_eq!(hello("abc").to_string(), r#"{"hub":"hello","token":"abc","v":1}"#);
         assert_eq!(DENIED, r#"{"hub":"denied"}"#);
         assert_eq!(initialized().to_string(), r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
-        assert_eq!((ENGINE_INIT_ID, list_id("tools/list").as_str(), ask_id(3).as_str()), ("hub-init", "hub-list:tools/list", "hub-ask-3"));
+        assert_eq!((ENGINE_INIT_ID, list_id("tools/list").as_str()), ("hub-init", "hub-list:tools/list"));
     }
 
     #[test]

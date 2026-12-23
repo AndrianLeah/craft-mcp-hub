@@ -32,6 +32,9 @@ const WINDOW_GRACE: Duration = Duration::from_secs(15);
 /// How long the person may take to answer a question the server put to them.
 const PERSON_TIMEOUT: Duration = Duration::from_secs(600);
 
+/// How often the wait for their answer looks whether it is still needed.
+const PERSON_TICK: Duration = Duration::from_secs(1);
+
 /// What every session of a live server is told, after the engine's own instructions.
 pub(super) fn live_instructions(live: &LiveSpec) -> String {
     format!(
@@ -319,14 +322,15 @@ impl Server {
     }
 
     /// Asks the person, through the session's AI client, to let agents use the app's window, and
-    /// waits until they have: the app's own setting, which agents can't turn on. `Err` with what
-    /// the session is told when they don't.
+    /// waits until they have: the app's own setting, which agents can't turn on. The wait ends with
+    /// their answer, with the window letting agents in, or once no call of the session waits for it
+    /// any more. `Err` with what the session is told when they don't.
     pub(super) fn ask_to_let_agents_in(&self, client: &Client) -> Result<(), String> {
         let live = self.common.spec.live.as_ref().expect("a live server");
         let name = &live.name;
-        let id = ask_id(self.next_ask.fetch_add(1, Ordering::SeqCst) + 1);
+        let id = self.common.next_asked.fetch_add(1, Ordering::Relaxed) + 1;
         let (answered, answer) = mpsc::channel();
-        lock(&self.own_asks).insert(id.clone(), answered);
+        lock(&self.own_asks).insert(id, OwnAsk { client: client.id, answer: answered });
         self.common.log.write(&format!("Asking session {} to let agents use {name}'s window", client.id));
         let message = format!(
             "{name} doesn't let AI agents use its window, so this chat can't work in it. Only you can allow that: in {name}, \
@@ -337,11 +341,25 @@ impl Server {
             "jsonrpc": "2.0", "id": id, "method": "elicitation/create",
             "params": { "message": message, "requestedSchema": { "type": "object", "properties": {} } }
         }));
-        let reply = answer.recv_timeout(PERSON_TIMEOUT);
-        lock(&self.own_asks).remove(&id);
-        let action = reply.as_ref().ok().and_then(|reply| reply.get("result")).and_then(|result| result.get("action")).and_then(Value::as_str);
+        let deadline = Instant::now() + PERSON_TIMEOUT;
+        let reply = loop {
+            match answer.recv_timeout(PERSON_TICK) {
+                Ok(reply) => break Some(reply),
+                Err(_) if live.app_open() || !client.awaits_consent() || Instant::now() >= deadline => break None,
+                Err(_) => {}
+            }
+        };
+        if lock(&self.own_asks).remove(&id).is_some() {
+            // Nobody waits for the answer: it needn't stay on the person's screen.
+            client.send_value(&json!({
+                "jsonrpc": "2.0", "method": "notifications/cancelled",
+                "params": { "requestId": id, "reason": "The answer is no longer needed" }
+            }));
+        }
+        let action = reply.as_ref().and_then(|reply| reply.get("result")).and_then(|result| result.get("action")).and_then(Value::as_str);
         match action {
             Some("accept") => {}
+            None if live.app_open() => {}
             // Declined or dismissed.
             Some(_) => {
                 self.common.log.write(&format!("Session {}: the person didn't let agents use {name}'s window", client.id));

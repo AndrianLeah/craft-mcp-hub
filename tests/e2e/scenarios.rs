@@ -28,6 +28,8 @@ pub const ALL: &[Test] = &[
     ("a_live_server_opens_the_app_only_for_work", a_live_server_opens_the_app_only_for_work),
     ("a_live_engine_started_without_a_window_starts_again_in_it", a_live_engine_started_without_a_window_starts_again_in_it),
     ("a_live_server_asks_the_person_to_let_agents_in", a_live_server_asks_the_person_to_let_agents_in),
+    ("the_person_is_asked_once_for_all_the_calls_that_wait", the_person_is_asked_once_for_all_the_calls_that_wait),
+    ("a_client_that_cant_ask_the_person_hears_what_to_turn_on", a_client_that_cant_ask_the_person_hears_what_to_turn_on),
     ("turning_an_app_off_stops_its_server", turning_an_app_off_stops_its_server),
     ("zed_settings_keep_their_comments", zed_settings_keep_their_comments),
     ("a_server_nothing_uses_stops_and_the_next_session_starts_it", a_server_nothing_uses_stops_and_the_next_session_starts_it),
@@ -772,6 +774,68 @@ fn a_live_server_asks_the_person_to_let_agents_in() {
     let why = answer["error"]["message"].as_str().unwrap_or_default();
     assert!(why.contains("didn't let AI agents") && why.contains("Preferences › AI agents"), "{answer}");
     assert_eq!(hub.app_starts().len(), 1);
+}
+
+/// Calls sent together while the window keeps agents out wait for one answer, or for the window to
+/// let agents in, whichever comes first. Only the session that was asked can answer.
+fn the_person_is_asked_once_for_all_the_calls_that_wait() {
+    let hub = TestHub::new("the_person_is_asked_once_for_all_the_calls_that_wait");
+    let live_port = hub.add_window_app("fake");
+    hub.let_agents_in(true);
+    let mut a = hub.connect("fake-live");
+    a.initialize_with("client-a", json!({ "elicitation": {} }));
+    let mut b = hub.connect("fake-live");
+    b.initialize("client-b");
+    a.tool("echo", json!({ "text": "open" }));
+    hub.let_agents_in(false);
+    hub.wait_for_server(live_port, "the window to stop accepting agents", |status| status["live"]["appOpen"] == false);
+
+    let is_question = |message: &Value| message["method"] == "elicitation/create";
+    let first = a.request("tools/call", json!({ "name": "echo", "arguments": { "text": "first" } }));
+    let second = a.request("tools/call", json!({ "name": "echo", "arguments": { "text": "second" } }));
+    let asked = a.expect("the question to the person", is_question);
+    // What needs no app goes on meanwhile.
+    assert!(a.call("tools/list", json!({})).get("result").is_some());
+    // Another session's answer isn't the person's.
+    b.send(&json!({ "jsonrpc": "2.0", "id": asked["id"], "result": { "action": "decline" } }));
+    b.call("ping", json!({}));
+
+    // Turned on, and the question still open: the calls go on, and it is withdrawn.
+    hub.let_agents_in(true);
+    assert_eq!(content(&a.answer(&first)["result"])["window"], true);
+    assert_eq!(content(&a.answer(&second)["result"])["window"], true);
+    let withdrawn = |asked: &Value| {
+        let id = asked["id"].clone();
+        move |message: &Value| message["method"] == "notifications/cancelled" && message["params"]["requestId"] == id
+    };
+    a.expect("the question to be withdrawn", withdrawn(&asked));
+    assert!(!a.unclaimed().iter().any(is_question), "asked once");
+
+    // The person stops the only call that waits: nothing is left to ask for, nor to do later.
+    hub.let_agents_in(false);
+    hub.wait_for_server(live_port, "the window to stop accepting agents", |status| status["live"]["appOpen"] == false);
+    let call = a.request("tools/call", json!({ "name": "echo", "arguments": { "text": "given up" } }));
+    let asked = a.expect("the question to the person", is_question);
+    a.send(&json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": call } }));
+    a.expect("the question to be withdrawn", withdrawn(&asked));
+    hub.let_agents_in(true);
+    a.send(&json!({ "jsonrpc": "2.0", "id": asked["id"], "result": { "action": "accept", "content": {} } }));
+    a.tool("echo", json!({ "text": "after" }));
+    assert!(!a.unclaimed().iter().any(|message| message["id"] == call), "{:?}", a.unclaimed());
+}
+
+fn a_client_that_cant_ask_the_person_hears_what_to_turn_on() {
+    let hub = TestHub::new("a_client_that_cant_ask_the_person_hears_what_to_turn_on");
+    let live_port = hub.add_window_app("fake");
+    hub.let_agents_in(true);
+    let mut a = hub.connect("fake-live");
+    // As some clients say that they can't.
+    a.initialize_with("client-a", json!({ "elicitation": null }));
+    a.tool("echo", json!({ "text": "open" }));
+    hub.let_agents_in(false);
+    hub.wait_for_server(live_port, "the window to stop accepting agents", |status| status["live"]["appOpen"] == false);
+    let answer = a.call("tools/call", json!({ "name": "echo", "arguments": { "text": "hello" } }));
+    assert!(answer["error"]["message"].as_str().is_some_and(|why| why.contains("Preferences › AI agents")), "{answer}");
 }
 
 fn a_live_engine_started_without_a_window_starts_again_in_it() {

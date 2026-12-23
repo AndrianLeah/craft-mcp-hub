@@ -313,6 +313,16 @@ impl TestHub {
         fs::write(self.record.with_extension("mute"), "").expect("the stand-in engine can be told to hang");
     }
 
+    /// Has the engines started from now on answer `initialize` again.
+    pub fn engines_get_ready(&self) {
+        fs::remove_file(self.record.with_extension("mute")).expect("the stand-in engine can be told to answer");
+    }
+
+    /// Has the engines started from now on take a second and a half to get ready.
+    pub fn engines_start_slowly(&self) {
+        fs::write(self.record.with_extension("slow"), "").expect("the stand-in engine can be told to be slow");
+    }
+
     /// Has the servers started from now on give an engine this long to get ready.
     pub fn engines_must_be_ready_within(&self, ms: u64) {
         *lock(&self.start_deadline_ms) = Some(ms);

@@ -3,6 +3,10 @@
 
 use super::*;
 
+/// How many requests of a session may wait for their turn. With more, what it sends is read once
+/// there is room.
+const REQUEST_QUEUE: usize = 1024;
+
 /// Whether a request for a list asks for its first page.
 fn first_page(message: &Map<String, Value>) -> bool {
     message.get("params").and_then(|p| p.get("cursor")).is_none_or(Value::is_null)
@@ -45,6 +49,23 @@ impl Server {
         let Some(client) = Client::on(id, &stream, &self.uses).map(Arc::new) else { return };
         lock(&self.common.clients).push(client.clone());
 
+        // What it asks for may have to wait (for the engine, the app, the person): it is done in
+        // order by a thread of its own, started with the first of it, while this one goes on hearing
+        // what else the session says.
+        let mut worker: Option<SyncSender<Request>> = None;
+        let mut hear = |message: Map<String, Value>| {
+            let Some(request) = self.hear(&client, message) else { return };
+            let worker = worker.get_or_insert_with(|| {
+                let (requests, arriving) = mpsc::sync_channel(REQUEST_QUEUE);
+                let (server, client) = (self.clone(), client.clone());
+                thread::spawn(move || arriving.iter().for_each(|request| server.handle_request(&client, request)));
+                requests
+            });
+            if worker.send(request).is_err() {
+                client.disconnect();
+            }
+        };
+
         // Whether it has asked for anything but the status.
         let mut used = false;
         while let Some(line) = session_line(&mut reader, &client) {
@@ -57,11 +78,11 @@ impl Server {
                 in_use = Some(InUse::of(&self.uses));
             }
             match message {
-                Ok(Value::Object(message)) => self.handle_client_message(&client, message),
+                Ok(Value::Object(message)) => hear(message),
                 Ok(Value::Array(batch)) => {
                     for item in batch {
                         if let Value::Object(message) = item {
-                            self.handle_client_message(&client, message);
+                            hear(message);
                         }
                     }
                 }
@@ -78,7 +99,9 @@ impl Server {
         if client.stalled.load(Ordering::SeqCst) {
             self.common.log.write(&format!("Session {} stopped reading what it was sent: disconnected", client.id));
         }
-        // Its requests may be with any engine: it may have moved while they were under way.
+        // Nothing of it goes on to an engine from now on. Its requests may be with any: it may have
+        // moved while they were under way.
+        client.drop_held();
         for workspace in self.workspaces() {
             workspace.forget_session(&client);
         }
@@ -91,53 +114,71 @@ impl Server {
         }
     }
 
-    pub(super) fn handle_client_message(self: &Arc<Self>, client: &Arc<Client>, message: Map<String, Value>) {
+    /// Deals with what waits for nothing: the hub's own requests, answers, a request given up on, a
+    /// ping. Returns anything else, to be done in its turn; a request is on hold from now.
+    fn hear(self: &Arc<Self>, client: &Arc<Client>, message: Map<String, Value>) -> Option<Request> {
         let id = message.get("id").filter(|id| !id.is_null()).cloned();
-        let workspace = self.workspace_of(client);
         let Some(method) = message.get("method").and_then(Value::as_str).map(str::to_owned) else {
-            workspace.touch();
-            return self.take_answer(client, id.as_ref(), message);
+            self.workspace_of(client).touch();
+            self.take_answer(client, message);
+            return None;
         };
         if method.starts_with(HubMethod::PREFIX) {
             self.handle_own(client, id, &method, message.get("params"));
-            return;
+            return None;
         }
         // Only work counts as use, for the engine's idle stop: a session connecting, its requests,
         // its answers and its cancellations; not its pings nor its other notifications, which an AI
         // client may send for as long as it runs.
-        match method.as_str() {
-            "initialize" => {
-                workspace.touch();
-                return self.initialize_client(client, id, &message);
-            }
+        match (method.as_str(), &id) {
             // The engine's roots are the hub's, not any one session's.
-            INITIALIZED | "notifications/roots/list_changed" => return,
-            "notifications/cancelled" => {
-                workspace.touch();
-                let _ = self.workspaces().iter().any(|workspace| workspace.cancel(client, &message));
-                return;
+            (INITIALIZED | "notifications/roots/list_changed", _) => return None,
+            ("notifications/cancelled", _) => {
+                self.workspace_of(client).touch();
+                let wanted = message.get("params").and_then(|p| p.get("requestId"));
+                if !wanted.is_some_and(|wanted| client.pass_on(wanted, || {})) {
+                    let _ = self.workspaces().iter().any(|workspace| workspace.cancel(client, &message));
+                }
+                return None;
+            }
+            ("ping", Some(id)) => {
+                client.send_value(&rpc::result(id, json!({})));
+                return None;
+            }
+            // A client's probe for a newer MCP than the hub speaks, sent before `initialize` (Claude
+            // Code does): not knowing the method tells the client to use `initialize`. The hub
+            // answers it, as it answers `initialize`: it would otherwise wake the engine, or open a
+            // live server's app, for every client that starts.
+            ("server/discover", Some(id)) => {
+                let why = "Method not found: server/discover. This server speaks MCP through initialize.";
+                client.send_value(&rpc::error(id, rpc::NO_METHOD, why));
+                return None;
             }
             _ => {}
         }
-        let Some(id) = id else {
-            workspace.send_to_engine(&Value::Object(message).to_string());
+        if let Some(id) = &id {
+            self.workspace_of(client).touch();
+            client.hold(id);
+        }
+        Some(Request { id, method, message })
+    }
+
+    /// Does what a session asks for: answers it, or sends it on to the session's workspace's engine.
+    fn handle_request(self: &Arc<Self>, client: &Arc<Client>, request: Request) {
+        if request.method == "initialize" {
+            return self.initialize_client(client, request);
+        }
+        let workspace = self.workspace_of(client);
+        let Some(id) = &request.id else {
+            workspace.send_to_engine(&Value::Object(request.message).to_string());
             return;
         };
-        if method == "ping" {
-            client.send_value(&rpc::result(&id, json!({})));
+        // Given up on while it waited for its turn.
+        if !client.holds(id) {
             return;
         }
-        // A client's probe for a newer MCP than the hub speaks, sent before `initialize` (Claude
-        // Code does): not knowing the method tells the client to use `initialize`. The hub answers
-        // it, as it answers `initialize`: it would otherwise wake the engine, or open a live
-        // server's app, for every client that starts.
-        if method == "server/discover" {
-            client.send_value(&rpc::error(&id, rpc::NO_METHOD, "Method not found: server/discover. This server speaks MCP through initialize."));
-            return;
-        }
-        workspace.touch();
-        if method == "tools/call" {
-            let params = message.get("params");
+        if request.method == "tools/call" {
+            let params = request.message.get("params");
             let name = params.and_then(|p| p.get("name")).and_then(Value::as_str).unwrap_or("");
             let own = HubTool::parse(name).filter(|tool| tool.answered(&self.common.spec));
             // Before the first call that reaches the engine, or the app, or takes the engine to
@@ -150,24 +191,27 @@ impl Server {
                 (None, None) => None,
             };
             if let Some(answer) = answer {
-                client.send_value(&rpc::result(&id, tool_result(answer)));
+                client.answer(id, &rpc::result(id, tool_result(answer)));
                 return;
             }
         }
         if self.common.spec.live.is_some() {
-            self.forward_to_app(client, &workspace, id, message, &method);
+            self.forward_to_app(client, request);
         } else {
-            self.forward_work(client, &workspace, id, message, &method);
+            self.forward_work(client, &workspace, request);
         }
     }
 
     /// A session's answer: to a question of the server's own, or to a request an engine put to it.
-    fn take_answer(&self, client: &Arc<Client>, id: Option<&Value>, message: Map<String, Value>) {
-        let asked = id.and_then(Value::as_str).and_then(|id| lock(&self.own_asks).remove(id));
-        if let Some(waiting) = asked {
-            let _ = waiting.send(message);
+    fn take_answer(&self, client: &Arc<Client>, message: Map<String, Value>) {
+        // Only the session that was asked can answer.
+        let mut own = lock(&self.own_asks);
+        let asked = message.get("id").and_then(Value::as_u64).filter(|n| own.get(n).is_some_and(|ask| ask.client == client.id));
+        if let Some(ask) = asked.and_then(|n| own.remove(&n)) {
+            let _ = ask.answer.send(message);
             return;
         }
+        drop(own);
         // The request may be from an engine the session has since left.
         let _ = self.workspaces().iter().any(|workspace| workspace.answer_engine(client, &message));
     }
@@ -215,54 +259,73 @@ impl Server {
     }
 
     /// A live server's part: sends a session's request on, with the desktop app open for it.
-    fn forward_to_app(self: &Arc<Self>, client: &Arc<Client>, workspace: &Arc<Workspace>, id: Value, message: Map<String, Value>, method: &str) {
+    fn forward_to_app(self: &Arc<Self>, client: &Arc<Client>, request: Request) {
+        let Some(id) = &request.id else { return };
         // Lists never open the app: while it is closed, or the engine isn't running, they are
         // answered with what the engine said last time.
-        if let Some(answer) = self.answer_without_app(method, first_page(&message)) {
-            client.send_value(&rpc::result(&id, answer));
+        if let Some(answer) = self.answer_without_app(&request.method, first_page(&request.message)) {
+            client.answer(id, &rpc::result(id, answer));
             return;
         }
         // Work acts on the app: it is opened first if it isn't open. Nothing else opens it.
-        if is_work(method) {
-            if let Err(why) = self.ensure_app() {
-                // The person doesn't let agents use the window: a session whose client can put a
-                // question to them asks them to, and the call goes on once they have. Asked
-                // apart, as their answer arrives on this session's connection.
-                if self.agents_kept_out() && client.can_ask_person() {
-                    let (server, client, workspace, method) = (self.clone(), client.clone(), workspace.clone(), method.to_string());
-                    thread::spawn(move || {
-                        if let Err(why) = server.ask_to_let_agents_in(&client) {
-                            client.send_value(&rpc::error(&id, rpc::FAILED, &why));
-                            return;
-                        }
-                        server.forward_work(&client, &workspace, id, message, &method);
-                    });
-                    return;
-                }
-                client.send_value(&rpc::error(&id, rpc::FAILED, &why));
-                return;
+        if !is_work(&request.method) {
+            return self.forward_work(client, &self.shared, request);
+        }
+        // Looked at with the list held: whoever is asking the person takes from it when they answer.
+        let mut waiting = lock(&client.awaiting_consent);
+        if !waiting.is_empty() {
+            waiting.push(request);
+            return;
+        }
+        drop(waiting);
+        match self.ensure_app() {
+            Ok(_) => self.forward_work(client, &self.shared, request),
+            // The person doesn't let agents use the window: a session whose client can put a
+            // question to them asks them to, and the call goes on once they have.
+            Err(_) if self.agents_kept_out() && client.can_ask_person() => {
+                lock(&client.awaiting_consent).push(request);
+                let (server, client) = (self.clone(), client.clone());
+                thread::spawn(move || server.wait_for_consent(&client));
+            }
+            Err(why) => {
+                client.answer(id, &rpc::error(id, rpc::FAILED, &why));
             }
         }
-        self.forward_work(client, workspace, id, message, method);
+    }
+
+    /// Asks the person to let agents use the app's window, for the calls of a session that wait for
+    /// it, then sends these on, or says why not.
+    fn wait_for_consent(&self, client: &Arc<Client>) {
+        let outcome = self.ask_to_let_agents_in(client);
+        let calls = std::mem::take(&mut *lock(&client.awaiting_consent));
+        for call in calls {
+            match (&outcome, &call.id) {
+                (Err(why), Some(id)) => {
+                    client.answer(id, &rpc::error(id, rpc::FAILED, why));
+                }
+                _ => self.forward_work(client, &self.shared, call),
+            }
+        }
     }
 
     /// Sends a session's request on to its workspace's engine.
-    fn forward_work(&self, client: &Arc<Client>, workspace: &Arc<Workspace>, id: Value, message: Map<String, Value>, method: &str) {
-        if is_work(method) {
+    fn forward_work(&self, client: &Arc<Client>, workspace: &Workspace, request: Request) {
+        let Request { id: Some(id), method, message } = request else { return };
+        if is_work(&method) {
             *lock(&client.last_work) = Some(Instant::now());
             lock(&self.activity).record(Instant::now());
         }
         // Every server adds tools of its own: the workspace or library tools, or a live server's
         // app_open.
         let add_tools = method == "tools/list" && first_page(&message);
-        if workspace.forward(client, id, message, method, add_tools) {
+        if workspace.forward(client, id, message, &method, add_tools) {
             self.requests.fetch_add(1, Ordering::Relaxed);
         }
     }
 
-    pub(super) fn initialize_client(&self, client: &Arc<Client>, id: Option<Value>, message: &Map<String, Value>) {
-        let Some(id) = id else { return };
-        let params = message.get("params");
+    fn initialize_client(&self, client: &Arc<Client>, request: Request) {
+        let Some(id) = request.id else { return };
+        let params = request.message.get("params");
         if let Some(info) = params.and_then(|p| p.get("clientInfo")) {
             let field = |key: &str| info.get(key).and_then(Value::as_str).unwrap_or("");
             *lock(&client.name) = format!("{} {}", field("name"), field("version")).trim().to_string();
@@ -272,16 +335,22 @@ impl Server {
         // Wait for the engine only while it is starting (or woken from idle): when it has failed the
         // session hears at once. A live server doesn't open the desktop app for a session that
         // connects: it answers as its engine did.
-        let mut reply = if self.common.spec.live.is_some() {
-            self.live_init()
+        let answer = if self.common.spec.live.is_some() {
+            Ok(self.live_init())
         } else {
-            match self.shared.wait_ready(START_TIMEOUT) {
-                Ok(engine) => engine.init.clone().unwrap_or_default(),
-                Err(why) => {
-                    self.common.log.write(&format!("Session {} refused. {why}", client.id));
-                    client.send_value(&rpc::error(&id, rpc::FAILED, &why));
-                    return;
-                }
+            self.shared.wait_ready(START_TIMEOUT).map(|engine| engine.init.clone().unwrap_or_default())
+        };
+        // A server that is stopping leaves it unanswered: the session's bridge repeats it to the
+        // next one.
+        if self.common.stopping.load(Ordering::Relaxed) {
+            return client.disconnect();
+        }
+        let mut reply = match answer {
+            Ok(reply) => reply,
+            Err(why) => {
+                self.common.log.write(&format!("Session {} refused. {why}", client.id));
+                client.answer(&id, &rpc::error(&id, rpc::FAILED, &why));
+                return;
             }
         };
         let asked = params.and_then(|p| p.get("protocolVersion")).and_then(Value::as_str);
@@ -320,9 +389,10 @@ impl Server {
             let instructions = format!("{own}\n\n{}", notes.join("\n\n")).trim().to_string();
             reply.insert("instructions".to_string(), json!(instructions));
         }
-        client.send_value(&rpc::result(&id, Value::Object(reply)));
-        client.initialized.store(true, Ordering::Relaxed);
-        self.common.log.write(&format!("Session {} connected ({})", client.id, lock(&client.name)));
+        if client.answer(&id, &rpc::result(&id, Value::Object(reply))) {
+            client.initialized.store(true, Ordering::Relaxed);
+            self.common.log.write(&format!("Session {} connected ({})", client.id, lock(&client.name)));
+        }
     }
 
     pub(super) fn handle_own(self: &Arc<Self>, client: &Arc<Client>, id: Option<Value>, method: &str, params: Option<&Value>) {

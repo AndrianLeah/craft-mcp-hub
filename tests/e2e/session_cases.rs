@@ -20,6 +20,8 @@ pub const ALL: &[Test] = &[
     ("a_token_that_cant_be_kept_is_said_and_nothing_waits_for_it", a_token_that_cant_be_kept_is_said_and_nothing_waits_for_it),
     ("bridges_that_start_together_on_a_broken_token_file_all_connect", bridges_that_start_together_on_a_broken_token_file_all_connect),
     ("a_request_cancelled_before_a_restart_gets_no_answer", a_request_cancelled_before_a_restart_gets_no_answer),
+    ("a_request_cancelled_while_it_waits_for_the_engine_never_runs", a_request_cancelled_while_it_waits_for_the_engine_never_runs),
+    ("a_session_that_starts_as_the_server_restarts_gets_the_next_ones_answer", a_session_that_starts_as_the_server_restarts_gets_the_next_ones_answer),
     ("an_engines_answer_to_a_cancelled_request_reaches_nobody", an_engines_answer_to_a_cancelled_request_reaches_nobody),
     ("a_session_open_when_the_app_is_turned_off_doesnt_turn_it_on_again", a_session_open_when_the_app_is_turned_off_doesnt_turn_it_on_again),
     ("a_server_that_dies_while_the_app_is_on_is_started_again_by_its_session", a_server_that_dies_while_the_app_is_on_is_started_again_by_its_session),
@@ -259,6 +261,49 @@ fn a_request_cancelled_before_a_restart_gets_no_answer() {
     // An answer to it would have come before the answer to the call that worked.
     let answered: Vec<Value> = a.unclaimed().into_iter().filter(|message| message.get("id") == Some(&held)).collect();
     assert_eq!(answered, Vec::<Value>::new(), "the cancelled request was answered");
+}
+
+/// A request that arrives while the engine starts waits for it. What else its session says is heard
+/// meanwhile: a ping is answered, and the request it gives up on is never made.
+fn a_request_cancelled_while_it_waits_for_the_engine_never_runs() {
+    let hub = TestHub::new("a_request_cancelled_while_it_waits_for_the_engine_never_runs");
+    let port = hub.add_app("fake");
+    hub.stop_quiet_engines_after(0.05);
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    let mut b = hub.connect("fake");
+    b.initialize("client-b");
+    hub.wait_for_server(port, "the engine to stop", |status| status["engine"]["state"] == "idle" && status["engine"]["pid"] == 0);
+    hub.engines_start_slowly();
+
+    // Every session hears an announcement, when it is made.
+    let given_up = a.request("tools/call", json!({ "name": "announce", "arguments": { "text": "never said" } }));
+    let kept = a.request("tools/call", json!({ "name": "announce", "arguments": { "text": "said" } }));
+    assert!(a.call("ping", json!({})).get("result").is_some());
+    assert_eq!(a.unclaimed(), Vec::<Value>::new(), "the ping didn't wait for the engine");
+    cancel(&mut a, &given_up);
+    assert_eq!(content(&a.answer(&kept)["result"])["text"], "said");
+    let announced = b.expect("the announcement", |message| message["method"] == "notifications/message");
+    assert_eq!(announced["params"]["data"], "said", "{announced}");
+    assert!(a.unclaimed().iter().all(|message| message["id"] != given_up), "{:?}", a.unclaimed());
+}
+
+/// An AI client that starts while the server is being restarted, its engine still loading, is
+/// answered by the next server, not told that this one has failed.
+fn a_session_that_starts_as_the_server_restarts_gets_the_next_ones_answer() {
+    let hub = TestHub::new("a_session_that_starts_as_the_server_restarts_gets_the_next_ones_answer");
+    hub.engines_never_get_ready();
+    let port = hub.add_app("fake");
+    let mut a = hub.connect("fake");
+    let initialize = initialize_request(json!("start"), "client-a");
+    a.send(&initialize);
+    hub.wait_for_server(port, "the engine to be starting", |status| status["engine"]["state"] == "starting" && status["engine"]["pid"] != 0);
+    // Until its `initialize` has surely arrived.
+    thread::sleep(Duration::from_millis(500));
+    hub.engines_get_ready();
+    hub.run(&["restart", "fake"]);
+    let answer = a.answer(&json!("start"));
+    assert_eq!(answer["result"]["serverInfo"]["name"], "fake-engine", "{answer}");
 }
 
 /// An engine that answers a request after it was cancelled (it had finished, or ignores

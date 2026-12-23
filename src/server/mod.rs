@@ -27,7 +27,7 @@
 use crate::control::{self, Occupant};
 use crate::logger::Logger;
 use crate::paths::{inside, same_path, same_place, trim_path};
-use crate::protocol::{self, ask_id, initialized, list_id, listed, HubMethod, ENGINE_INIT_ID, INITIALIZED, MCP_VERSION, MCP_VERSIONS, ONCE, SHARED};
+use crate::protocol::{self, initialized, list_id, listed, HubMethod, ENGINE_INIT_ID, INITIALIZED, MCP_VERSION, MCP_VERSIONS, ONCE, SHARED};
 use crate::route;
 use crate::rpc::{self, clip, read_line};
 use crate::status::{ChatStatus, EngineState, EngineStatus, LiveStatus, ProgramStatus, Status, WorkspaceStatus, NO_PROGRAM};
@@ -237,13 +237,20 @@ struct Asked {
     engine_id: Value,
 }
 
+/// A question of the server's own, put to a session.
+struct OwnAsk {
+    /// The session's id.
+    client: u64,
+    answer: Sender<Map<String, Value>>,
+}
+
 /// What the server and its workspaces all use.
 struct Common {
     spec: ServerSpec,
     log: Logger,
     clients: Mutex<Vec<Arc<Client>>>,
-    /// The ids the sessions are asked the engines' requests under, never the same in two
-    /// workspaces, so a session's answer finds the one that asked.
+    /// The ids the sessions are asked the engines' requests and the server's own questions under,
+    /// never the same in two workspaces, so a session's answer finds the one that asked.
     next_asked: AtomicU64,
     stopping: AtomicBool,
     /// A live server's: what its engine answered last time.
@@ -305,8 +312,7 @@ struct Server {
     /// Held while a live server opens the desktop app, so that it is opened once.
     app_gate: Mutex<()>,
     /// The server's own questions to sessions waiting on their answer, by the id they were sent under.
-    own_asks: Mutex<HashMap<String, mpsc::Sender<Map<String, Value>>>>,
-    next_ask: AtomicU64,
+    own_asks: Mutex<HashMap<u64, OwnAsk>>,
 }
 
 /// Blocks the signals that ask a server to stop, in this thread and every thread it starts after,
@@ -390,7 +396,6 @@ pub fn run(spec: ServerSpec) -> i32 {
         started_at: timefmt::now_secs(),
         app_gate: Mutex::new(()),
         own_asks: Mutex::new(HashMap::new()),
-        next_ask: AtomicU64::new(0),
     });
 
     #[cfg(unix)]

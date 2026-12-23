@@ -35,6 +35,9 @@
 - **Opening a library in LightCraft no longer keeps your chats out.** An engine that had stopped for want of requests started again on the library it had. If you had opened that library in the desktop app meanwhile, the engine failed again and again: every new chat was without the app's tools, and the hub could take the library back the moment you closed the app. The engine starts with no library then, and the chat that worked in it is told why.
 - **An app's update is taken up once.** An engine that had been stopped and started again since its tool was updated ran the new version already, and was started again for it all the same as soon as no chat was connected, with the documents it held.
 - **A program that doesn't show the hub's token is let go after 5 seconds, whatever it does.** One that sent a byte now and then could stay connected for hours, and kept an unused server from stopping.
+- **What you stop is stopped.** A request stopped while it waited for an app to open, for its engine to start or for you to let agents in was made all the same afterwards. It isn't any more, and what a chat was still waiting for when it's closed is called off too, instead of keeping the other chats waiting.
+- **You are asked once to let agents use an app's window.** An AI that sent several calls at once had the same question put to you for each, and answering one left the others waiting for up to ten minutes. One question covers them all, and it goes away by itself when you turn the setting on, or when you stop what it was for. A client that says it can't put questions to you is told what to turn on instead.
+- **A chat opened while an app's server restarts gets its tools.** It was told that the engine wasn't ready, and stayed without the app's tools. It waits for the new server now.
 
 ## 1.2.2
 

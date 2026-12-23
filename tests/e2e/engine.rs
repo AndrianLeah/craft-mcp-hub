@@ -19,7 +19,8 @@
 //! doesn't exit when its input closes, as an engine that hangs wouldn't. With one named `mute`, it
 //! never answers `initialize`, as an engine that hangs at start. With one named `tidy`, it takes half
 //! a second once its input has closed, as an engine that saves on its way out, and then writes its
-//! process id down in a file with the extension `tidied`. With one named `silent-help`, it
+//! process id down in a file with the extension `tidied`. With one named `slow`, it takes a second
+//! and a half to answer `initialize`. With one named `silent-help`, it
 //! doesn't answer `--help` either, as a tool an antivirus holds up right after an update.
 //!
 //! A library with a file named `in-use` in it is another program's: started on it, the engine says
@@ -140,6 +141,9 @@ pub fn run(record: PathBuf) -> ExitCode {
     if record.with_extension("refuse").exists() {
         eprintln!("fake-engine: told not to start");
         return ExitCode::from(3);
+    }
+    if record.with_extension("slow").exists() {
+        thread::sleep(Duration::from_millis(1500));
     }
     let library = value_of(&args, "--library").map(str::to_string);
     if library.as_ref().is_some_and(|library| PathBuf::from(library).join("in-use").exists()) {
