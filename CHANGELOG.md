@@ -72,6 +72,7 @@
 
 ### The panel
 
+- **A clock that was wrong once doesn't stop the check for updates.** An answer noted with the clock ahead held until that time came, days or years later. It's asked for again now.
 - **The panel is light on a computer without Claude Code's settings.** With no `~/.claude.json` it looked for the `claude` program through the Claude app's folders and your PATH every two seconds, for as long as it was open. It looks every quarter of a minute now, and at once when you click *Look again*.
 - **A second click isn't a second action.** A button in the panel showed nothing until the hub had looked at every app, which can take seconds, and some stayed live while it worked: *Restart* clicked twice restarted the app twice, the second time under the chats that had just come back to it. What you click says so at once now, the same action isn't asked for twice, and every button that starts one waits for the one under way.
 - **What you type or click stays with its app.** When *Check all*, or anything else that goes through the apps, reached the one whose port you were typing, the port half typed was taken: with 78 of 7835 typed, a window said that PhotoCraft couldn't move to port 78, and a number with a digit still to correct moved it there. A port waits now while something is under way, with what is typed in it. And when an app left the list while you typed or clicked, the port or the click went to the one that took its place; it stays with the app it was for.

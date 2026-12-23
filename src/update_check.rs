@@ -75,13 +75,19 @@ fn read_cache() -> Option<Checked> {
     serde_json::from_str(&fs::read_to_string(paths::update_check_file()).ok()?).ok()
 }
 
+/// Whether an answer of then still holds: for a day. One from a time still to come was noted with the
+/// clock wrong, and would hold until then.
+fn is_fresh(checked: &Checked, now: u64) -> bool {
+    now.checked_sub(checked.at).is_some_and(|age| age < CHECK_EVERY_SECS)
+}
+
 /// A newer release, asking GitHub when the last answer is more than a day old (or always, with
 /// `now`). `Ok(None)` when this is the latest, or when the check is turned off.
 pub fn newer(now: bool) -> Result<Option<Newer>, String> {
     if disabled() {
         return Ok(None);
     }
-    let fresh = read_cache().filter(|c| !now && timefmt::now_secs().saturating_sub(c.at) < CHECK_EVERY_SECS && plain_version(&c.latest));
+    let fresh = read_cache().filter(|c| !now && is_fresh(c, timefmt::now_secs()) && plain_version(&c.latest));
     let latest = match fresh {
         Some(checked) => checked.latest,
         None => {
@@ -127,6 +133,14 @@ mod tests {
         assert_eq!(compare("0.6.0", "0.6.0"), Ordering::Equal);
         assert_eq!(compare("1.0.0-beta.1", "1.0.0"), Ordering::Less);
         assert_eq!(compare("0.5.1", "0.6.0"), Ordering::Less);
+    }
+
+    #[test]
+    fn github_is_asked_once_a_day() {
+        let now = 1_800_000_000;
+        let day = 24 * 60 * 60;
+        let fresh = |at: u64| is_fresh(&Checked { at, latest: "1.2.2".to_string() }, now);
+        assert_eq!([now, now - 60, now - day + 1, now - day, now + 60, now + day].map(fresh), [true, true, true, false, false, false]);
     }
 
     #[test]
