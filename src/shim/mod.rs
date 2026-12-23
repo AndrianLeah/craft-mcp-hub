@@ -84,6 +84,8 @@ pub fn run(app_id: &str) -> i32 {
         eprintln!("crafthub {app_id}: {why}");
         return 1;
     }
+    // Before anything is waited for: an app turned off meanwhile was on as this session began.
+    let was = On::now(&app.id);
     // A server that nothing used may be exiting just as this session arrives: then it is started
     // again (`ensure_server` waits a moment for a port such a server still holds). What can't
     // change by trying again (another program on the port, a server that doesn't start) is said
@@ -111,7 +113,7 @@ pub fn run(app_id: &str) -> i32 {
     let bridge = Arc::new(Bridge {
         app: app.id.clone(),
         port: app.port,
-        was: On::now(&app.id),
+        was,
         log,
         session: Mutex::new(Session::new(&app.id, to_server(&conn))),
         out: Mutex::new(io::stdout()),
