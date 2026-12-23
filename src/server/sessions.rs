@@ -296,7 +296,23 @@ impl Server {
     /// Asks the person to let agents use the app's window, for the calls of a session that wait for
     /// it, then sends these on, or says why not.
     fn wait_for_consent(&self, client: &Arc<Client>) {
-        let outcome = self.ask_to_let_agents_in(client);
+        let outcome = loop {
+            if let Some(outcome) = self.ask_to_let_agents_in(client) {
+                break outcome;
+            }
+            let mut waiting = lock(&client.awaiting_consent);
+            waiting.retain(|call| call.id.as_ref().is_some_and(|id| client.holds(id)));
+            if waiting.is_empty() {
+                return;
+            }
+            drop(waiting);
+            // Another call came just as the question was withdrawn: it isn't refused for those that
+            // were given up on, but has a question of its own if it still needs one.
+            match self.ensure_app() {
+                Err(_) if self.agents_kept_out() => {}
+                outcome => break outcome.map(|_| ()),
+            }
+        };
         let calls = std::mem::take(&mut *lock(&client.awaiting_consent));
         for call in calls {
             match (&outcome, &call.id) {

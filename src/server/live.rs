@@ -288,8 +288,9 @@ impl Server {
     /// Asks the person, through the session's AI client, to let agents use the app's window, and
     /// waits until they have: the app's own setting, which agents can't turn on. The wait ends with
     /// their answer, with the window letting agents in, or once no call of the session waits for it
-    /// any more. `Err` with what the session is told when they don't.
-    pub(super) fn ask_to_let_agents_in(&self, client: &Client) -> Result<(), String> {
+    /// any more: then there is nothing to say (`None`). `Err` with what the session is told when
+    /// they don't.
+    pub(super) fn ask_to_let_agents_in(&self, client: &Client) -> Option<Result<(), String>> {
         let live = self.common.spec.live.as_ref().expect("a live server");
         let name = &live.name;
         let id = self.common.next_asked.fetch_add(1, Ordering::Relaxed) + 1;
@@ -306,16 +307,22 @@ impl Server {
             "params": { "message": message, "requestedSchema": { "type": "object", "properties": {} } }
         }));
         let deadline = Instant::now() + PERSON_TIMEOUT;
+        let mut given_up = false;
         let reply = loop {
-            match answer.recv_timeout(PERSON_TICK) {
-                Ok(reply) => break Some(reply),
-                Err(_) if live.app_open() || !client.awaits_consent() || Instant::now() >= deadline => break None,
-                Err(_) => {}
+            if let Ok(reply) = answer.recv_timeout(PERSON_TICK) {
+                break Some(reply);
+            }
+            given_up = !client.awaits_consent();
+            if given_up || live.app_open() || Instant::now() >= deadline {
+                break None;
             }
         };
         if lock(&self.own_asks).remove(&id).is_some() {
             // Nobody waits for the answer: it needn't stay on the person's screen.
             client.send_value(&protocol::cancelled(&json!(id), "The answer is no longer needed"));
+        }
+        if given_up {
+            return None;
         }
         let action = reply.as_ref().and_then(|reply| reply.get("result")).and_then(|result| result.get("action")).and_then(Value::as_str);
         match action {
@@ -324,17 +331,17 @@ impl Server {
             // Declined or dismissed.
             Some(_) => {
                 self.common.log.write(&format!("Session {}: the person didn't let agents use {name}'s window", client.id));
-                return Err(format!("The person didn't let AI agents use {name}'s window. {}", crate::agent_link::consent_steps(name)));
+                return Some(Err(format!("The person didn't let AI agents use {name}'s window. {}", crate::agent_link::consent_steps(name))));
             }
             // The client couldn't ask, or the person didn't answer.
-            None => return Err(crate::agent_link::consent_steps(name)),
+            None => return Some(Err(crate::agent_link::consent_steps(name))),
         }
         // The window takes a moment to let agents in once they turned it on.
         let deadline = Instant::now() + WINDOW_GRACE;
         while !live.app_open() && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(250));
         }
-        self.ensure_app().map(|_| ())
+        Some(self.ensure_app().map(|_| ()))
     }
 
     /// `app_open`: opens the desktop app and attaches the engine to it.
