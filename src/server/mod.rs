@@ -155,8 +155,8 @@ const HELLO_LIMIT: u64 = 4096;
 const START_TIMEOUT: Duration = Duration::from_secs(25);
 
 /// How recently another session must have worked in a shared engine for a session starting to
-/// use it to be told (see `busy_notice`).
-const BUSY_WINDOW: Duration = Duration::from_secs(2 * 60);
+/// use it to be told (see `busy_notice`), and to be shown as working in the panel.
+pub const BUSY_WINDOW: Duration = Duration::from_secs(2 * 60);
 
 /// The MCP versions a session may ask for: one older than the engine's gets its own back (they
 /// are dates, so they compare as text).

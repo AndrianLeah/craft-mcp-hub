@@ -372,6 +372,7 @@ fn status(id: &str, made: &Made) -> Status {
             started_at: now.saturating_sub(made.minutes * 60),
             memory,
             programs,
+            quiet_stop: 30 * 60,
             ..EngineStatus::default()
         },
         memory: 6 << 20,

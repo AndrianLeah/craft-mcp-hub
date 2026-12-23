@@ -85,6 +85,24 @@ fn a_chat_is_named_as_its_assistant_is() {
     assert_eq!(names, ["Codex at work", "Codex at work"]);
 }
 
+/// A quiet chat counts as using its app for as long as its engine is kept up for it, which is a
+/// setting (`quiet_stop_minutes`).
+#[test]
+fn a_quiet_chat_uses_its_app_for_as_long_as_the_engine_waits_for_it() {
+    let mut shared = demo::shared("quiet");
+    let mut in_use = |quiet_stop: u64, idle: u64| {
+        let status = shared.rows.iter_mut().find(|row| row.app.id == "wordcraft").and_then(|row| row.state.status.as_mut()).expect("WordCraft runs");
+        status.engine.quiet_stop = quiet_stop;
+        status.chats[0] = crafthub::control::ChatStatus { client: "claude-code 2.1.4".to_string(), working: false, idle_for: Some(idle) };
+        status.chats.truncate(1);
+        status.workspaces.clear();
+        names(&model::overview(&shared.rows, &shared.clients).in_use).contains(&"WordCraft")
+    };
+    assert!(in_use(30 * 60, 29 * 60) && !in_use(30 * 60, 31 * 60));
+    assert!(in_use(60 * 60, 45 * 60) && !in_use(10 * 60, 11 * 60));
+    assert!(in_use(0, 10 * 60 * 60), "never stopped: as long as it is connected");
+}
+
 #[test]
 fn a_chat_that_only_connected_or_went_quiet_long_ago_uses_nothing() {
     // The quiet scene: one chat, whose last request was two hours ago.
@@ -230,7 +248,7 @@ fn the_details_find_apps_by_words_state_and_assistant() {
 fn an_engine_s_chats_are_listed_once_per_assistant_those_using_it_first() {
     let shared = demo::shared("crowded");
     let status = shared.rows.iter().find(|row| row.app.id == "figcraft").and_then(|row| row.state.status.as_ref()).expect("FigCraft runs");
-    let labels: Vec<String> = model::chat_groups(&status.chats, &shared.clients).iter().map(|group| group.label()).collect();
+    let labels: Vec<String> = model::chat_groups(&status.chats, status.engine.quiet_stop, &shared.clients).iter().map(|group| group.label()).collect();
     assert_eq!(labels, ["Claude Code ×2", "Claude Desktop ×3", "Codex", "VS Code", "Cursor"]);
 }
 

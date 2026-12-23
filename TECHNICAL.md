@@ -227,7 +227,8 @@ ArtCraft launcher from updating its app. So nothing of the hub runs longer than 
 
 Set the minutes in `~/.crafthub/config.toml`, for every app or for one: `idle_stop_minutes` with
 no session (also how long a server with nothing connected waits before it exits) and
-`quiet_stop_minutes` with sessions connected but silent. A fraction is fine; 0 never stops. A
+`quiet_stop_minutes` with sessions connected but silent (also how long the panel shows a silent
+chat as using the app). A fraction is fine; 0 never stops. A
 running server applies them when restarted:
 
 ```toml

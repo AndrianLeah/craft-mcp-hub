@@ -8,16 +8,8 @@ use crafthub::clients;
 use crafthub::control::Status;
 use crafthub::doctor::{Check, Fix, Mark, Topic};
 use crafthub::hub::{self, Origin, StateKind};
+use crafthub::server::BUSY_WINDOW;
 use std::collections::HashMap;
-
-/// A chat counts as using an app while it works in it, and for this long after its last request:
-/// as long as an engine stays up for a quiet session. A chat that only connected (some AI clients
-/// connect to every app they know) never counts.
-const RECENT_SECS: u64 = 30 * 60;
-
-/// A chat is working while it has a request under way, and for this long after its last one, as
-/// long as the hub tells another chat that this one is working.
-const WORKING_SECS: u64 = 2 * 60;
 
 #[derive(Clone, Debug)]
 pub struct Chat {
@@ -25,8 +17,7 @@ pub struct Chat {
     pub client: Option<&'static str>,
     /// The client's name to show: the hub's, or the one the session gave.
     pub name: String,
-    /// It is working now: a request under way, or one in the last [`WORKING_SECS`]. Otherwise it
-    /// used the app recently, within [`RECENT_SECS`].
+    /// It is working now ([`working_now`]). Otherwise it used the app recently ([`used_recently`]).
     pub working: bool,
 }
 
@@ -155,14 +146,17 @@ impl Overview {
     }
 }
 
-/// A chat is working now: a request under way, or one in the last [`WORKING_SECS`].
+/// A chat is working now: a request under way, or one so little ago that the hub tells another
+/// chat that this one is working.
 pub fn working_now(chat: &crafthub::control::ChatStatus) -> bool {
-    chat.working || chat.idle_for.is_some_and(|secs| secs < WORKING_SECS)
+    chat.working || chat.idle_for.is_some_and(|secs| secs < BUSY_WINDOW.as_secs())
 }
 
-/// A chat used its app recently, within [`RECENT_SECS`]; one that only connected never did.
-fn used_recently(chat: &crafthub::control::ChatStatus) -> bool {
-    chat.working || chat.idle_for.is_some_and(|secs| secs < RECENT_SECS)
+/// A chat used its app recently: for as long as its engine stays up for a quiet session, which its
+/// server says in seconds, 0 for as long as it is connected. One that only connected (some AI
+/// clients connect to every app they know) never did.
+fn used_recently(chat: &crafthub::control::ChatStatus, quiet_stop: u64) -> bool {
+    chat.working || chat.idle_for.is_some_and(|secs| quiet_stop == 0 || secs < quiet_stop)
 }
 
 /// Whose a chat is: the AI client, when it is one of these, the hub's, and the name to show for it.
@@ -173,9 +167,9 @@ fn who(chat: &crafthub::control::ChatStatus, clients: &[ClientRow]) -> (Option<&
 }
 
 /// The chats of an engine that count as using it.
-fn chats(of: &[crafthub::control::ChatStatus], clients: &[ClientRow]) -> Vec<Chat> {
+fn chats(of: &[crafthub::control::ChatStatus], quiet_stop: u64, clients: &[ClientRow]) -> Vec<Chat> {
     of.iter()
-        .filter(|chat| used_recently(chat))
+        .filter(|chat| used_recently(chat, quiet_stop))
         .map(|chat| {
             let (client, name) = who(chat, clients);
             Chat { client, name, working: working_now(chat) }
@@ -185,9 +179,9 @@ fn chats(of: &[crafthub::control::ChatStatus], clients: &[ClientRow]) -> Vec<Cha
 
 /// Every chat of an app's server, on whichever of its engines.
 fn server_chats(status: &Status, clients: &[ClientRow]) -> Vec<Chat> {
-    let mut all = chats(&status.chats, clients);
+    let mut all = chats(&status.chats, status.engine.quiet_stop, clients);
     for workspace in &status.workspaces {
-        all.extend(chats(&workspace.chats, clients));
+        all.extend(chats(&workspace.chats, status.engine.quiet_stop, clients));
     }
     all
 }
@@ -602,11 +596,11 @@ impl ChatGroup {
 
 /// An engine's chats, one line per assistant with how many chats it has, those using the app
 /// first.
-pub fn chat_groups(chats: &[crafthub::control::ChatStatus], clients: &[ClientRow]) -> Vec<ChatGroup> {
+pub fn chat_groups(chats: &[crafthub::control::ChatStatus], quiet_stop: u64, clients: &[ClientRow]) -> Vec<ChatGroup> {
     let mut groups: Vec<ChatGroup> = Vec::new();
     for chat in chats {
         let (client, name) = who(chat, clients);
-        let recent = used_recently(chat);
+        let recent = used_recently(chat, quiet_stop);
         match groups.iter_mut().find(|group| group.client == client && group.name == name) {
             Some(group) => {
                 group.recent |= recent;

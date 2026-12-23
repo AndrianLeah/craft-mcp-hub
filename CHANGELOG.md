@@ -26,6 +26,7 @@
 - **One is one.** The figures at the top read *1 apps working*, *1 chats* and *1 need you*. In a language with more forms than one and many, such as Polish or Russian, every count from two up took the same word; a language file can now give each further form.
 - **The hub's words about an app's state are in Italian too.** What *Diagnose* finds about an app's window, and what the pointer shows over a state in *Details*, came in English in the Italian panel.
 - **A custom app whose tool is gone can be removed from the panel.** When a fork was deleted, or rebuilt in another folder, its app went under *Not installed* for good, and only `crafthub remove` could take it out. *Details* still lists it, with *Remove from the hub*.
+- **An app is shown in use for as long as its engine waits.** With `quiet_stop_minutes` set to an hour, an app whose engine was still up for a silent chat went under *Ready* after half an hour all the same.
 
 ## 1.2.2
 
