@@ -282,6 +282,11 @@ impl Panel {
         self.note(ctx, now.note.as_ref());
         self.windows(ctx, &now);
         focus_ring(ctx);
+        // Uninstalling can't be taken up again where it stopped: the window waits for its end.
+        let uninstalling = lock(&self.shared).uninstalling.as_ref().is_some_and(|uninstalling| !uninstalling.finished);
+        if uninstalling && ctx.input(|input| input.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
         self.take_screenshot(ctx, self.demo || (now.loaded && !now.working()));
     }
 }

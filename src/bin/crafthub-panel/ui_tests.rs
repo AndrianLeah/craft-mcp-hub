@@ -1051,6 +1051,21 @@ fn the_keyboard_s_place_shows() {
     assert_eq!(places.len(), 12, "each Tab goes to another control");
 }
 
+/// Uninstalling can't be taken up again where it stopped, so the window doesn't close before it is
+/// done. Anything else can be asked for again.
+#[test]
+fn the_window_stays_open_until_the_hub_is_uninstalled() {
+    let closing = |scene: &str| {
+        let mut panel = Driver::new(scene, 1000.0, 900.0);
+        let mut input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, panel.size)), ..Default::default() };
+        input.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+        let asked = panel.ctx.clone().run(input, |ctx| panel.panel.draw(ctx)).viewport_output.remove(&egui::ViewportId::ROOT).expect("the window").commands;
+        !asked.contains(&egui::ViewportCommand::CancelClose)
+    };
+    assert!(!closing("uninstall-working"));
+    assert!(closing("uninstall-done") && closing("uninstall-confirm") && closing("feedback-working"));
+}
+
 /// The language menu follows the folder people put languages in, and says which file has a mistake
 /// and where.
 #[test]

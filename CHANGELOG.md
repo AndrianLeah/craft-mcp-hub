@@ -20,6 +20,7 @@
 - **A language file you add shows up at once, and says when it has a mistake.** The panel read its `lang` folder only when it opened, and left out a file with an error in it without a word. A file put there appears in the menu while the panel is open now, and a broken one is listed greyed, with the line to look at. *Another language…* opens the folder also when its path has a space in it.
 - **An assistant's menu no longer says it is working in apps it only used.** Clicking an assistant on the map named every app it had used in the last half hour as one it was working in, even with nothing going on. It says which it works in now and which it used recently.
 - **Screen readers and the keyboard get what the panel shows.** Windows were announced by names of the code's (*failure*, *app-folders*), a card by its app's name alone, and what has the keyboard's focus didn't show on cards, tabs and menus. A window is announced by its title now, a card and an assistant with their state or problem, each line of a check with what came of it, fields with what they are for; and a ring shows where the keyboard is.
+- **Closing the panel no longer stops uninstalling half-way.** Closed while it was at it, the panel could leave the hub's settings, token and logs behind with nothing left to delete them. The window stays open until it is done.
 
 ## 1.2.2
 
