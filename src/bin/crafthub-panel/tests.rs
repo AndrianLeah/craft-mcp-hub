@@ -1,4 +1,14 @@
-use super::*;
+use crate::model::Badge;
+use crate::shared::DiagnosisView;
+use crate::text::and_list;
+use crate::widgets::choice;
+use crate::worker::short_failure;
+use crate::{demo, model, theme};
+use crafthub::catalog;
+use crafthub::doctor::{Check, Fix, Mark, Topic};
+use crafthub::hub::Hub;
+use eframe::egui::{self, vec2, Pos2, Rect};
+use std::time::Duration;
 
 fn names(cards: &[model::Card]) -> Vec<&str> {
     cards.iter().map(|card| card.name.as_str()).collect()
@@ -55,9 +65,26 @@ fn the_overview_shows_who_is_using_what() {
     assert_eq!(model::headline(&overview), "3 assistants are working in 3 apps");
     // FigCraft's chats last worked minutes ago: drawn, not working.
     assert_eq!(overview.in_use[1].state, model::CardState::Idle);
-    assert_eq!(model::assistant_words(&overview.assistants[2]), "working in 1 app");
+    let codex = &overview.assistants[2];
+    assert_eq!(model::assistant_words(codex), "working in 1 app");
+    assert_eq!(model::assistant_apps(codex), "Working in SolidCraft; used PhotoCraft recently.");
+    let with = |working: &[&str]| model::Assistant { working: working.iter().map(|app| app.to_string()).collect(), ..codex.clone() };
+    assert_eq!(model::assistant_apps(&with(&[])), "Used PhotoCraft and SolidCraft recently.");
+    assert_eq!(model::assistant_apps(&with(&["PhotoCraft", "SolidCraft"])), "Working in PhotoCraft and SolidCraft.");
     assert_eq!(model::in_words(&overview), "WordCraft isn't added to Codex yet and PdfCraft isn't working.");
     assert_eq!(overview.not_installed.len(), 11);
+}
+
+/// The overview is made from what it is given and nothing else: whose a chat is comes from the
+/// assistants the worker found, not from the hub's settings, which would be read at every frame.
+#[test]
+fn a_chat_is_named_as_its_assistant_is() {
+    let mut shared = demo::shared("main");
+    shared.clients.iter_mut().find(|client| client.id == "codex").unwrap().name = "Codex at work";
+    let overview = model::overview(&shared.rows, &shared.clients);
+    let names: Vec<&str> =
+        overview.in_use.iter().flat_map(|card| &card.chats).filter(|chat| chat.client == Some("codex")).map(|chat| chat.name.as_str()).collect();
+    assert_eq!(names, ["Codex at work", "Codex at work"]);
 }
 
 #[test]
@@ -71,6 +98,7 @@ fn a_chat_that_only_connected_or_went_quiet_long_ago_uses_nothing() {
     // The assistants are there, not working.
     assert!(overview.assistants.iter().all(|a| a.apps.is_empty()));
     assert_eq!(model::assistant_words(&overview.assistants[0]), "not working now");
+    assert_eq!(model::assistant_apps(&overview.assistants[0]), "Not working in an app now.");
 
     // A chat that never asked for anything (AI clients connect to every app they know) is
     // no use either; one working now is.
@@ -204,7 +232,7 @@ fn the_details_find_apps_by_words_state_and_assistant() {
 fn an_engine_s_chats_are_listed_once_per_assistant_those_using_it_first() {
     let shared = demo::shared("crowded");
     let status = shared.rows.iter().find(|row| row.app.id == "figcraft").and_then(|row| row.state.status.as_ref()).expect("FigCraft runs");
-    let labels: Vec<String> = overview::chat_groups(&status.chats).iter().map(|group| group.label()).collect();
+    let labels: Vec<String> = model::chat_groups(&status.chats, &shared.clients).iter().map(|group| group.label()).collect();
     assert_eq!(labels, ["Claude Code ×2", "Claude Desktop ×3", "Codex", "VS Code", "Cursor"]);
 }
 
@@ -279,4 +307,64 @@ fn a_window_is_called_by_its_apps_own_name() {
         assert_eq!(model::name_in_details(&live), format!("{name} · in its window"));
         assert_eq!(model::name_in_details(&hub.app("studio").expect("the app")), name);
     }
+}
+
+/// The diagnosis a scene shows, changed by `change`, and what it comes to.
+fn verdict(scene: &str, change: impl FnOnce(&mut DiagnosisView)) -> model::Verdict {
+    let mut view = demo::shared(scene).diagnosis.expect("the scene has a diagnosis open");
+    change(&mut view);
+    model::verdict(&view)
+}
+
+#[test]
+fn a_diagnosis_says_what_is_wrong_and_what_puts_it_right() {
+    let said = verdict("diagnose-problem", |_| {});
+    assert_eq!((said.badge, said.title.as_str(), said.about.as_str(), said.to_fix), (Badge::Problem, "VectorCraft doesn't answer", "One thing to fix.", 1));
+    assert_eq!(said.advice, "Move VectorCraft to a free port and it starts by itself. Chats open while it wasn't working can't reach it: start a new chat.");
+
+    // Missing from an assistant needs the person, and no more: amber, with nothing about its chats.
+    let said = verdict("diagnose-client", |_| {});
+    assert_eq!((said.badge, said.title.as_str()), (Badge::Notice, "WordCraft is missing from an assistant"));
+    assert_eq!(said.advice, "Add it to every assistant that is on.");
+    // From two of them: two things to fix, and the advice said once.
+    let said = verdict("diagnose-client", |view| {
+        let missing = view.checks.last().expect("its checks").clone();
+        view.checks.push(Check { name: "Cursor".to_string(), ..missing });
+    });
+    assert_eq!((said.about.as_str(), said.to_fix, said.advice.as_str()), ("2 things to fix.", 2, "Add it to every assistant that is on."));
+
+    // Older settings are amber too, until something fails with them.
+    let older = |view: &mut DiagnosisView| {
+        view.checks.push(Check { topic: Topic::Settings, name: "Settings".into(), mark: Mark::Warn, found: "changed since".into(), fix: Some(Fix::Restart) })
+    };
+    let said = verdict("diagnose-good", older);
+    assert_eq!((said.badge, said.title.as_str()), (Badge::Notice, "PhotoCraft runs with old settings"));
+    assert_eq!(said.advice, "Restart it to apply the current settings.");
+    let said = verdict("diagnose-good", |view| {
+        let engine = view.checks.iter_mut().find(|check| check.topic == Topic::Engine).expect("the engine's check");
+        (engine.mark, engine.fix) = (Mark::Fail, Some(Fix::Restart));
+        older(view);
+    });
+    assert_eq!((said.badge, said.title.as_str()), (Badge::Problem, "PhotoCraft doesn't answer"));
+
+    let said = verdict("diagnose-good", |view| view.checks[0].mark = Mark::Fail);
+    assert_eq!((said.badge, said.title.as_str()), (Badge::Problem, "PhotoCraft can't be found"));
+    assert_eq!(said.advice, "Install or update PhotoCraft with the ArtCraft launcher.");
+}
+
+#[test]
+fn a_diagnosis_with_nothing_wrong_says_how_the_app_is() {
+    let says = |scene: &str, change: fn(&mut DiagnosisView)| {
+        let said = verdict(scene, change);
+        assert_eq!((said.to_fix, said.advice.as_str()), (0, ""), "{}", said.title);
+        (said.badge, said.title)
+    };
+    assert_eq!(says("diagnose-checking", |_| {}), (Badge::Working, "Checking PhotoCraft…".to_string()));
+    // What it has found so far waits for the rest.
+    assert_eq!(says("diagnose-problem", |view| view.report = None), (Badge::Working, "Checking VectorCraft…".to_string()));
+    assert_eq!(says("diagnose-good", |_| {}), (Badge::Good, "PhotoCraft is working".to_string()));
+    let stopped = |view: &mut DiagnosisView| view.checks.retain(|check| check.topic != Topic::Server);
+    assert_eq!(says("diagnose-good", stopped), (Badge::Good, "PhotoCraft is ready".to_string()));
+    // An app that is off isn't in the assistants, as it should be.
+    assert_eq!(says("diagnose-off", |_| {}), (Badge::Off, "LightCraft is off".to_string()));
 }

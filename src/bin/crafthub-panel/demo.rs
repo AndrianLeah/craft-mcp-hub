@@ -1,7 +1,42 @@
-use super::*;
+//! Made-up apps for pictures of the panel: `CRAFTHUB_PANEL_DEMO=<scene>` fills it with them instead
+//! of this computer's. Nothing is run and nothing is saved meanwhile. `CRAFTHUB_PANEL_THEME=light`
+//! or `dark` draws it in that theme.
+//!
+//! The scenes: `main` (a busy afternoon, with the update notice), `readme` (the same without it,
+//! whose version numbers would soon be out of date), `quiet` (nobody using the apps), `many`
+//! (thirteen apps in use by five assistants, one window failing), `details`
+//! (the Details tab), `menu` (the hub's ··· open), `assistant` (an assistant's menu, its lines
+//! standing out), `app-menu` (an app's ··· in Details), `absent` (the apps that aren't installed,
+//! unfolded), `rows-1` and `rows-2` (more states an app can be in), `first-run-looking`,
+//! `first-run-none` and `first-run-found`, `feedback-working`, `feedback-done`, `feedback-client`,
+//! `feedback-checked`, `feedback-problem` and `feedback-copied` (what the hub is doing, and the
+//! note after an action), and the windows: `diagnose-checking`, `diagnose-problem`,
+//! `diagnose-good`, `diagnose-live`, `files`, `files-any`, `custom-start`, `custom-chosen`,
+//! `custom-refused` (back with the reason it couldn't be added),
+//! `error`, `uninstall-planning`, `uninstall-confirm`, `uninstall-working` and `uninstall-done`; `languages` (the menu
+//! with the languages), `clients-more` (adding an assistant), `clients-none`, `clients-gone`,
+//! `clients-many` and `clients-hidden` (assistants in other numbers), `clients-unread` (one whose
+//! settings can't be read), and `live` (apps with their windows, in Details, with the ··· that adds
+//! one).
+
+use crate::app::{Panel, Tab};
+use crate::forms::{CustomForm, RootEdit};
+use crate::shared::{Busy, CheckResult, ClientRow, DiagnosisView, Failure, Link, Note, Removal, Row, Shared, Uninstalling};
+use crate::text::{from_home, home_as_tilde};
+use crate::windows::Window;
+use crate::{lang, model};
 use crafthub::config::{AppConfig, Config, LiveConfig};
 use crafthub::control::Status;
+use crafthub::doctor::{Check, Fix, Mark, Topic};
+use crafthub::hub::{self, AppState, Hub, StateKind};
 use crafthub::profiles::Start;
+use crafthub::sync::lock;
+use crafthub::uninstall;
+use crafthub::update_check::{self, Newer};
+use crafthub::{catalog, clients};
+use eframe::egui;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 /// An app as a scene has it.
 #[derive(Clone, Copy)]
@@ -15,7 +50,6 @@ struct Made {
     /// Give it folders even though its profile has none.
     confinable: bool,
     kind: StateKind,
-    detail: &'static str,
     tip: &'static str,
     sessions: usize,
     library: Option<&'static str>,
@@ -46,7 +80,6 @@ const APP: Made = Made {
     roots: None,
     confinable: false,
     kind: StateKind::On,
-    detail: "",
     tip: "",
     sessions: 0,
     library: None,
@@ -72,22 +105,15 @@ const PICTURES: Option<&[&str]> = Some(&["C:\\Users\\Public\\Pictures"]);
 const DOCUMENTS: Option<&[&str]> = Some(&["C:\\Users\\Public\\Documents"]);
 const DESKTOP: Option<&[&str]> = Some(&["C:\\Users\\Public\\Desktop\\Designs"]);
 const MUSIC: Option<&[&str]> = Some(&["C:\\Users\\Public\\Music"]);
-const NEW: Made = Made { kind: StateKind::New, detail: "installed, not added yet", ..APP };
+const NEW: Made = Made { kind: StateKind::New, ..APP };
 
 /// Two apps uninstalled after they were added: one no AI client has any more, one Claude
 /// Desktop still has.
 const UNINSTALLED: &[Made] = &[
     Made { id: "photocraft", port: 7801, roots: PICTURES, sessions: 1, chats: &[(CLAUDE_CODE, true, 0)], activity: "busy", minutes: 12, ..APP },
     Made { id: "vectorcraft", port: 7802, kind: StateKind::Off, ..APP },
-    Made { id: "cadcraft", port: 7816, kind: StateKind::NotInstalled, detail: "its command-line tool is gone", ..APP },
-    Made {
-        id: "texturecraft",
-        port: 7817,
-        kind: StateKind::NotInstalled,
-        detail: "its command-line tool is gone, but it is still in Claude Desktop: `crafthub off texturecraft` takes it out",
-        left_in: &["Claude Desktop"],
-        ..APP
-    },
+    Made { id: "cadcraft", port: 7816, kind: StateKind::NotInstalled, ..APP },
+    Made { id: "texturecraft", port: 7817, kind: StateKind::NotInstalled, left_in: &["Claude Desktop"], ..APP },
 ];
 
 /// A busy afternoon: three assistants in four apps, one app that failed and one that isn't in
@@ -180,7 +206,6 @@ const MANY: &[Made] = &[
     Made { id: "cadcraft", port: 7815, kind: StateKind::Off, ..APP },
 ];
 
-/// The same apps with nobody using them.
 /// One engine that many chats connected to, most of them only connected, as AI clients connect
 /// to every app they know: their names must keep to their column.
 const CROWDED: &[Made] = &[
@@ -206,6 +231,7 @@ const CROWDED: &[Made] = &[
     Made { id: "wordcraft", port: 7806, roots: DOCUMENTS, sessions: 1, chats: &[(CLAUDE_DESKTOP, false, 7200)], ..APP },
 ];
 
+/// A few apps with nobody using them.
 const QUIET: &[Made] = &[
     Made { id: "photocraft", port: 7801, roots: PICTURES, kind: StateKind::Ready, ..APP },
     Made { id: "figcraft", port: 7805, roots: DESKTOP, kind: StateKind::Ready, ..APP },
@@ -215,29 +241,21 @@ const QUIET: &[Made] = &[
 ];
 
 const ROWS_1: &[Made] = &[
-    Made { id: "photocraft", port: 7801, roots: PICTURES, detail: "2 sessions", sessions: 2, check: Some((true, "24 tools, 180 ms")), ..APP },
-    Made { id: "vectorcraft", port: 7802, roots: DOCUMENTS, detail: "no sessions", check: Some((false, "no answer in 10 s")), ..APP },
-    Made { id: "pdfcraft", port: 7804, roots: DOCUMENTS, kind: StateKind::Ready, detail: "starts with the next session", ..APP },
-    Made { id: "wordcraft", port: 7806, roots: DOCUMENTS, kind: StateKind::Starting, detail: "the engine is getting ready", ..APP },
+    Made { id: "photocraft", port: 7801, roots: PICTURES, sessions: 2, check: Some((true, "24 tools, 180 ms")), ..APP },
+    Made { id: "vectorcraft", port: 7802, roots: DOCUMENTS, check: Some((false, "no answer in 10 s")), ..APP },
+    Made { id: "pdfcraft", port: 7804, roots: DOCUMENTS, kind: StateKind::Ready, ..APP },
+    Made { id: "wordcraft", port: 7806, roots: DOCUMENTS, kind: StateKind::Starting, ..APP },
     Made { id: "figcraft", port: 7805, roots: DESKTOP, kind: StateKind::Error, tip: "The engine exits at once: see Diagnose.", ..APP },
     Made { id: "lightcraft", port: 7803, kind: StateKind::PortBusy, tip: "Port 7803 is used by another program.", free_port: Some(7811), ..APP },
 ];
 
 const ROWS_2: &[Made] = &[
-    Made { id: "gridcraft", port: 7808, detail: "no sessions", stale: true, ..APP },
-    Made { id: "deckcraft", port: 7807, roots: DOCUMENTS, detail: "no sessions", missing_from: &["Codex"], ..APP },
-    Made {
-        id: "lightcraft",
-        alias: Some("lightcraft-holidays"),
-        port: 7803,
-        detail: "1 session",
-        sessions: 1,
-        library: Some("D:\\Photos\\Holidays 2026"),
-        ..APP
-    },
+    Made { id: "gridcraft", port: 7808, stale: true, ..APP },
+    Made { id: "deckcraft", port: 7807, roots: DOCUMENTS, missing_from: &["Codex"], ..APP },
+    Made { id: "lightcraft", alias: Some("lightcraft-holidays"), port: 7803, sessions: 1, library: Some("D:\\Photos\\Holidays 2026"), ..APP },
     Made { id: "designcraft", port: 7809, roots: Some(&[]), confinable: true, kind: StateKind::Off, ..APP },
     Made { id: "soundcraft", port: 7810, roots: MUSIC, confinable: true, kind: StateKind::Off, ..APP },
-    Made { id: "photocraft", alias: Some("photocraft-menu"), port: 7801, roots: PICTURES, detail: "2 sessions", sessions: 2, ..APP },
+    Made { id: "photocraft", alias: Some("photocraft-menu"), port: 7801, roots: PICTURES, sessions: 2, ..APP },
 ];
 
 const LIVE: &[Made] = &[
@@ -394,7 +412,6 @@ fn rows(made: &[Made], absent: &[&str]) -> Vec<Row> {
                 app.id = alias.to_string();
             }
             let mut state = state(made.kind);
-            state.detail = made.detail.to_string();
             state.tip = made.tip.to_string();
             state.library = made.library.map(str::to_string);
             state.stale = made.stale;
@@ -422,7 +439,7 @@ fn rows(made: &[Made], absent: &[&str]) -> Vec<Row> {
 }
 
 /// The panel as the scene shows it.
-pub(super) fn shared(scene: &str) -> Shared {
+pub fn shared(scene: &str) -> Shared {
     let (made, absent): (&[Made], &[&str]) = match scene {
         "rows-1" => (ROWS_1, &[]),
         "rows-2" => (ROWS_2, ABSENT),
@@ -490,6 +507,7 @@ pub(super) fn shared(scene: &str) -> Shared {
             enabled: on.contains(&client.id),
             needs_restart: client.needs_restart,
             file: home_as_tilde(&client.settings_file()),
+            unread: (scene == "clients-unread" && client.id == "claude-desktop").then(|| from_home(&client.settings_file())),
         })
         .collect();
     Shared {
@@ -509,7 +527,9 @@ pub(super) fn shared(scene: &str) -> Shared {
             ),
             app: Some("photocraft".to_string()),
             fix: Some((tr!("Use port {port} and turn on", port = 7811), 7811)),
+            job: None,
         }),
+        removal: removal(scene),
         uninstalling: uninstalling(scene),
         newer: newer.then(|| Newer { version: "0.7.0".to_string(), url: update_check::RELEASES_URL.to_string() }),
         ..Shared::default()
@@ -595,6 +615,16 @@ fn diagnosis(scene: &str) -> Option<DiagnosisView> {
     }
 }
 
+/// What uninstalling would do, as a scene has it.
+fn removal(scene: &str) -> Option<Removal> {
+    let summary = match scene {
+        "uninstall-planning" => return None,
+        "uninstall-nothing" => uninstall::Summary { apps: 0, clients: Vec::new(), programs: false, data: false },
+        _ => uninstall::Summary { apps: 4, clients: vec!["Claude Code", "Claude Desktop", "Codex"], programs: true, data: true },
+    };
+    Some(Removal { summary, steps: Vec::new() })
+}
+
 /// Uninstalling as a scene shows it: under way, or done.
 fn uninstalling(scene: &str) -> Option<Uninstalling> {
     use uninstall::Stage;
@@ -613,7 +643,7 @@ fn uninstalling(scene: &str) -> Option<Uninstalling> {
 }
 
 /// What the scene has open: a row's ⋯ menu, the apps that aren't installed, a window.
-pub(super) fn arrange(panel: &mut Panel, ctx: &egui::Context, scene: &str) {
+pub fn arrange(panel: &mut Panel, ctx: &egui::Context, scene: &str) {
     match scene {
         "rows-2" => {
             panel.tab = Tab::Details;
@@ -637,12 +667,11 @@ pub(super) fn arrange(panel: &mut Panel, ctx: &egui::Context, scene: &str) {
             ctx.memory_mut(|memory| memory.open_popup(egui::Id::new(("more", "photocraft"))));
         }
         "assistant" => {
-            panel.focus = Some("claude-code".to_string());
             ctx.memory_mut(|memory| memory.open_popup(egui::Id::new(("assistant", "claude-code")).with("menu")));
         }
         "clients-more" | "clients-none" | "clients-hidden" => ctx.memory_mut(|memory| memory.open_popup(egui::Id::new("add an assistant"))),
         "files" => {
-            panel.root_edit = Some(RootEdit {
+            panel.window = Some(Window::Files(RootEdit {
                 id: "photocraft".to_string(),
                 name: "PhotoCraft".to_string(),
                 folders: vec!["C:\\Users\\Public\\Pictures".to_string(), "D:\\Photos\\Edits".to_string()],
@@ -652,10 +681,10 @@ pub(super) fn arrange(panel: &mut Panel, ctx: &egui::Context, scene: &str) {
                 every_drive: true,
                 save: "D:\\Photos\\Edits".to_string(),
                 running: true,
-            })
+            }))
         }
         "files-any" => {
-            panel.root_edit = Some(RootEdit {
+            panel.window = Some(Window::Files(RootEdit {
                 id: "photocraft".to_string(),
                 name: "PhotoCraft".to_string(),
                 folders: Vec::new(),
@@ -665,7 +694,7 @@ pub(super) fn arrange(panel: &mut Panel, ctx: &egui::Context, scene: &str) {
                 every_drive: true,
                 save: "C:\\".to_string(),
                 running: true,
-            })
+            }))
         }
         "app-folders" => {
             let folders = vec!["D:\\Portable\\ArtCraft".to_string(), "E:\\Apps".to_string()];
@@ -673,24 +702,27 @@ pub(super) fn arrange(panel: &mut Panel, ctx: &egui::Context, scene: &str) {
             panel.open_app_folders();
         }
         "app-folders-none" => panel.open_app_folders(),
-        "custom-start" => panel.custom = Some(CustomForm::default()),
-        "custom-chosen" => {
-            panel.custom = Some(CustomForm {
+        "custom-start" => panel.window = Some(Window::Custom(CustomForm::default())),
+        "custom-chosen" | "custom-refused" => {
+            if scene == "custom-refused" {
+                panel.refused = Some(Failure {
+                    title: tr!("{name} couldn't be added.", name = "chromaforge").trim_end_matches('.').to_string(),
+                    text: "`C:\\Tools\\Chromaforge\\chromaforge-cli.exe` has no `mcp` command, so the hub can't run it.".to_string(),
+                    app: None,
+                    fix: None,
+                    job: None,
+                });
+            }
+            panel.window = Some(Window::Custom(CustomForm {
                 cli: "C:\\Tools\\Chromaforge\\chromaforge-cli.exe".to_string(),
                 id: "chromaforge".to_string(),
                 name: "Chromaforge".to_string(),
                 recognized: Arc::new(Mutex::new(Some(true))),
                 ..CustomForm::default()
-            })
+            }))
         }
-        "uninstall-confirm" => {
-            let summary = uninstall::Summary { apps: 4, clients: vec!["Claude Code", "Claude Desktop", "Codex"], programs: true, data: true };
-            panel.uninstall = Some((summary, Vec::new()));
-        }
-        "uninstall-nothing" => {
-            let summary = uninstall::Summary { apps: 0, clients: Vec::new(), programs: false, data: false };
-            panel.uninstall = Some((summary, Vec::new()));
-        }
+        "uninstall-confirm" => panel.window = Some(Window::Uninstall),
+        "uninstall-planning" | "uninstall-nothing" => panel.window = Some(Window::Uninstall),
         _ => {}
     }
 }

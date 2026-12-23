@@ -13,7 +13,7 @@ pub(super) fn unknown(id: &str) -> String {
     format!("`{id}` is not an app the hub knows. `crafthub list` shows them; a custom build is added with `crafthub add {id} --cli <path>`.")
 }
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub struct AddOptions {
     /// The command-line tool of a custom app (or of a catalog app installed somewhere unusual).
     pub cli: Option<String>,

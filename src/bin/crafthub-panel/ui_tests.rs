@@ -3,10 +3,24 @@
 //! Each window and menu is a group there, so it can be checked on its own. Nothing here runs
 //! the hub: what the panel asks for is a job, caught by the test.
 
-use super::*;
+use crate::app::{Panel, Tab};
+use crate::forms::CustomForm;
+use crate::jobs::Job;
+use crate::note::NOTE_LASTS;
+use crate::shared::{CheckResult, Failure, Link, Note};
 use crate::testing::{isolate, Folder};
-use egui::accesskit::{Action, Node, NodeId, Role, Toggled};
+use crate::widgets::style_panel;
+use crate::windows::Window;
+use crate::{lang, model};
+use crafthub::hub::Origin;
+use crafthub::sync::lock;
+use crafthub::update_check;
+use eframe::egui::accesskit::{Action, Node, NodeId, Role, Toggled};
+use eframe::egui::{self, pos2, vec2, Pos2, Rect};
 use std::collections::HashMap;
+use std::path::Path;
+use std::sync::mpsc::Receiver;
+use std::time::Instant;
 
 /// The panel of a demo scene, driven frame by frame.
 struct Driver {
@@ -21,6 +35,8 @@ struct Driver {
     cursor: egui::CursorIcon,
     /// The web pages it opened.
     opened: Vec<String>,
+    /// How long it can wait to be drawn again, when nothing happens.
+    waits: std::time::Duration,
 }
 
 impl Driver {
@@ -35,8 +51,17 @@ impl Driver {
         style_panel(&ctx, Some("light"));
         let (mut panel, jobs) = Panel::with(&ctx, Some(scene));
         change(&mut panel);
-        let mut driver =
-            Driver { ctx, panel, jobs, size: vec2(width, height), nodes: Vec::new(), copied: None, cursor: egui::CursorIcon::Default, opened: Vec::new() };
+        let mut driver = Driver {
+            ctx,
+            panel,
+            jobs,
+            size: vec2(width, height),
+            nodes: Vec::new(),
+            copied: None,
+            cursor: egui::CursorIcon::Default,
+            opened: Vec::new(),
+            waits: std::time::Duration::MAX,
+        };
         driver.settle();
         driver
     }
@@ -55,10 +80,22 @@ impl Driver {
     }
 
     fn frame(&mut self, events: Vec<egui::Event>) {
-        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)), events, ..Default::default() };
+        self.frame_with(egui::RawInput { events, ..Default::default() });
+    }
+
+    /// Drops these files and folders on the panel, as from the system's file manager.
+    fn drop_paths(&mut self, paths: &[&std::path::Path]) {
+        let dropped_files = paths.iter().map(|path| egui::DroppedFile { path: Some(path.to_path_buf()), ..Default::default() }).collect();
+        self.frame_with(egui::RawInput { dropped_files, ..Default::default() });
+        self.settle();
+    }
+
+    fn frame_with(&mut self, input: egui::RawInput) {
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)), ..input };
         let panel = &mut self.panel;
         let output = self.ctx.run(input, |ctx| panel.draw(ctx));
         self.cursor = output.platform_output.cursor_icon;
+        self.waits = output.viewport_output.values().map(|viewport| viewport.repaint_delay).min().unwrap_or(std::time::Duration::MAX);
         for command in output.platform_output.commands {
             match command {
                 egui::OutputCommand::CopyText(text) => self.copied = Some(text),
@@ -85,11 +122,16 @@ impl Driver {
     }
 
     fn click_at(&mut self, at: Pos2) {
-        let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
         self.frame(vec![egui::Event::PointerMoved(at)]);
+        self.press(at);
+        self.settle();
+    }
+
+    /// The mouse button down and up at this point.
+    fn press(&mut self, at: Pos2) {
+        let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
         self.frame(vec![button(true)]);
         self.frame(vec![button(false)]);
-        self.settle();
     }
 
     /// Clicks the top-most widget of this role named `name`, scrolled into view first.
@@ -162,8 +204,9 @@ impl Driver {
         self.type_text(text);
     }
 
+    /// What a control is found by: its name, or what is written in it for a field.
     fn name(node: &Node) -> Option<&str> {
-        node.label().or(node.value())
+        node.label().filter(|_| node.role() != Role::TextInput).or(node.value())
     }
 
     fn all(&self, role: Role, name: &str) -> Vec<egui::accesskit::Rect> {
@@ -204,9 +247,15 @@ impl Driver {
         self.nodes.iter().filter_map(|(_, node)| Driver::name(node).map(str::to_string)).collect()
     }
 
-    /// What the panel asked for since the last call, as the jobs read.
+    /// What the panel asked for since the last call, as the jobs read. They are over then, as if
+    /// the worker had done them: what waited for them is free again.
     fn jobs(&mut self) -> Vec<String> {
-        self.jobs.try_iter().map(|job| format!("{job:?}")).collect()
+        let asked: Vec<Job> = self.jobs.try_iter().collect();
+        for job in &asked {
+            lock(&self.panel.shared).over(job);
+        }
+        self.settle();
+        asked.iter().map(|job| format!("{job:?}")).collect()
     }
 
     /// The apps the Details list, by the names on their rows, from the top.
@@ -221,6 +270,17 @@ impl Driver {
             .collect();
         rows.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
         rows.into_iter().map(|(_, name)| name).collect()
+    }
+
+    /// What a screen reader says of the control named `name` after its name.
+    fn said_of(&self, name: &str) -> &str {
+        self.node(Role::Button, name).description().unwrap_or("")
+    }
+
+    /// The middle of the Details' search: the text field at the top; the ports' fields come after it.
+    fn search(&self) -> Pos2 {
+        let fields = self.nodes.iter().map(|(_, node)| node).filter(|node| node.role() == Role::TextInput).filter_map(|node| node.bounds());
+        middle(fields.min_by(|a, b| a.y0.partial_cmp(&b.y0).unwrap_or(std::cmp::Ordering::Equal)).expect("the search"))
     }
 
     /// The windows (dialogs) or menus open, each with the widgets in it.
@@ -378,6 +438,7 @@ fn sweep_screens() {
         "feedback-problem",
         "feedback-client",
         "clients-many",
+        "clients-unread",
         "rows-1",
     ];
     for scene in scenes {
@@ -395,30 +456,34 @@ fn sweep_screens() {
     }
 }
 
+/// The scenes with a window open.
+const WINDOWS: [&str; 19] = [
+    "files",
+    "files-any",
+    "custom-start",
+    "custom-chosen",
+    "custom-refused",
+    "uninstall-planning",
+    "uninstall-confirm",
+    "uninstall-working",
+    "uninstall-done",
+    "error",
+    "diagnose-checking",
+    "diagnose-problem",
+    "diagnose-live",
+    "diagnose-good",
+    "diagnose-client",
+    "diagnose-off",
+    "uninstall-nothing",
+    "app-folders",
+    "app-folders-none",
+];
+
 /// Every window, and every menu, at every width and down to the lowest window: it fits in the
 /// window, nothing in it covers anything else, and once it has found its size it keeps it.
 fn sweep_windows_and_menus() {
-    let windows = [
-        "files",
-        "files-any",
-        "custom-start",
-        "custom-chosen",
-        "uninstall-confirm",
-        "uninstall-working",
-        "uninstall-done",
-        "error",
-        "diagnose-checking",
-        "diagnose-problem",
-        "diagnose-live",
-        "diagnose-good",
-        "diagnose-client",
-        "diagnose-off",
-        "uninstall-nothing",
-        "app-folders",
-        "app-folders-none",
-    ];
     let menus = ["menu", "app-menu", "assistant", "clients-more", "clients-none", "clients-hidden", "details-states", "details-assistants"];
-    for (scene, role) in windows.iter().map(|scene| (scene, Role::Dialog)).chain(menus.iter().map(|scene| (scene, Role::Menu))) {
+    for (scene, role) in WINDOWS.iter().map(|scene| (scene, Role::Dialog)).chain(menus.iter().map(|scene| (scene, Role::Menu))) {
         for width in [480.0, 640.0, 1000.0] {
             for height in [320.0, 800.0] {
                 let mut panel = Driver::new(scene, width, height);
@@ -492,9 +557,10 @@ fn a_card_opens_its_app_in_the_details_even_when_the_filters_hid_it() {
 fn a_problem_card_s_button_fixes_its_problem_and_nothing_else() {
     for width in [480.0, 1000.0] {
         let mut panel = Driver::new("main", width, 1200.0);
-        panel.click(Role::Button, "Add to Codex");
-        panel.click(Role::Button, "Restart");
-        assert_eq!(panel.jobs(), [r#"TurnOn("wordcraft")"#, r#"Restart("pdfcraft")"#], "at {width}");
+        for (button, job) in [("Add to Codex", r#"TurnOn("wordcraft")"#), ("Restart", r#"Restart("pdfcraft")"#)] {
+            panel.click(Role::Button, button);
+            assert_eq!(panel.jobs(), [job], "at {width}");
+        }
         // The click was the button's, not the card's.
         assert!(panel.panel.tab == Tab::Overview, "at {width}");
     }
@@ -529,10 +595,10 @@ fn an_uninstalled_app_waits_with_the_apps_not_installed_unless_a_client_still_ha
 fn the_waiting_apps_buttons_do_what_they_say() {
     for width in [480.0, 1000.0] {
         let mut panel = Driver::new("main", width, 1400.0);
-        panel.click(Role::Button, "Turn off");
-        panel.click(Role::Button, "Turn on");
-        panel.click(Role::Button, "Add");
-        assert_eq!(panel.jobs(), [r#"TurnOff("vectorcraft")"#, r#"TurnOn("lightcraft")"#, r#"Add("gridcraft")"#], "at {width}");
+        for (button, job) in [("Turn off", r#"TurnOff("vectorcraft")"#), ("Turn on", r#"TurnOn("lightcraft")"#), ("Add", r#"Add("gridcraft")"#)] {
+            panel.click(Role::Button, button);
+            assert_eq!(panel.jobs(), [job], "at {width}");
+        }
         assert!(panel.panel.tab == Tab::Overview);
     }
 }
@@ -551,7 +617,7 @@ fn an_assistant_s_menu_takes_the_apps_out_of_it() {
         let mut panel = Driver::new("main", width, 900.0);
         panel.click(Role::Button, "Codex");
         assert!(panel.menu_open(), "at {width}");
-        assert!(panel.has(Role::Label, "Working in PhotoCraft and SolidCraft."), "{:?}", panel.names());
+        assert!(panel.has(Role::Label, "Working in SolidCraft; used PhotoCraft recently."), "{:?}", panel.names());
         panel.click(Role::Button, "Take the apps out of Codex");
         assert_eq!(panel.jobs(), [r#"SetClient("codex", false)"#], "at {width}");
         assert!(!panel.menu_open());
@@ -560,6 +626,33 @@ fn an_assistant_s_menu_takes_the_apps_out_of_it() {
         panel.click(Role::Button, "Codex");
         assert!(!panel.menu_open(), "at {width}");
     }
+}
+
+/// An assistant's lines stand out on the map while the pointer is over it, and while its menu is
+/// open, wherever the pointer goes.
+#[test]
+fn an_assistant_s_lines_stand_out_while_its_menu_is_open() {
+    let mut panel = Driver::new("main", 1000.0, 900.0);
+    let codex = panel.find(Role::Button, "Codex").expect("on the map");
+    let other = panel.find(Role::Button, "Claude Code").expect("on the map");
+    let away = pos2(980.0, 880.0);
+    panel.pointer_at(codex);
+    assert_eq!(panel.panel.focus.as_deref(), Some("codex"));
+    panel.pointer_at(away);
+    assert_eq!(panel.panel.focus, None);
+
+    panel.click_at(codex);
+    for at in [away, other] {
+        panel.pointer_at(at);
+        assert!(panel.menu_open());
+        assert_eq!(panel.panel.focus.as_deref(), Some("codex"), "with the pointer at {at:?}");
+    }
+    panel.pointer_at(away);
+    panel.key(egui::Key::Escape, egui::Modifiers::NONE);
+    assert_eq!(panel.panel.focus, None, "closed, no assistant's stand out");
+
+    // The picture of an assistant's menu shows it.
+    assert_eq!(Driver::new("assistant", 1000.0, 900.0).panel.focus.as_deref(), Some("claude-code"));
 }
 
 #[test]
@@ -672,13 +765,13 @@ fn the_band_leaves_room_in_a_small_window_in_italian() {
 #[test]
 fn the_hub_menu_acts_on_every_app() {
     let mut panel = Driver::new("main", 1000.0, 900.0);
-    for item in ["Set up new apps (1)", "Turn all on", "Turn all off", "Check all"] {
+    for (item, job) in [("Set up new apps (1)", "SetUpNew"), ("Turn all on", "AllOn"), ("Turn all off", "AllOff"), ("Check all", "CheckAll")] {
         panel.click(Role::Button, "More");
         assert!(panel.menu_open());
         panel.click(Role::Button, item);
         assert!(!panel.menu_open(), "{item} closed the menu");
+        assert_eq!(panel.jobs(), [job]);
     }
-    assert_eq!(panel.jobs(), ["SetUpNew", "AllOn", "AllOff", "CheckAll"]);
     // The theme: kept, and the panel changes at once.
     panel.click(Role::Button, "More");
     panel.click(Role::Button, "Dark");
@@ -690,7 +783,7 @@ fn the_hub_menu_acts_on_every_app() {
     // A custom app: its window.
     panel.click(Role::Button, "More");
     panel.click(Role::Button, "Add a custom app…");
-    assert_eq!(panel.dialog().as_deref(), Some("custom"));
+    assert_eq!(panel.dialog().as_deref(), Some("Add a custom app"));
 }
 
 #[test]
@@ -729,17 +822,349 @@ fn while_the_hub_works_its_buttons_wait() {
     assert!(!panel.enabled(Role::Button, "Turn all on"));
     panel.click(Role::Button, "Turn all on");
     assert!(panel.jobs().is_empty(), "nothing was asked while it works");
+
+    // On the cards with a problem or a library, in the Details, and in the window that says what
+    // went wrong: what starts a job waits for the one under way, whatever app that is on.
+    let busy = |panel: &mut Panel| lock(&panel.shared).ask(Job::LookAgain);
+    let waits = |scene: &str, buttons: &[&str]| {
+        for width in [480.0, 1000.0] {
+            let panel = Driver::with(scene, width, 1400.0, busy);
+            for button in buttons {
+                let every = panel.nodes.iter().map(|(_, node)| node).filter(|node| node.role() == Role::Button && Driver::name(node) == Some(button));
+                let free = every.clone().filter(|node| !node.is_disabled()).count();
+                assert!(every.count() > 0 && free == 0, "{button} in {scene} at {width}: {free} don't wait");
+            }
+        }
+    };
+    waits("main", &["Restart", "Add to Codex", "Turn on", "Turn off", "Add"]);
+    waits("many", &["Release"]);
+    waits("details", &["Change…", "More: PhotoCraft", "More: FigCraft Live"]);
+    waits("error", &["Use port 7811 and turn on"]);
+    for field in ["7801", "7802"] {
+        assert!(!Driver::with("details", 1000.0, 1400.0, busy).enabled(Role::TextInput, field), "the port {field} waits");
+    }
+}
+
+/// The worker gets to a job once it has seen how the apps are, which can take seconds: what was
+/// clicked says so at once, and a second click on it isn't a second job.
+#[test]
+fn a_button_clicked_twice_asks_for_one_job() {
+    let mut panel = Driver::new("main", 1000.0, 1200.0);
+    let restart = panel.find(Role::Button, "Restart").expect("PdfCraft's fix");
+    panel.frame(vec![egui::Event::PointerMoved(restart)]);
+    panel.press(restart);
+    panel.press(restart);
+    panel.settle();
+    assert!(panel.has(Role::Label, "Restarting PdfCraft…"), "{:?}", panel.names());
+    assert!(!panel.has(Role::Button, "Restart"), "its card shows what is being done instead");
+    assert_eq!(panel.jobs(), [r#"Restart("pdfcraft")"#]);
+    assert!(panel.has(Role::Button, "Restart"), "over, it is there again");
+
+    // The same job from two places: once. Another one: after it.
+    for job in [Job::Restart("pdfcraft".into()), Job::Diagnose("pdfcraft".into()), Job::Restart("pdfcraft".into())] {
+        panel.panel.send(job);
+    }
+    assert_eq!(panel.jobs(), [r#"Restart("pdfcraft")"#, r#"Diagnose("pdfcraft")"#]);
+    // What is over at once is always kept, so the last choice stays.
+    for theme in [Some("dark"), None, Some("dark")] {
+        panel.panel.send(Job::SetTheme(theme.map(str::to_string)));
+    }
+    assert!(!panel.names().iter().any(|name| name.ends_with('…') && name.starts_with("Restarting")));
+    assert_eq!(panel.jobs().len(), 3);
+}
+
+/// A job on an app's window is seen on the app's card, and one on every app says from the start
+/// whose turn it is.
+#[test]
+fn a_card_shows_the_job_on_its_window() {
+    let mut panel = Driver::new("many", 1000.0, 1200.0);
+    panel.click(Role::Button, "Restart");
+    assert!(panel.has(Role::Label, "Restarting FigCraft Live…"), "{:?}", panel.names());
+    assert!(!panel.has(Role::Button, "Restart"), "FigCraft's card shows what is being done instead");
+    assert_eq!(panel.jobs(), [r#"Restart("figcraft-live")"#]);
+
+    let mut panel = Driver::new("main", 1000.0, 1200.0);
+    panel.panel.send(Job::CheckAll);
+    panel.settle();
+    let busy = lock(&panel.panel.shared).busy.clone().expect("asked for");
+    let on = lock(&panel.panel.shared).rows.iter().filter(|row| row.state.is_on()).count();
+    assert_eq!(busy.step, Some((1, on)));
+    assert!(panel.has(Role::Label, &format!("1 of {on}")), "{:?}", panel.names());
 }
 
 #[test]
 fn the_note_after_a_problem_leads_to_the_diagnosis_and_can_be_put_away() {
     let mut panel = Driver::new("feedback-problem", 1000.0, 900.0);
     panel.click(Role::Link, "See what's wrong");
-    assert_eq!(panel.dialog().as_deref(), Some("diagnosis"));
+    assert_eq!(panel.dialog().as_deref(), Some("Checking VectorCraft…"));
     assert_eq!(panel.jobs(), [r#"Diagnose("vectorcraft")"#]);
     let mut panel = Driver::new("feedback-problem", 1000.0, 900.0);
     panel.click(Role::Button, "Close");
     assert!(lock(&panel.panel.shared).note.is_none());
+}
+
+/// What Check all found shows on the card of every app it checked: in use or not, and when it is the
+/// app's window that doesn't answer.
+#[test]
+fn a_check_shows_on_every_card() {
+    for width in [480.0, 1000.0] {
+        // Nobody uses these apps.
+        let panel = Driver::new("rows-1", width, 1400.0);
+        assert_eq!(panel.said_of("PhotoCraft"), "24 tools, 180 ms", "at {width}");
+        assert_eq!(panel.said_of("VectorCraft"), "no answer in 10 s", "at {width}");
+        assert_eq!(panel.said_of("PdfCraft"), "Ready", "one that wasn't checked says its state, at {width}");
+        // FigCraft answers, its window doesn't.
+        let checked = |panel: &mut Panel| {
+            let mut shared = lock(&panel.shared);
+            for (id, ok, short) in [("figcraft", true, "24 tools, 90 ms"), ("figcraft-live", false, "no answer in 10 s"), ("photocraft-live", true, "ok")] {
+                shared.checks.insert(id.into(), CheckResult { ok, short: short.into(), text: String::new(), at: Instant::now() });
+            }
+        };
+        let panel = Driver::with("main", width, 1400.0, checked);
+        assert_eq!(panel.said_of("FigCraft"), "no answer in 10 s, in its window", "at {width}");
+        assert_eq!(panel.said_of("PhotoCraft"), "ok", "its window was checked, at {width}");
+        assert_eq!(panel.said_of("WordCraft"), "Not added to Codex yet", "at {width}");
+    }
+}
+
+/// An assistant whose settings can't be read is something that needs the person, wherever the
+/// panel says what does.
+#[test]
+fn an_assistant_that_cant_be_read_needs_you() {
+    for width in [480.0, 1000.0] {
+        let panel = Driver::new("clients-unread", width, 900.0);
+        let said = |name: &String| {
+            name.contains("The settings of Claude Desktop can't be read: look at ")
+                && name.contains("claude_desktop_config.json. ")
+                && name.contains("WordCraft isn't added to Codex yet")
+        };
+        assert!(panel.names().iter().any(said), "at {width}: {:?}", panel.names());
+    }
+    let panel = Driver::with("first-run-found", 1000.0, 900.0, |panel| lock(&panel.shared).clients[0].unread = Some("settings.json".into()));
+    assert!(panel.names().iter().any(|name| name.starts_with("The settings of ") && name.contains("Set them all up")), "{:?}", panel.names());
+}
+
+/// A fork often keeps the name of the tool it comes from: it is added beside the official app, never
+/// in its place.
+#[test]
+fn a_custom_app_never_takes_another_apps_name() {
+    let mut panel = Driver::new("custom-chosen", 1000.0, 900.0);
+    let rows = lock(&panel.panel.shared).rows.clone();
+    let named = |file: &str| {
+        let mut form = CustomForm::default();
+        form.choose(std::path::Path::new(file), &rows);
+        (form.id, form.name)
+    };
+    assert_eq!(named("chromaforge-cli.exe"), ("chromaforge".into(), "Chromaforge".into()));
+    assert_eq!(named("photocraft-cli.exe"), ("photocraft-2".into(), "Photocraft 2".into()));
+    assert_eq!(named("anicraft-cli.exe").0, "anicraft-2", "nor one that isn't installed");
+    assert_eq!(named("chroma-live.exe").0, "chroma-live-2", "nor one of an app's window");
+    assert_eq!(named("-cli.exe").0, "", "a file without a name has none to give");
+
+    let enabled = |panel: &Driver| !panel.node(Role::Button, "Add and turn on").is_disabled();
+    assert!(enabled(&panel));
+    for (id, why) in [("photocraft", "PhotoCraft has this name already"), ("chroma-live", "names ending in -live are for the apps' windows")] {
+        if let Some(Window::Custom(form)) = &mut panel.panel.window {
+            form.id = id.into();
+        }
+        panel.settle();
+        assert!(!enabled(&panel) && panel.has(Role::Label, why), "{id}: {:?}", panel.names());
+    }
+    // A custom app whose tool is gone is given its new one under the name it has.
+    let mut shared = lock(&panel.panel.shared);
+    let app = &mut shared.rows.iter_mut().find(|row| row.app.id == "photocraft").unwrap().app;
+    (app.origin, app.cli) = (Origin::Custom, None);
+    drop(shared);
+    if let Some(Window::Custom(form)) = &mut panel.panel.window {
+        form.id = "photocraft".into();
+    }
+    panel.settle();
+    assert!(enabled(&panel), "{:?}", panel.names());
+}
+
+/// What is only painted is said to screen readers too: each window by its title, each menu by what
+/// opens it, each card and assistant with its state, the band's figures and a checklist's marks.
+#[test]
+fn screen_readers_get_what_the_window_shows() {
+    for scene in WINDOWS {
+        let panel = Driver::new(scene, 1000.0, 900.0);
+        let (name, _, inside) = panel.groups(Role::Dialog).into_iter().next().expect(scene);
+        assert!(inside.iter().any(|node| node.role() == Role::Label && node.value() == Some(name.as_str())), "{scene}: {name:?} is its title");
+    }
+    for (scene, named) in [
+        ("menu", "More"),
+        ("app-menu", "PhotoCraft"),
+        ("assistant", "Claude Code"),
+        ("clients-more", "+ Add an assistant"),
+        ("details-states", "State"),
+        ("details-assistants", "Assistants"),
+    ] {
+        assert_eq!(Driver::new(scene, 1000.0, 900.0).groups(Role::Menu)[0].0, named, "{scene}");
+    }
+    for scene in ["main", "many", "rows-1", "rows-2", "uninstalled", "first-run-found"] {
+        for width in [480.0, 1000.0] {
+            let panel = Driver::with(scene, width, 1400.0, |panel| panel.tab = Tab::Overview);
+            let shared = lock(&panel.panel.shared);
+            let overview = model::overview(&shared.rows, &shared.clients);
+            for card in overview.in_use.iter().chain(&overview.not_in_use) {
+                let busy = shared.busy.as_ref().filter(|busy| busy.app.as_ref() == Some(&card.id));
+                let line = model::card_line(card, busy, &shared.checks);
+                assert!(!line.text.is_empty() && panel.said_of(&card.name) == line.text, "{scene} at {width}: {} {line:?}", card.name);
+            }
+            for assistant in overview.assistants.iter().filter(|_| scene != "first-run-found") {
+                assert_eq!(panel.said_of(&assistant.name), model::assistant_words(assistant), "{scene} at {width}");
+            }
+        }
+    }
+    let panel = Driver::new("main", 1000.0, 900.0);
+    for figure in ["3 apps working", "8 chats", "2 need you"] {
+        assert!(panel.has(Role::Label, figure), "{figure}: {:?}", panel.names());
+    }
+    let panel = Driver::new("diagnose-problem", 1000.0, 900.0);
+    assert!(panel.has(Role::Image, "failed") && panel.has(Role::Image, "done"), "{:?}", panel.names());
+    let panel = Driver::new("details", 1000.0, 1400.0);
+    let fields: Vec<&str> = panel.nodes.iter().filter(|(_, node)| node.role() == Role::TextInput).filter_map(|(_, node)| node.label()).collect();
+    assert!(fields.contains(&"Search apps") && fields.contains(&"Port of PhotoCraft"), "{fields:?}");
+}
+
+/// Tab goes from one control to the next, and what has the focus has a ring around it.
+#[test]
+fn the_keyboard_s_place_shows() {
+    let mut panel = Driver::new("main", 1000.0, 900.0);
+    let ring = |panel: &mut Driver| {
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, panel.size)), ..Default::default() };
+        let shown = panel.ctx.clone().run(input, |ctx| panel.panel.draw(ctx)).shapes;
+        let rings = shown.into_iter().filter_map(|clipped| match clipped.shape {
+            egui::Shape::Rect(rect) if rect.stroke.width == 1.5 && rect.fill == egui::Color32::TRANSPARENT => Some(rect.rect),
+            _ => None,
+        });
+        rings.collect::<Vec<_>>()
+    };
+    assert!(ring(&mut panel).is_empty(), "nothing has the focus yet");
+    let mut places = Vec::new();
+    for _ in 0..12 {
+        panel.key(egui::Key::Tab, egui::Modifiers::NONE);
+        let focused = panel.ctx.memory(|memory| memory.focused()).and_then(|id| panel.ctx.read_response(id)).expect("something has the focus");
+        assert_eq!(ring(&mut panel), [focused.interact_rect.expand(2.0)]);
+        places.push(focused.id);
+    }
+    places.dedup();
+    assert_eq!(places.len(), 12, "each Tab goes to another control");
+}
+
+/// Uninstalling can't be taken up again where it stopped, so the window doesn't close before it is
+/// done. Anything else can be asked for again.
+#[test]
+fn the_window_stays_open_until_the_hub_is_uninstalled() {
+    let closing = |scene: &str| {
+        let mut panel = Driver::new(scene, 1000.0, 900.0);
+        let mut input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, panel.size)), ..Default::default() };
+        input.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+        let asked = panel.ctx.clone().run(input, |ctx| panel.panel.draw(ctx)).viewport_output.remove(&egui::ViewportId::ROOT).expect("the window").commands;
+        !asked.contains(&egui::ViewportCommand::CancelClose)
+    };
+    assert!(!closing("uninstall-working"));
+    assert!(closing("uninstall-done") && closing("uninstall-confirm") && closing("feedback-working"));
+}
+
+/// The language menu follows the folder people put languages in, and says which file has a mistake
+/// and where.
+#[test]
+fn the_language_menu_says_which_file_is_broken() {
+    let mut panel = Driver::new("languages", 1000.0, 1100.0);
+    let broken = Some(lang::Broken { line: 12, why: "invalid basic string".into() });
+    let found = lang::Language { code: "de".into(), name: "de".into(), broken };
+    lock(&panel.panel.shared).languages.push(found);
+    panel.settle();
+    assert!(panel.node(Role::Button, "de").is_disabled(), "{:?}", panel.names());
+    assert_eq!(panel.said_of("de"), "its file has a mistake on line 12");
+    assert!(!panel.node(Role::Button, "Italiano").is_disabled());
+    panel.click(Role::Button, "Another language…");
+    assert_eq!(panel.jobs(), ["OpenLanguageFolder"]);
+}
+
+/// A form whose job can't be done comes back as it was filled in, with the reason; one that was
+/// done is gone.
+#[test]
+fn a_form_that_is_refused_comes_back_as_it_was_filled_in() {
+    let forms = [
+        ("custom-chosen", "Add and turn on", "Add a custom app"),
+        ("files", "Save", "Files PhotoCraft may use"),
+        ("app-folders", "Save", "Where to look for apps"),
+    ];
+    for (scene, button, title) in forms {
+        for width in [480.0, 1000.0] {
+            let mut panel = Driver::new(scene, width, 900.0);
+            if let Some(Window::Custom(form)) = &mut panel.panel.window {
+                (form.name, form.settings) = ("My own".into(), "D:\\Settings".into());
+            }
+            panel.click(Role::Button, button);
+            assert!(!panel.has(Role::Label, title), "{scene}: out of the way while its job runs");
+            let job = panel.jobs.try_recv().expect("the job");
+            // The worker says it couldn't be done.
+            let fails = |panel: &mut Driver, job: &Job| {
+                let mut shared = lock(&panel.panel.shared);
+                shared.over(job);
+                let failure =
+                    Failure { title: "It couldn't be done".into(), text: "There is no such folder.".into(), app: None, fix: None, job: Some(job.clone()) };
+                shared.failed("It couldn't be done.".into(), failure);
+                drop(shared);
+                panel.settle();
+            };
+            fails(&mut panel, &job);
+            assert!(panel.has(Role::Label, title) && panel.has(Role::Label, "There is no such folder."), "{scene} at {width}: {:?}", panel.names());
+            assert!(lock(&panel.panel.shared).failure.is_none(), "{scene}: said in one window");
+            if let Some(Window::Custom(form)) = &panel.panel.window {
+                assert_eq!((form.id.as_str(), form.name.as_str(), form.settings.as_str()), ("chromaforge", "My own", "D:\\Settings"));
+            }
+            // Asked for again, it is done: the form is gone, and so is the reason.
+            panel.click(Role::Button, button);
+            assert_eq!(panel.jobs(), [format!("{job:?}")], "{scene}");
+            assert!(panel.panel.window.is_none() && panel.panel.sent.is_none() && panel.panel.refused.is_none(), "{scene}");
+        }
+    }
+    // Added, but not turned on: the app is there now, and the window with the fix says why.
+    let mut panel = Driver::new("custom-chosen", 1000.0, 900.0);
+    panel.click(Role::Button, "Add and turn on");
+    let job = panel.jobs.try_recv().expect("the job");
+    {
+        let mut shared = lock(&panel.panel.shared);
+        let mut row = shared.rows[0].clone();
+        (row.app.id, row.app.name) = ("chromaforge".into(), "Chromaforge".into());
+        shared.rows.push(row);
+        shared.over(&job);
+        let failure =
+            Failure { title: "Its port is taken".into(), text: "Another program has it.".into(), app: Some("chromaforge".into()), fix: None, job: Some(job) };
+        shared.failed("Its port is taken.".into(), failure);
+    }
+    panel.settle();
+    assert!(panel.panel.window.is_none() && panel.has(Role::Label, "Its port is taken"), "{:?}", panel.names());
+}
+
+/// A note that names many apps goes over several lines instead of past the window's edges.
+#[test]
+fn a_long_note_stays_in_the_window() {
+    let said = "PhotoCraft, VectorCraft, FigCraft, WordCraft, SolidCraft, PdfCraft, LightCraft, FilmCraft and SoundCraft don't answer.";
+    for width in [480.0, 1000.0] {
+        let panel = Driver::with("main", width, 900.0, |panel| lock(&panel.shared).say(Note::problem(said, "See what's wrong", Link::Error)));
+        let note = panel.bounds(Role::Label, said).expect("the note");
+        assert!(note.x0 >= 0.0 && note.x1 <= f64::from(width), "at {width}: {note:?}");
+        assert!(panel.has(Role::Link, "See what's wrong") && panel.has(Role::Button, "Close"));
+    }
+}
+
+/// A note goes by itself after a while, and the same words said again show again: someone who does
+/// a thing twice is told twice.
+#[test]
+fn the_same_note_shows_each_time_it_is_said() {
+    let mut panel = Driver::new("main", 1000.0, 900.0);
+    for time in ["first", "second"] {
+        panel.click(Role::Link, "Copy the update command");
+        assert!(panel.has(Role::Label, "Update command copied."), "the {time} time: {:?}", panel.names());
+        lock(&panel.panel.shared).note.as_mut().expect("the note").at -= NOTE_LASTS;
+        panel.settle();
+        assert!(!panel.has(Role::Label, "Update command copied."), "gone after a while, the {time} time");
+    }
 }
 
 // ---------------------------------------------------------------- the details
@@ -793,16 +1218,8 @@ fn the_search_finds_apps_as_you_type_and_its_cross_clears_it() {
     for width in [480.0, 1000.0] {
         let mut panel = Driver::new("details", width, 900.0);
         let every = panel.listed();
-        // The search is the text field at the top; the ports' fields come after it.
-        let search = panel
-            .nodes
-            .iter()
-            .map(|(_, node)| node)
-            .filter(|node| node.role() == Role::TextInput)
-            .filter_map(|node| node.bounds())
-            .min_by(|a, b| a.y0.partial_cmp(&b.y0).unwrap_or(std::cmp::Ordering::Equal))
-            .expect("the search");
-        panel.click_at(middle(search));
+        let search = panel.search();
+        panel.click_at(search);
         panel.type_text("vector");
         assert_eq!(panel.listed(), ["VectorCraft"], "at {width}");
         panel.type_text("zzz");
@@ -811,7 +1228,7 @@ fn the_search_finds_apps_as_you_type_and_its_cross_clears_it() {
         panel.click(Role::Button, "Clear the search");
         assert_eq!(panel.listed(), every);
         // Show every app, from the empty list, clears every filter.
-        panel.click_at(middle(search));
+        panel.click_at(search);
         panel.type_text("zzz");
         panel.click(Role::Link, "Show every app");
         assert_eq!(panel.listed(), every);
@@ -825,16 +1242,9 @@ fn the_details_describe_the_apps_in_the_panel_s_language() {
         let mut panel = Driver::new("details", 1000.0, 900.0);
         assert!(panel.has(Role::Label, "Design di interfacce e prototipi"), "{:?}", panel.names());
         assert!(!panel.has(Role::Label, "Interface design and prototyping"));
-        let search = panel
-            .nodes
-            .iter()
-            .map(|(_, node)| node)
-            .filter(|node| node.role() == Role::TextInput)
-            .filter_map(|node| node.bounds())
-            .min_by(|a, b| a.y0.partial_cmp(&b.y0).unwrap_or(std::cmp::Ordering::Equal))
-            .expect("the search");
+        let search = panel.search();
         for words in ["prototipi", "prototyping"] {
-            panel.click_at(middle(search));
+            panel.click_at(search);
             panel.type_text(words);
             let listed = panel.listed();
             assert!(!listed.is_empty() && listed.iter().all(|name| name == "FigCraft"), "{words}: {listed:?}");
@@ -856,12 +1266,91 @@ fn the_port_field_moves_an_app_to_the_port_typed() {
         panel.retype("7000");
         panel.key(egui::Key::Escape, egui::Modifiers::NONE);
         assert!(panel.jobs().is_empty(), "at {width}");
+        // More than a port can be: said, and nothing changes. An empty field is a change of mind.
+        for (typed, said) in [("78201", true), ("", false)] {
+            panel.click(Role::TextInput, "7802");
+            panel.key(egui::Key::A, egui::Modifiers::COMMAND);
+            panel.key(egui::Key::Backspace, egui::Modifiers::NONE);
+            if !typed.is_empty() {
+                panel.type_text(typed);
+            }
+            panel.key(egui::Key::Enter, egui::Modifiers::NONE);
+            assert!(panel.jobs().is_empty(), "{typed:?} at {width}");
+            assert_eq!(panel.has(Role::Label, "Ports go up to 65535."), said, "{typed:?} at {width}: {:?}", panel.names());
+            lock(&panel.panel.shared).note = None;
+        }
         // The same port: nothing to do.
         panel.click(Role::TextInput, "7806");
         panel.retype("7806");
         panel.key(egui::Key::Enter, egui::Modifiers::NONE);
         assert!(panel.jobs().is_empty(), "at {width}");
     }
+}
+
+/// A job that starts while a port is being typed (another app's turn in Check all) makes the field
+/// wait: the digits typed so far are no port to move to, and are there to go on with once it is over.
+#[test]
+fn a_port_half_typed_waits_for_the_job_under_way() {
+    let mut panel = Driver::new("details", 1000.0, 1400.0);
+    panel.click(Role::TextInput, "7801");
+    panel.retype("78");
+    lock(&panel.panel.shared).ask(Job::CheckAll);
+    panel.settle();
+    assert!(!panel.enabled(Role::TextInput, "78"), "the field waits, with what was typed: {:?}", panel.names());
+    lock(&panel.panel.shared).over(&Job::CheckAll);
+    panel.settle();
+    assert!(panel.jobs().is_empty(), "nothing was asked for");
+    panel.type_text("35");
+    panel.key(egui::Key::Enter, egui::Modifiers::NONE);
+    assert_eq!(panel.jobs(), [r#"SetPort("photocraft", 7835)"#], "typing goes on where it was");
+
+    // Left for another field meanwhile, it shows the app's port again.
+    let mut panel = Driver::new("details", 1000.0, 1400.0);
+    panel.click(Role::TextInput, "7801");
+    panel.retype("78");
+    lock(&panel.panel.shared).ask(Job::CheckAll);
+    panel.settle();
+    let search = panel.search();
+    panel.click_at(search);
+    lock(&panel.panel.shared).over(&Job::CheckAll);
+    panel.settle();
+    assert!(panel.has(Role::TextInput, "7801") && panel.jobs().is_empty(), "{:?}", panel.names());
+}
+
+/// The apps come and go every couple of seconds while something is typed or clicked: the focus and
+/// the click stay with their app, not with the place it had in the list.
+#[test]
+fn the_focus_and_a_click_stay_with_their_app_when_the_list_changes() {
+    let gone = |panel: &mut Driver, id: &str| lock(&panel.panel.shared).rows.retain(|row| row.app.base_id() != id);
+    for width in [480.0, 1000.0] {
+        // SolidCraft's port is being typed when PhotoCraft, listed above it, goes.
+        let mut panel = Driver::new("details", width, 1400.0);
+        let port = lock(&panel.panel.shared).rows.iter().find(|row| row.app.id == "solidcraft").map(|row| row.app.port.to_string()).expect("SolidCraft");
+        panel.click(Role::TextInput, &port);
+        panel.retype("79");
+        gone(&mut panel, "photocraft");
+        panel.settle();
+        panel.type_text("05");
+        panel.key(egui::Key::Enter, egui::Modifiers::NONE);
+        assert_eq!(panel.jobs(), [r#"SetPort("solidcraft", 7905)"#], "at {width}");
+    }
+    // The button goes down on one app and up after another took its place: nothing is turned on.
+    let two_off = |panel: &mut Panel| {
+        for row in lock(&panel.shared).rows.iter_mut().filter(|row| row.app.id == "gridcraft") {
+            (row.app.configured, row.state.kind) = (true, crafthub::hub::StateKind::Off);
+        }
+    };
+    let mut panel = Driver::with("main", 1000.0, 1200.0, two_off);
+    let turn_on = panel.find(Role::Button, "Turn on").expect("GridCraft's");
+    let button = |pressed| egui::Event::PointerButton { pos: turn_on, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    panel.frame(vec![egui::Event::PointerMoved(turn_on)]);
+    panel.frame(vec![button(true)]);
+    gone(&mut panel, "gridcraft");
+    panel.frame(Vec::new());
+    panel.frame(vec![button(false)]);
+    panel.settle();
+    assert_eq!(panel.find(Role::Button, "Turn on"), Some(turn_on), "LightCraft is where GridCraft was");
+    assert!(panel.jobs().is_empty(), "and wasn't turned on");
 }
 
 #[test]
@@ -889,15 +1378,15 @@ fn an_app_s_menu_offers_every_action_for_it() {
         panel.click(Role::Button, "Remove from the hub");
         assert_eq!(panel.jobs(), [r#"Remove("figcraft-live")"#], "at {width}");
         // An app that is off turns on; one not added is added.
-        panel.click(Role::Button, "More: LightCraft");
-        panel.click(Role::Button, "Turn on");
-        panel.click(Role::Button, "More: GridCraft");
-        panel.click(Role::Button, "Add");
-        assert_eq!(panel.jobs(), [r#"TurnOn("lightcraft")"#, r#"Add("gridcraft")"#], "at {width}");
+        for (app, item, job) in [("LightCraft", "Turn on", r#"TurnOn("lightcraft")"#), ("GridCraft", "Add", r#"Add("gridcraft")"#)] {
+            panel.click(Role::Button, &format!("More: {app}"));
+            panel.click(Role::Button, item);
+            assert_eq!(panel.jobs(), [job], "at {width}");
+        }
         // Diagnose opens its window, and starts the checks.
         panel.click(Role::Button, "More: PhotoCraft");
         panel.click(Role::Button, "Diagnose");
-        assert_eq!(panel.dialog().as_deref(), Some("diagnosis"));
+        assert_eq!(panel.dialog().as_deref(), Some("Checking PhotoCraft…"));
         assert_eq!(panel.jobs(), [r#"Diagnose("photocraft")"#]);
     }
 }
@@ -907,9 +1396,9 @@ fn change_opens_the_folders_window_for_its_app() {
     for width in [480.0, 1000.0] {
         let mut panel = Driver::new("details", width, 1400.0);
         panel.click_after(Role::Button, "Change…", "PhotoCraft");
-        assert_eq!(panel.dialog().as_deref(), Some("files"), "at {width}");
+        assert_eq!(panel.dialog().as_deref(), Some("Files PhotoCraft may use"), "at {width}");
         assert!(panel.has(Role::Label, "Files PhotoCraft may use"));
-        assert_eq!(panel.panel.root_edit.as_ref().map(|edit| edit.id.as_str()), Some("photocraft"));
+        assert!(matches!(&panel.panel.window, Some(Window::Files(edit)) if edit.id == "photocraft"), "at {width}");
     }
 }
 
@@ -977,21 +1466,21 @@ fn where_to_look_for_apps_opens_from_wherever_apps_are_missing() {
     for width in [480.0, 1000.0] {
         let mut panel = Driver::new("main", width, 1400.0);
         panel.click(Role::Link, "Look in a folder…");
-        assert_eq!(panel.dialog().as_deref(), Some("app-folders"), "from the fold, at {width}");
+        assert_eq!(panel.dialog().as_deref(), Some("Where to look for apps"), "from the fold, at {width}");
         assert!(panel.has(Role::Label, "Where to look for apps"));
         assert!(panel.has(Role::Label, "No folder yet: the hub looks only where apps are installed."));
 
         let mut panel = Driver::new("main", width, 900.0);
         panel.click(Role::Button, "More");
         panel.click(Role::Button, "Where to look for apps…");
-        assert_eq!(panel.dialog().as_deref(), Some("app-folders"), "from the menu, at {width}");
+        assert_eq!(panel.dialog().as_deref(), Some("Where to look for apps"), "from the menu, at {width}");
 
         // There it is offered once, by the band: the apps not installed below don't offer it again.
         let mut panel = Driver::new("first-run-none", width, 900.0);
         let offered = panel.all(Role::Button, "Look in a folder…").len() + panel.all(Role::Link, "Look in a folder…").len();
         assert_eq!(offered, 1, "offered once on the screen with no app, at {width}: {:?}", panel.names());
         panel.click(Role::Button, "Look in a folder…");
-        assert_eq!(panel.dialog().as_deref(), Some("app-folders"), "from the screen with no app, at {width}");
+        assert_eq!(panel.dialog().as_deref(), Some("Where to look for apps"), "from the screen with no app, at {width}");
         assert!(panel.jobs().is_empty(), "opening it changes nothing");
     }
 }
@@ -1030,6 +1519,50 @@ fn where_to_look_for_apps_saves_the_folders_left_in_it() {
 
 /// Everything that can be clicked looks like it: over each enabled button, link and clickable
 /// text in sight, the pointer is a hand. In the panel, and in each window and menu.
+/// What turns while something is under way is drawn again about twenty times a second: at the
+/// screen's full rate it would keep the processor busy for nothing.
+#[test]
+fn what_turns_leaves_the_processor_alone() {
+    let mut scenes = Vec::new();
+    for scene in ["first-run-looking", "feedback-working", "diagnose-checking", "uninstall-working"] {
+        scenes.push((scene, Driver::new(scene, 1000.0, 800.0)));
+    }
+    let looking = |panel: &mut Panel| {
+        if let Some(Window::Custom(form)) = &mut panel.window {
+            form.recognized = Default::default();
+        }
+    };
+    scenes.push(("custom-chosen, looking at the file", Driver::with("custom-chosen", 1000.0, 800.0, looking)));
+    for (scene, mut panel) in scenes {
+        panel.frames(20);
+        let millis = panel.waits.as_millis();
+        assert!((25..=60).contains(&millis), "{scene} waits {millis} ms");
+    }
+}
+
+/// Folders can be dropped on the two windows that list them; a file isn't one, and a folder already
+/// there isn't added twice.
+#[test]
+fn a_folder_dropped_on_a_window_joins_its_list() {
+    let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let (folder, file) = (here.join("src"), here.join("Cargo.toml"));
+    let said = folder.to_string_lossy().into_owned();
+    let mut panel = Driver::new("app-folders-none", 1000.0, 800.0);
+    panel.drop_paths(&[&file, &folder]);
+    panel.drop_paths(&[&folder]);
+    assert_eq!(panel.all(Role::Label, &said).len(), 1, "{:?}", panel.names());
+    panel.click(Role::Button, "Save");
+    assert_eq!(panel.jobs(), [format!("{:?}", Job::SetAppFolders(vec![said.clone()]))]);
+
+    let mut panel = Driver::new("files", 1000.0, 800.0);
+    panel.drop_paths(&[&file, &folder]);
+    panel.drop_paths(&[&folder]);
+    assert_eq!(panel.all(Role::Label, &said).len(), 1, "{:?}", panel.names());
+    panel.click(Role::Button, "Save");
+    let jobs = panel.jobs();
+    assert!(matches!(jobs.as_slice(), [one] if one.starts_with("SetRoots") && one.contains(&format!("{said:?}"))), "{jobs:?}");
+}
+
 #[test]
 fn everything_that_can_be_clicked_shows_a_hand() {
     let scenes: [(&str, Option<Role>); 10] = [
@@ -1109,10 +1642,18 @@ fn uninstalling_asks_first_and_cancel_changes_nothing() {
     panel.click_after(Role::Button, "Close", "There is nothing to remove.");
     assert!(panel.dialog().is_none());
     assert!(panel.jobs().is_empty());
+    // Opened from the menu, it waits for the worker to find out what there is to remove.
+    let mut panel = Driver::with("menu", 1000.0, 1100.0, |panel| panel.demo = false);
+    panel.click(Role::Button, "Uninstall…");
+    assert_eq!(panel.jobs(), ["PlanUninstall"]);
+    assert!(panel.has(Role::Label, "Working out what to remove…") && !panel.has(Role::Button, "Uninstall"), "{:?}", panel.names());
+    lock(&panel.panel.shared).removal = crate::demo::shared("uninstall-confirm").removal;
+    panel.settle();
+    assert!(panel.has(Role::Button, "Uninstall") && panel.has(Role::Label, "Here is what happens:"));
     let mut panel = Driver::new("uninstall-confirm", 480.0, 800.0);
     panel.click(Role::Button, "Uninstall");
     assert_eq!(panel.jobs(), ["Uninstall"]);
-    assert_eq!(panel.dialog().as_deref(), Some("uninstalling"), "its progress shows");
+    assert_eq!(panel.dialog().as_deref(), Some("Uninstalling Craft MCP Hub…"), "its progress shows");
 }
 
 #[test]
@@ -1123,7 +1664,7 @@ fn the_error_window_offers_its_fix_and_diagnose() {
     assert!(panel.dialog().is_none());
     let mut panel = Driver::new("error", 480.0, 800.0);
     panel.click(Role::Link, "Diagnose");
-    assert_eq!(panel.dialog().as_deref(), Some("diagnosis"));
+    assert_eq!(panel.dialog().as_deref(), Some("Checking PhotoCraft…"));
     assert_eq!(panel.jobs(), [r#"Diagnose("photocraft")"#]);
     let mut panel = Driver::new("error", 1000.0, 800.0);
     panel.click(Role::Button, "Close");

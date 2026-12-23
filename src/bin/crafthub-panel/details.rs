@@ -1,29 +1,78 @@
 //! The Details tab: every app with what runs for it (engines, chats, memory) and every action for
 //! it, with its search and filters.
 
-use super::*;
+use crate::app::{Now, Panel, Tab};
+use crate::forms::RootEdit;
+use crate::jobs::Job;
+use crate::lang;
+use crate::model::{self, chat_groups, ChatGroup, Overview};
+use crate::shared::{ClientRow, Note, Row};
+use crate::text::{bytes, figures_in_words, file_name, since};
+use crate::theme::{self, th};
+use crate::widgets::{
+    caption, cell, galley, label_up_to, link, menu_item, name_field, paint_check, paint_fold, paint_more, paint_text, paint_turning, place_of, words, Flat,
+    Look, Popup, BODY_SIZE, SMALL_SIZE,
+};
+use crate::windows::Window;
 use crafthub::control::EngineState;
+use crafthub::hub::{self, App, AppState, Origin, StateKind};
+use crafthub::paths;
+use crafthub::sync::lock;
+use eframe::egui::{self, pos2, vec2, Align, Color32, CornerRadius, FontId, Layout, Margin, Rect, RichText, Sense, Stroke, StrokeKind, Ui};
 
 /// An engine in the Details: what it is, what it is doing, who uses it, and what it runs.
-pub(super) struct Engine {
+struct Engine {
     label: String,
     word: String,
     color: Color32,
-    chats: Vec<crafthub::control::ChatStatus>,
+    chats: Vec<ChatGroup>,
     pid: u32,
     started: u64,
     memory: u64,
     programs: Vec<crafthub::control::ProgramStatus>,
 }
 
+/// What the heading of an app says, in a wide window and in a narrow one.
+struct AppTitle {
+    name: String,
+    /// Where it comes from, when it isn't one of ArtCraft's own.
+    origin: Option<String>,
+    tagline: Option<String>,
+    /// It has a port, and it can be changed.
+    port: bool,
+    /// How long its server has run and the memory it holds, and which process it is.
+    server: Option<(String, String)>,
+}
+
+impl AppTitle {
+    fn of(row: &Row) -> AppTitle {
+        let app = &row.app;
+        let server = row.state.status.as_ref().map(|status| {
+            let running = tr!("server running {time}", time = since(status.started_at));
+            let running = if status.memory > 0 { format!("{running}, {}", bytes(status.memory)) } else { running };
+            (running, tr!("The hub's server for this app, process {pid}", pid = status.pid))
+        });
+        AppTitle {
+            name: model::name_in_details(app),
+            origin: match app.origin {
+                Origin::Custom => Some(tr!("custom")),
+                Origin::Community => Some(tr!("community")),
+                Origin::Official => None,
+            },
+            tagline: (!app.tagline.is_empty() && app.live.is_none()).then(|| lang::any(&app.tagline)),
+            port: app.port != 0 && app.installed(),
+            server,
+        }
+    }
+}
+
 /// Below this width, the Details stack each app's details instead of setting them in columns.
-pub(super) const NARROW_DETAILS: f32 = 800.0;
+const NARROW_DETAILS: f32 = 800.0;
 
 /// An engine's chats: each assistant's dot and name, with how many chats it has; faded, with a
 /// ring, when they only connected. Within `width`, those that don't fit are counted in a "+N"
 /// that names them on hover; with no width, they wrap.
-pub(super) fn chat_names(ui: &mut Ui, chats: &[crafthub::control::ChatStatus], width: Option<f32>) {
-    let groups = chat_groups(chats);
+fn chat_names(ui: &mut Ui, groups: &[ChatGroup], width: Option<f32>) {
     let spacing = ui.spacing().item_spacing.x;
     let item_width = |ui: &Ui, group: &ChatGroup| 10.0 + 5.0 + galley(ui, &group.label(), 12.5, th().text).size().x;
     let mut shown = groups.len();
@@ -33,7 +82,7 @@ pub(super) fn chat_names(ui: &mut Ui, chats: &[crafthub::control::ChatStatus], w
             let more = galley(ui, &format!("+{}", groups.len()), 12.5, th().muted).size().x + spacing;
             let mut used = 0.0;
             shown = 0;
-            for group in &groups {
+            for group in groups {
                 let next = item_width(ui, group) + if shown > 0 { spacing } else { 0.0 };
                 if used + next + more > width {
                     break;
@@ -67,32 +116,18 @@ pub(super) fn chat_names(ui: &mut Ui, chats: &[crafthub::control::ChatStatus], w
     }
 }
 
-/// How long a process has run, the memory it holds and its number, in words on one line:
-/// "running 2 h · 412 MB · process 1234".
-pub(super) fn figures_in_words(started: u64, memory: u64, pid: u32) -> String {
-    let mut parts = Vec::new();
-    if started != 0 {
-        parts.push(tr!("running {time}", time = since(started)));
-    }
-    if memory > 0 {
-        parts.push(bytes(memory));
-    }
-    parts.push(tr!("process {pid}", pid = pid));
-    parts.join(" · ")
-}
-
 /// The widest a filter's button gets: longer words are cut short.
-pub(super) const FILTER_BUTTON_MAX: f32 = 180.0;
+const FILTER_BUTTON_MAX: f32 = 180.0;
 
 /// How wide a filter's button is for these words, with a dot before them or not.
-pub(super) fn filter_button_width(ui: &Ui, label: &str, dot: bool) -> f32 {
+fn filter_button_width(ui: &Ui, label: &str, dot: bool) -> f32 {
     let extra = 34.0 + if dot { 14.0 } else { 0.0 };
     (galley(ui, label, 13.0, th().text).size().x + extra).min(FILTER_BUTTON_MAX)
 }
 
 /// A filter's button: what is picked, a dot in the first assistant picked's colour, and a small
 /// triangle. A click opens its menu, `id`.
-pub(super) fn filter_button(ui: &mut Ui, id: egui::Id, label: &str, dot: Option<Color32>, active: bool) -> egui::Response {
+fn filter_button(ui: &mut Ui, id: egui::Id, label: &str, dot: Option<Color32>, active: bool) -> egui::Response {
     let width = filter_button_width(ui, label, dot.is_some());
     let (rect, button) = ui.allocate_exact_size(vec2(width, 30.0), Sense::click());
     button.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, label));
@@ -122,7 +157,7 @@ pub(super) fn filter_button(ui: &mut Ui, id: egui::Id, label: &str, dot: Option<
 
 /// A line of a menu where several things can be picked: a box, ticked when picked, a dot in an
 /// assistant's colour, the words, and how many apps it has, at the right.
-pub(super) fn check_item(ui: &mut Ui, text: &str, color: Color32, count: usize, chosen: bool, dot: Option<Color32>) -> egui::Response {
+fn check_item(ui: &mut Ui, text: &str, color: Color32, count: usize, chosen: bool, dot: Option<Color32>) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 31.0), Sense::click());
     response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, chosen, text));
     let y = rect.center().y;
@@ -150,37 +185,15 @@ pub(super) fn check_item(ui: &mut Ui, text: &str, color: Color32, count: usize, 
 }
 
 /// Picks `item` in a filter, or takes it out when it was picked.
-pub(super) fn toggle<T: PartialEq>(picked: &mut Vec<T>, item: T) {
+fn toggle<T: PartialEq>(picked: &mut Vec<T>, item: T) {
     match picked.iter().position(|other| *other == item) {
         Some(at) => drop(picked.remove(at)),
         None => picked.push(item),
     }
 }
 
-/// "412 MB", "1.2 GB"; a dash for none.
-pub(super) fn bytes(count: u64) -> String {
-    const MB: f64 = 1024.0 * 1024.0;
-    match count as f64 / MB {
-        0.0 => "—".to_string(),
-        mb if mb < 1.0 => "1 MB".to_string(),
-        mb if mb < 1024.0 => format!("{} MB", mb.round()),
-        mb => format!("{:.1} GB", mb / 1024.0),
-    }
-}
-
-/// "52 min", "2 h 10 min", since a time in seconds since the epoch.
-pub(super) fn since(started: u64) -> String {
-    let now = crafthub::timefmt::now_secs();
-    let minutes = now.saturating_sub(started) / 60;
-    match minutes {
-        0 => tr!("under a minute"),
-        m if m < 60 => tr!("{m} min", m = m),
-        m => tr!("{h} h {m} min", h = m / 60, m = m % 60),
-    }
-}
-
 /// An engine's state in a word, and its colour.
-pub(super) fn engine_state(state: EngineState, working: bool) -> (String, Color32) {
+fn engine_state(state: EngineState, working: bool) -> (String, Color32) {
     match state {
         _ if working => (tr!("working"), th().jade_text),
         EngineState::Ready => (tr!("idle"), th().muted),
@@ -192,7 +205,7 @@ pub(super) fn engine_state(state: EngineState, working: bool) -> (String, Color3
 }
 
 /// An app's state in the Details, in a word.
-pub(super) fn state_in_details(row: &Row) -> (String, Color32) {
+fn state_in_details(row: &Row) -> (String, Color32) {
     let state = &row.state;
     match state.kind {
         StateKind::On if state.status.as_ref().is_some_and(|s| s.chats.iter().chain(s.workspaces.iter().flat_map(|w| &w.chats)).any(model::working_now)) => {
@@ -213,7 +226,8 @@ pub(super) fn state_in_details(row: &Row) -> (String, Color32) {
 impl Panel {
     /// What runs for each app, who uses it, for how long, as which process; every action for an
     /// app in its ···.
-    pub(crate) fn details_tab(&mut self, ui: &mut Ui, rows: &[Row], overview: &Overview, busy: Option<&Busy>) {
+    pub fn details_tab(&mut self, ui: &mut Ui, now: &Now) {
+        let (rows, overview) = (&now.rows, &now.overview);
         let focus = self.details_focus.take();
         // An app opened from the overview always shows: the filters let it.
         if focus.is_some() {
@@ -241,10 +255,12 @@ impl Panel {
             let focused = focus.as_deref() == Some(row.app.base_id()) && row.app.live.is_none();
             let frame = egui::Frame::new().fill(th().surface).corner_radius(12).inner_margin(Margin { left: 16, right: 14, top: 10, bottom: 10 });
             let frame = if focused { frame.stroke(Stroke::new(1.5_f32, th().jade)) } else { frame };
-            let shown = frame.show(ui, |ui| {
+            let mut place = place_of(ui, &row.app.id, ui.available_rect_before_wrap());
+            let shown = frame.show(&mut place, |ui| {
                 ui.set_width(ui.available_width());
-                self.detail_block(ui, row, busy);
+                self.detail_block(ui, row, now);
             });
+            ui.advance_cursor_after_rect(shown.response.rect);
             if focused {
                 shown.response.scroll_to_me(Some(Align::TOP));
             }
@@ -252,12 +268,12 @@ impl Panel {
         }
     }
 
-    pub(super) fn open_details(&mut self, id: &str) {
+    pub fn open_details(&mut self, id: &str) {
         self.tab = Tab::Details;
         self.details_focus = Some(id.to_string());
     }
 
-    pub(super) fn clear_details_filters(&mut self) {
+    fn clear_details_filters(&mut self) {
         self.details_search.clear();
         self.details_show.clear();
         self.details_by.clear();
@@ -266,12 +282,12 @@ impl Panel {
     /// The search, and two menus where several can be picked: the states, with how many apps each
     /// has, and the assistants using them. On one line, or the search over the menus when the
     /// window is too narrow for both.
-    pub(super) fn details_filters(&mut self, ui: &mut Ui, present: &[&Row], overview: &Overview) {
+    fn details_filters(&mut self, ui: &mut Ui, present: &[&Row], overview: &Overview) {
         // The assistants that used an app recently; one picked that no longer has goes from the filter.
         let users: Vec<&model::Assistant> = overview.assistants.iter().filter(|assistant| !assistant.apps.is_empty()).collect();
-        let key = |assistant: &model::Assistant| model::assistant_key(assistant.client, &assistant.name);
-        self.details_by.retain(|picked| users.iter().any(|assistant| key(assistant) == *picked));
-        let picked_users: Vec<&model::Assistant> = self.details_by.iter().filter_map(|picked| users.iter().find(|a| key(a) == *picked).copied()).collect();
+        self.details_by.retain(|picked| users.iter().any(|assistant| assistant.key() == *picked));
+        let picked_users: Vec<&model::Assistant> =
+            self.details_by.iter().filter_map(|picked| users.iter().find(|assistant| assistant.key() == *picked).copied()).collect();
         let states_label = model::picked_label(&self.details_show.iter().map(|show| show.label()).collect::<Vec<_>>(), tr!("State"));
         let users_label = model::picked_label(&picked_users.iter().map(|a| a.name.clone()).collect::<Vec<_>>(), tr!("Assistants"));
         let menus = filter_button_width(ui, &states_label, false)
@@ -287,6 +303,7 @@ impl Panel {
                 .margin(Margin::symmetric(12, 7))
                 .font(FontId::proportional(13.0));
             let searching = ui.add(field);
+            name_field(&searching, &tr!("Search apps"));
             if this.details_search.is_empty() {
                 ui.add_space(10.0);
             } else {
@@ -305,7 +322,8 @@ impl Panel {
             // The states.
             let id = egui::Id::new("details states");
             let button = filter_button(ui, id, &states_label, None, !states.is_empty());
-            checklist(ui, id, &button, button.rect.left_bottom() + vec2(0.0, 6.0), egui::Align2::LEFT_TOP, 230.0, |ui| {
+            let at = button.rect.left_bottom() + vec2(0.0, 6.0);
+            Popup { id, name: &tr!("State"), button: &button, at, pivot: egui::Align2::LEFT_TOP, width: 230.0, stays: true }.show(ui, |ui| {
                 for show in model::Show::EVERY {
                     let count = present.iter().filter(|row| model::shows(row, overview, &[show], &search, &by)).count();
                     let chosen = states.contains(&show);
@@ -328,13 +346,14 @@ impl Panel {
             let id = egui::Id::new("details assistants");
             let first = picked_users.first().map(|assistant| theme::client_color(assistant.client));
             let button = filter_button(ui, id, &users_label, first, first.is_some());
-            checklist(ui, id, &button, button.rect.left_bottom() + vec2(0.0, 6.0), egui::Align2::LEFT_TOP, 250.0, |ui| {
+            let at = button.rect.left_bottom() + vec2(0.0, 6.0);
+            Popup { id, name: &tr!("Assistants"), button: &button, at, pivot: egui::Align2::LEFT_TOP, width: 250.0, stays: true }.show(ui, |ui| {
                 for assistant in &users {
-                    let assistant_key = key(assistant);
-                    let count = present.iter().filter(|row| model::shows(row, overview, &states, &search, std::slice::from_ref(&assistant_key))).count();
-                    let chosen = by.contains(&assistant_key);
+                    let key = assistant.key();
+                    let count = present.iter().filter(|row| model::shows(row, overview, &states, &search, std::slice::from_ref(&key))).count();
+                    let chosen = by.contains(&key);
                     if check_item(ui, &assistant.name, th().text, count, chosen, Some(theme::client_color(assistant.client))).clicked() {
-                        toggle(&mut this.details_by, assistant_key);
+                        toggle(&mut this.details_by, key);
                     }
                 }
                 if !by.is_empty() {
@@ -357,41 +376,38 @@ impl Panel {
         }
     }
 
-    pub(super) fn detail_block(&mut self, ui: &mut Ui, row: &Row, busy: Option<&Busy>) {
+    fn detail_block(&mut self, ui: &mut Ui, row: &Row, now: &Now) {
         let (app, state) = (&row.app, &row.state);
-        let wait = busy.is_some_and(|b| b.app.as_deref() == Some(app.id.as_str()));
         // Narrow, the state and the ··· go on the name's line, the settings under it on lines of
         // their own, and each engine's details stack instead of standing in columns.
         let narrow = ui.available_width() < NARROW_DETAILS;
         if narrow {
-            self.detail_header_narrow(ui, row, wait, busy);
+            self.detail_header_narrow(ui, row, now);
         } else {
-            self.detail_header(ui, row, wait, busy);
+            self.detail_header(ui, row, now);
         }
         let Some(status) = &state.status else { return };
-        self.engines(ui, app, status, narrow);
+        self.engines(ui, app, status, &now.clients, narrow);
     }
 
     /// An app's name, its state and its ···, and its settings, in the width of a wide window.
-    pub(super) fn detail_header(&mut self, ui: &mut Ui, row: &Row, wait: bool, busy: Option<&Busy>) {
+    fn detail_header(&mut self, ui: &mut Ui, row: &Row, now: &Now) {
         let (app, state) = (&row.app, &row.state);
+        let (title, wait) = (AppTitle::of(row), now.working());
         ui.horizontal(|ui| {
             let (bar, _) = ui.allocate_exact_size(vec2(4.0, 30.0), Sense::hover());
-            ui.painter().rect_filled(bar, CornerRadius::same(2), Color32::from_rgb(app.color[0], app.color[1], app.color[2]));
+            ui.painter().rect_filled(bar, CornerRadius::same(2), theme::rgb(app.color));
             ui.add_space(6.0);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 3.0;
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    let name = model::name_in_details(app);
-                    ui.label(words(name, 15.5, th().strong));
-                    match app.origin {
-                        Origin::Custom => drop(ui.label(words(tr!("custom"), SMALL_SIZE, th().caption))),
-                        Origin::Community => drop(ui.label(words(tr!("community"), SMALL_SIZE, th().caption))),
-                        Origin::Official => {}
+                    ui.label(words(title.name, 15.5, th().strong));
+                    if let Some(origin) = title.origin {
+                        ui.label(words(origin, SMALL_SIZE, th().caption));
                     }
-                    if !app.tagline.is_empty() && app.live.is_none() {
-                        ui.label(words(lang::any(&app.tagline), SMALL_SIZE, th().muted));
+                    if let Some(tagline) = title.tagline {
+                        ui.label(words(tagline, SMALL_SIZE, th().muted));
                     }
                 });
                 ui.horizontal(|ui| {
@@ -401,27 +417,26 @@ impl Panel {
                         ui.set_width(files_width);
                         self.files_value(ui, app, state, wait);
                     });
-                    if app.port != 0 && app.installed() {
+                    if title.port {
                         ui.label(words("·", 12.0, th().caption));
                         ui.label(words(tr!("port"), 12.0, th().caption));
                         self.port_field(ui, app, wait);
                     }
-                    if let Some(status) = &state.status {
+                    if let Some((server, process)) = title.server {
                         ui.label(words("·", 12.0, th().caption));
-                        let server = tr!("server running {time}", time = since(status.started_at));
-                        let server = if status.memory > 0 { format!("{server}, {}", bytes(status.memory)) } else { server };
-                        ui.label(words(server, 12.0, th().muted)).on_hover_text(tr!("The hub's server for this app, process {pid}", pid = status.pid));
+                        ui.label(words(server, 12.0, th().muted)).on_hover_text(process);
                     }
                 });
             });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.state_and_menu(ui, row, wait, busy));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.state_and_menu(ui, row, now));
         });
     }
 
     /// The same in a narrow window: the name with the state and the ··· at the right, what the
     /// app is, then its files, its port and its server, each on a line of its own.
-    pub(super) fn detail_header_narrow(&mut self, ui: &mut Ui, row: &Row, wait: bool, busy: Option<&Busy>) {
+    fn detail_header_narrow(&mut self, ui: &mut Ui, row: &Row, now: &Now) {
         let (app, state) = (&row.app, &row.state);
+        let (title, wait) = (AppTitle::of(row), now.working());
         ui.horizontal_top(|ui| {
             let (bar, _) = ui.allocate_exact_size(vec2(4.0, 1.0), Sense::hover());
             ui.add_space(6.0);
@@ -430,18 +445,12 @@ impl Panel {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     let (word, _) = state_in_details(row);
-                    let state_width = if wait { 14.0 } else { galley(ui, &word, 13.0, th().text).size().x } + 10.0 + 34.0;
-                    let name = model::name_in_details(app);
-                    label_up_to(ui, ui.available_width() - state_width - 8.0, words(name, 15.5, th().strong));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.state_and_menu(ui, row, wait, busy));
+                    let turning = now.busy_with(&app.id).is_some();
+                    let state_width = if turning { 14.0 } else { galley(ui, &word, 13.0, th().text).size().x } + 10.0 + 34.0;
+                    label_up_to(ui, ui.available_width() - state_width - 8.0, words(title.name, 15.5, th().strong));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.state_and_menu(ui, row, now));
                 });
-                let origin = match app.origin {
-                    Origin::Custom => Some(tr!("custom")),
-                    Origin::Community => Some(tr!("community")),
-                    Origin::Official => None,
-                };
-                let tagline = (!app.tagline.is_empty() && app.live.is_none()).then(|| lang::any(&app.tagline));
-                let about = [origin, tagline].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+                let about = [title.origin, title.tagline].into_iter().flatten().collect::<Vec<_>>().join(" · ");
                 if !about.is_empty() {
                     ui.add(egui::Label::new(words(about, SMALL_SIZE, th().muted)).wrap());
                 }
@@ -450,36 +459,148 @@ impl Panel {
                     ui.set_width(files_width);
                     self.files_value(ui, app, state, wait);
                 });
-                let port = app.port != 0 && app.installed();
-                if port || state.status.is_some() {
+                if title.port || title.server.is_some() {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
-                        if port {
+                        if title.port {
                             ui.label(words(tr!("port"), 12.0, th().caption));
                             self.port_field(ui, app, wait);
                         }
-                        if let Some(status) = &state.status {
-                            if port {
+                        if let Some((server, process)) = title.server {
+                            if title.port {
                                 ui.label(words("·", 12.0, th().caption));
                             }
-                            let server = tr!("server running {time}", time = since(status.started_at));
-                            let server = if status.memory > 0 { format!("{server}, {}", bytes(status.memory)) } else { server };
-                            ui.add(egui::Label::new(words(server, 12.0, th().muted)).truncate())
-                                .on_hover_text(tr!("The hub's server for this app, process {pid}", pid = status.pid));
+                            ui.add(egui::Label::new(words(server, 12.0, th().muted)).truncate()).on_hover_text(process);
                         }
                     });
                 }
             });
             let bar = Rect::from_x_y_ranges(bar.x_range(), block.response.rect.y_range());
-            ui.painter().rect_filled(bar, CornerRadius::same(2), Color32::from_rgb(app.color[0], app.color[1], app.color[2]));
+            ui.painter().rect_filled(bar, CornerRadius::same(2), theme::rgb(app.color));
         });
     }
 
+    /// What the engine works on: the open library with its Release button, or the folders it may
+    /// use with their Change button.
+    fn files_value(&mut self, ui: &mut Ui, app: &App, state: &AppState, busy: bool) {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let none = |ui: &mut Ui| drop(ui.label(RichText::new("—").color(th().muted)));
+        if !app.configured {
+            return none(ui);
+        }
+        // The text gives way to its button, which stays at the column's right edge.
+        let button = |text: String| Flat::new(text, Look::Plain).small();
+        if app.profile.library {
+            match &state.library {
+                Some(library) => {
+                    let release = button(tr!("Release"));
+                    let room = ui.available_width() - release.size(ui).x - 8.0;
+                    label_up_to(ui, room, RichText::new(tr!("Library: {name}", name = file_name(library))).color(th().text)).on_hover_text(library);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.add_enabled(!busy, release).on_hover_text(tr!("Close it, so the desktop app can open it")).clicked() {
+                            self.send(Job::CloseLibrary(app.id.clone()));
+                        }
+                    });
+                }
+                None => {
+                    drop(ui.label(RichText::new(tr!("Library: none open")).color(th().muted)).on_hover_text(tr!("The assistant opens the library it needs")))
+                }
+            }
+        } else if let Some(files) = app.files() {
+            let change = button(tr!("Change…"));
+            let room = ui.available_width() - change.size(ui).x - 8.0;
+            // Where an app that saves into one folder only saves, when that isn't plain to see.
+            let saving = files.save.as_ref().filter(|_| files.folders.len() != 1).map(|save| tr!("It saves only into {folder}.", folder = save));
+            match files.folders.as_slice() {
+                [] => {
+                    let (label, tip) = match &files.drive {
+                        // It takes one folder only: for any file, one drive.
+                        Some(drive) => (
+                            tr!("Any file on {drive}", drive = drive),
+                            tr!("This engine takes one folder only, so it is given the drive of your home folder: an assistant can have it open or save any file there."),
+                        ),
+                        None => (tr!("Any file you can open"), tr!("Not restricted: an assistant can have this engine open or save any file you can.")),
+                    };
+                    let tip = saving.map_or(tip.clone(), |saving| format!("{tip} {saving}"));
+                    label_up_to(ui, room, RichText::new(label).color(th().amber_text)).on_hover_text(tip);
+                }
+                [only] => drop(label_up_to(ui, room, RichText::new(only).color(th().text)).on_hover_text(only)),
+                [first, more @ ..] => {
+                    let tip = [Some(files.folders.join("\n")), saving].into_iter().flatten().collect::<Vec<_>>().join("\n");
+                    // The count has its own place, so it stays when the first folder is cut short.
+                    let count = format!("+{}", more.len());
+                    let count_width = galley(ui, &count, BODY_SIZE, th().text).size().x + 8.0;
+                    label_up_to(ui, room - count_width, RichText::new(first).color(th().text)).on_hover_text(&tip);
+                    ui.label(RichText::new(count).color(th().text)).on_hover_text(&tip);
+                }
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.add_enabled(!busy, change).clicked() {
+                    self.window = Some(Window::Files(RootEdit {
+                        id: app.id.clone(),
+                        name: app.name.clone(),
+                        any: files.any(),
+                        several: app.profile.multi_root,
+                        single_save: app.profile.single_write_root,
+                        every_drive: app.profile.root_required,
+                        save: files.save.clone().unwrap_or_else(paths::home_drive),
+                        folders: files.folders,
+                        running: state.is_on(),
+                    }));
+                }
+            });
+        } else {
+            none(ui);
+        }
+    }
+
+    /// The port, in a field: typed, then taken on Enter or when the field is left.
+    fn port_field(&mut self, ui: &mut Ui, app: &App, busy: bool) {
+        let typed = self.ports.get(&app.id).cloned();
+        let half_typed = typed.is_some();
+        let mut text = typed.unwrap_or_else(|| app.port.to_string());
+        let field = ui.add_enabled(
+            !busy,
+            egui::TextEdit::singleline(&mut text)
+                .font(FontId::monospace(BODY_SIZE))
+                .text_color(th().strong)
+                .margin(Margin::symmetric(9, 5))
+                .desired_width(45.0)
+                .char_limit(5),
+        );
+        name_field(&field, &tr!("Port of {name}", name = app.name));
+        // A field that waits loses the focus, which isn't leaving it: what is typed so far stays, to
+        // go on with afterwards.
+        if busy {
+            return;
+        }
+        text.retain(|c| c.is_ascii_digit());
+        if field.lost_focus() {
+            self.ports.remove(&app.id);
+            let cancelled = ui.input(|input| input.key_pressed(egui::Key::Escape));
+            match text.parse::<u16>() {
+                _ if cancelled || text.is_empty() => {}
+                Ok(port) if port != app.port => self.send(Job::SetPort(app.id.clone(), port)),
+                Ok(_) => {}
+                // Only digits: there are too many.
+                Err(_) => {
+                    lock(&self.shared).say(Note::plain(tr!("Ports go up to 65535."), tr!("{name} stays on port {port}.", name = app.name, port = app.port)))
+                }
+            }
+        } else if field.has_focus() {
+            self.ports.insert(app.id.clone(), text);
+        } else if half_typed && ui.memory(|memory| memory.focused().is_none()) {
+            field.request_focus();
+        } else {
+            self.ports.remove(&app.id);
+        }
+    }
+
     /// The state in a word, or a turning arc while something is under way, and the ··· at the right.
-    pub(super) fn state_and_menu(&mut self, ui: &mut Ui, row: &Row, wait: bool, busy: Option<&Busy>) {
+    fn state_and_menu(&mut self, ui: &mut Ui, row: &Row, now: &Now) {
         ui.spacing_mut().item_spacing.x = 10.0;
-        self.app_menu(ui, row, wait || busy.is_some());
-        if wait {
+        self.app_menu(ui, row, now.working());
+        if now.busy_with(&row.app.id).is_some() {
             let (rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
             paint_turning(ui, rect.center(), 5.5, th().on);
         } else {
@@ -491,7 +612,7 @@ impl Panel {
     /// What runs for an app: the shared engine (or its window), each private one, who uses each,
     /// for how long, with how much memory, as which process, and the programs each started. In
     /// columns, or stacked on short lines in a narrow window.
-    pub(super) fn engines(&mut self, ui: &mut Ui, app: &App, status: &crafthub::control::Status, narrow: bool) {
+    fn engines(&mut self, ui: &mut Ui, app: &App, status: &crafthub::control::Status, clients: &[ClientRow], narrow: bool) {
         // What runs: the shared engine (or the window), each private one.
         let label = if app.live.is_some() { tr!("In the window") } else { tr!("Shared") };
         let (word, color) = engine_state(status.engine.state, status.chats.iter().any(model::working_now));
@@ -499,7 +620,7 @@ impl Panel {
             label,
             word,
             color,
-            chats: status.chats.clone(),
+            chats: chat_groups(&status.chats, clients),
             pid: status.engine.pid,
             started: status.engine.started_at,
             memory: status.engine.memory,
@@ -511,7 +632,7 @@ impl Panel {
                 label: tr!("Private {name}", name = workspace.name),
                 word,
                 color,
-                chats: workspace.chats.clone(),
+                chats: chat_groups(&workspace.chats, clients),
                 pid: workspace.pid,
                 started: workspace.started_at,
                 memory: workspace.memory,
@@ -605,7 +726,7 @@ impl Panel {
     }
 
     /// Every action for an app, in its ···.
-    pub(super) fn app_menu(&mut self, ui: &mut Ui, row: &Row, wait: bool) {
+    fn app_menu(&mut self, ui: &mut Ui, row: &Row, wait: bool) {
         let (app, state) = (&row.app, &row.state);
         let id = egui::Id::new(("more", &app.id));
         let open = ui.memory(|memory| memory.is_popup_open(id));
@@ -619,7 +740,8 @@ impl Panel {
         let custom = app.origin == Origin::Custom;
         let live = app.live.is_some();
         let can_go_live = row.can_go_live && app.configured && app.installed() && !row.live_set_up;
-        more_menu(ui, id, &more, |ui| {
+        let at = more.rect.right_bottom() + vec2(0.0, 4.0);
+        Popup { id, name: &app.name, button: &more, at, pivot: egui::Align2::RIGHT_TOP, width: 228.0, stays: false }.show(ui, |ui| {
             match state.kind {
                 StateKind::New => {
                     if menu_item(ui, &tr!("Add"), th().text, None, app.available()).clicked() {
