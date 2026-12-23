@@ -11,6 +11,7 @@ pub mod config;
 pub mod control;
 pub mod discover;
 pub mod doctor;
+pub mod download;
 pub mod fetch;
 pub mod files;
 pub mod guide;

@@ -7,6 +7,7 @@
 //! release's SHA256SUMS.txt and the program is signed by the app's own Apple team (from the catalog).
 
 use crate::catalog::CatalogApp;
+use crate::download::{self, plain_version};
 use crate::{discover, files, lock, paths, proc};
 use std::ffi::OsStr;
 use std::fs;
@@ -24,11 +25,6 @@ fn binary(app: &CatalogApp) -> &str {
     }
 }
 
-/// A version as it may appear in a URL and a file name: nothing but digits, letters, `.`, `-`, `+`.
-fn plain_version(version: &str) -> bool {
-    !version.is_empty() && version.len() < 40 && version.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'))
-}
-
 /// The version of the desktop app installed on this computer.
 pub fn desktop_version(app: &CatalogApp) -> Option<String> {
     let plist = discover::mac_bundle(app)?.join("Contents/Info.plist");
@@ -43,6 +39,11 @@ pub fn desktop_version(app: &CatalogApp) -> Option<String> {
 /// The version of the tool the hub fetched for the app, if it fetched one.
 pub fn fetched_version(app: &CatalogApp) -> Option<String> {
     fs::read_to_string(discover::tool_dir(app).join(VERSION_FILE)).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+}
+
+/// Whether an app's tool is one the hub fetched.
+pub fn is_ours(cli: &[String]) -> bool {
+    cli.first().is_some_and(|program| Path::new(program).starts_with(paths::tools_dir()))
 }
 
 /// Whether the tool the hub fetched is for another version than the desktop app now installed (the
@@ -75,29 +76,6 @@ fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
 
 fn tool(name: &str) -> PathBuf {
     paths::find_in_path(name).unwrap_or_else(|| PathBuf::from("/usr/bin").join(name))
-}
-
-fn download(url: &str, to: &Path) -> Result<(), String> {
-    // curl gives up after its own 15 minutes; this is only in case it hangs past them.
-    let out = proc::run_for(
-        &tool("curl"),
-        &[
-            OsStr::new("-fsSL"),
-            OsStr::new("--proto"),
-            OsStr::new("=https"),
-            OsStr::new("--max-time"),
-            OsStr::new("900"),
-            OsStr::new("-o"),
-            to.as_os_str(),
-            OsStr::new(url),
-        ],
-        Duration::from_secs(16 * 60),
-    );
-    if out.ok {
-        Ok(())
-    } else {
-        Err(format!("could not download {url}: {}", out.text))
-    }
 }
 
 /// Downloads the app's command-line tool for the installed version of its desktop app and puts it
@@ -135,12 +113,12 @@ pub fn fetch_cli(app: &CatalogApp) -> Result<PathBuf, String> {
 
 fn fetch_into(app: &CatalogApp, staging: &Path, base: &str, asset: &str, program: &str, version: &str) -> Result<PathBuf, String> {
     let sums_file = staging.join("SHA256SUMS.txt");
-    download(&format!("{base}/SHA256SUMS.txt"), &sums_file)?;
+    download::to_file(&format!("{base}/SHA256SUMS.txt"), &sums_file)?;
     let sums = fs::read_to_string(&sums_file).map_err(|e| e.to_string())?;
     let expected = listed_sum(&sums, asset).ok_or_else(|| format!("The {} {version} release has no {asset}.", app.name))?;
 
     let zip = staging.join(asset);
-    download(&format!("{base}/{asset}"), &zip)?;
+    download::to_file(&format!("{base}/{asset}"), &zip)?;
     let summed = proc::run(&tool("shasum"), &[OsStr::new("-a"), OsStr::new("256"), zip.as_os_str()]);
     let actual = summed.stdout.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
     if !summed.ok || actual != expected {
@@ -195,14 +173,5 @@ mod tests {
         );
         assert_eq!(listed_sum(sums, "pdfcraft-cli-0.21.1-macos"), None);
         assert_eq!(listed_sum("short  x.zip", "x.zip"), None);
-    }
-
-    #[test]
-    fn versions_must_be_plain() {
-        assert!(plain_version("0.21.1"));
-        assert!(plain_version("1.0.0-beta.2"));
-        assert!(!plain_version("0.1/../../x"));
-        assert!(!plain_version("0.1?x=1"));
-        assert!(!plain_version(""));
     }
 }

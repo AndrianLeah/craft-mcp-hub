@@ -12,7 +12,7 @@
 
 use crate::config::LIVE_SUFFIX;
 use crate::hub::valid_id;
-use crate::{files, paths, proc, sync};
+use crate::{download, files, paths, sync};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use ed25519_dalek::{Signature, VerifyingKey};
@@ -312,21 +312,11 @@ fn with_extra_apps(mut catalog: Catalog) -> Catalog {
     catalog
 }
 
-/// Downloads a file with the system's `curl`, as text.
-fn download(curl: &Path, url: &str, max: usize) -> Result<String, String> {
-    let out = proc::run(curl, &["-fsSL", "--max-time", "30", "--max-filesize", &max.to_string(), url]);
-    if !out.ok {
-        return Err(format!("could not download {url}: {}", out.text));
-    }
-    Ok(out.stdout)
-}
-
 /// Downloads the current catalog and its signature, and keeps them once the signature checks out.
 /// It is the newest copy then, so the one in use. Returns how many apps it lists.
 pub fn update() -> Result<usize, String> {
-    let curl = paths::find_in_path("curl").ok_or("curl was not found on this computer")?;
-    let catalog = download(&curl, CATALOG_URL, MAX_CATALOG_BYTES)?;
-    let signature = download(&curl, SIGNATURE_URL, MAX_SIGNATURE_BYTES)?;
+    let catalog = download::text(CATALOG_URL, MAX_CATALOG_BYTES)?;
+    let signature = download::text(SIGNATURE_URL, MAX_SIGNATURE_BYTES)?;
     let listed = verified(&catalog, &signature, pinned_key()).map_err(|why| format!("The catalog from {CATALOG_URL} was not kept: {why}."))?;
     let file = paths::catalog_cache();
     files::write_atomic(&signature_file(&file), signature.as_bytes()).map_err(|e| e.to_string())?;
@@ -564,9 +554,8 @@ former_names = ["D:Sneaky", "Fine"]
     #[test]
     #[ignore = "downloads the catalog from getartcraft.com"]
     fn the_published_catalog_verifies_with_the_launchers_key() {
-        let curl = paths::find_in_path("curl").expect("curl");
-        let catalog = download(&curl, CATALOG_URL, MAX_CATALOG_BYTES).unwrap();
-        let signature = download(&curl, SIGNATURE_URL, MAX_SIGNATURE_BYTES).unwrap();
+        let catalog = download::text(CATALOG_URL, MAX_CATALOG_BYTES).unwrap();
+        let signature = download::text(SIGNATURE_URL, MAX_SIGNATURE_BYTES).unwrap();
         let listed = verified(&catalog, &signature, pinned_key()).unwrap();
         assert!(listed.apps.iter().any(|a| a.id == "photocraft"));
     }

@@ -209,7 +209,7 @@ pub fn fetch_tools(only: Option<&str>) -> Result<Vec<Fetched>, String> {
         .into_iter()
         .filter_map(|listed| {
             let found = discover::find_cli(listed, &hub.config.app_folders);
-            let fetched_here = found.as_ref().and_then(|cli| cli.first()).is_some_and(|p| Path::new(p).starts_with(paths::tools_dir()));
+            let fetched_here = found.as_deref().is_some_and(fetch::is_ours);
             let outcome = if found.is_some() && !(fetched_here && fetch::outdated(listed)) {
                 only?;
                 Ok(format!("already installed ({})", found.unwrap_or_default().join(" ")))
@@ -232,7 +232,7 @@ pub fn update_tool(id: &str) -> Result<bool, String> {
         return Ok(false);
     }
     let found = discover::find_cli(listed, &hub.config.app_folders);
-    let fetched_here = found.as_ref().and_then(|cli| cli.first()).is_some_and(|p| Path::new(p).starts_with(paths::tools_dir()));
+    let fetched_here = found.as_deref().is_some_and(fetch::is_ours);
     let needed = match &found {
         None => discover::cli_fetchable(listed),
         Some(_) => fetched_here && fetch::outdated(listed),
