@@ -1,5 +1,6 @@
 //! Writing files that other programs also read, and that may hold their secrets.
 
+use crate::paths;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::Path;
@@ -7,7 +8,8 @@ use std::path::Path;
 /// Replaces a file's content in one step: readers see the old file or the new one, never half.
 ///
 /// The new file is private to the user while it is written and then takes over the old file's
-/// permissions, so a settings file holding API keys is never readable by more people than before.
+/// permissions (on Windows its access list), so a settings file holding API keys is never readable
+/// by more people than before.
 /// A symbolic link is written through, not replaced: settings kept in a dotfiles folder stay linked.
 pub fn write_atomic(path: &Path, content: &[u8]) -> io::Result<()> {
     replace(path, content, true)
@@ -21,7 +23,12 @@ pub fn write_private(path: &Path, content: &[u8]) -> io::Result<()> {
 fn replace(path: &Path, content: &[u8], keep_permissions: bool) -> io::Result<()> {
     let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     if let Some(dir) = target.parent() {
-        fs::create_dir_all(dir)?;
+        // The hub's folder, when this is the first thing in it, is for this user only.
+        if dir.starts_with(paths::hub_home()) {
+            create_private_dir(dir)?;
+        } else {
+            fs::create_dir_all(dir)?;
+        }
     }
     // A file made read-only is left alone, as on Windows, where it couldn't be replaced anyway.
     if fs::metadata(&target).is_ok_and(|meta| meta.permissions().readonly()) {
@@ -33,8 +40,17 @@ fn replace(path: &Path, content: &[u8], keep_permissions: bool) -> io::Result<()
     let mut name = target.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".crafthub-tmp-{}-{n}", std::process::id()));
     let temp = target.with_file_name(name);
-    let written = write_new(&temp, content).and_then(|()| {
-        if let Some(existing) = fs::metadata(&target).ok().filter(|_| keep_permissions) {
+    let existing = fs::metadata(&target).ok().filter(|_| keep_permissions);
+    let written = private_options().write(true).create(true).truncate(true).open(&temp).and_then(|mut file| {
+        // Before anything is in it.
+        #[cfg(windows)]
+        if existing.is_some() {
+            access_list::copy(&target, &temp)?;
+        }
+        file.write_all(content)?;
+        file.sync_all()?;
+        drop(file);
+        if let Some(existing) = existing {
             fs::set_permissions(&temp, existing.permissions())?;
         }
         fs::rename(&temp, &target)
@@ -58,10 +74,50 @@ pub fn private_options() -> OpenOptions {
     OpenOptions::new()
 }
 
-fn write_new(file: &Path, content: &[u8]) -> io::Result<()> {
-    let mut file = private_options().write(true).create(true).truncate(true).open(file)?;
-    file.write_all(content)?;
-    file.sync_all()
+/// Who may use a file, on Windows, where its permissions are only whether it is read-only.
+#[cfg(windows)]
+mod access_list {
+    use std::ffi::c_void;
+    use std::io;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+
+    const DACL_SECURITY_INFORMATION: u32 = 4;
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn GetFileSecurityW(file: *const u16, information: u32, descriptor: *mut c_void, size: u32, needed: *mut u32) -> i32;
+        fn SetFileSecurityW(file: *const u16, information: u32, descriptor: *const c_void) -> i32;
+    }
+
+    fn wide(path: &Path) -> Vec<u16> {
+        path.as_os_str().encode_wide().chain([0]).collect()
+    }
+
+    /// The file's access list, as the system keeps it. `None` on a disk that has none.
+    fn read(path: &Path) -> Option<Vec<u32>> {
+        let path = wide(path);
+        let mut needed = 0;
+        // SAFETY: a NUL-terminated string and a buffer of the size given, both alive for the call;
+        // the first call only asks for the size. The buffer is of `u32`, as the structure is.
+        unsafe {
+            GetFileSecurityW(path.as_ptr(), DACL_SECURITY_INFORMATION, std::ptr::null_mut(), 0, &mut needed);
+            let mut list = vec![0u32; (needed as usize).div_ceil(4)];
+            let read = GetFileSecurityW(path.as_ptr(), DACL_SECURITY_INFORMATION, list.as_mut_ptr().cast(), needed, &mut needed);
+            (read != 0 && !list.is_empty()).then_some(list)
+        }
+    }
+
+    /// Gives the new file `to` the access list of `from`, in the same folder. One like every new
+    /// file's there is left as it is: some network folders let nobody set one.
+    pub fn copy(from: &Path, to: &Path) -> io::Result<()> {
+        let Some(list) = read(from).filter(|list| read(to).as_ref() != Some(list)) else { return Ok(()) };
+        // SAFETY: as in `read`; the structure is one the system gave.
+        match unsafe { SetFileSecurityW(wide(to).as_ptr(), DACL_SECURITY_INFORMATION, list.as_ptr().cast()) } {
+            0 => Err(io::Error::last_os_error()),
+            _ => Ok(()),
+        }
+    }
 }
 
 /// Text without the byte order marks some editors put at its start, which parsers refuse.
@@ -69,7 +125,7 @@ pub fn without_bom(text: &str) -> &str {
     text.trim_start_matches('\u{feff}')
 }
 
-/// Creates a folder (and its parents) that only the user may enter.
+/// Creates a folder (and its parents) that only the user may enter. One that is there stays as it is.
 pub fn create_private_dir(dir: &Path) -> io::Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
@@ -79,6 +135,17 @@ pub fn create_private_dir(dir: &Path) -> io::Result<()> {
         builder.mode(0o700);
     }
     builder.create(dir)
+}
+
+/// Makes a folder that only the user may enter, also of one that is there: for the hub's own.
+pub fn make_private(dir: &Path) -> io::Result<()> {
+    create_private_dir(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -120,6 +187,34 @@ mod tests {
         write_atomic(&file, b"two").unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), "two");
         assert_eq!(fs::read_dir(&*dir).unwrap().count(), 1);
+    }
+
+    /// A settings file whose access was limited, because it holds keys, stays so.
+    #[cfg(windows)]
+    #[test]
+    fn keeps_who_may_read_a_file() {
+        let dir = Folder::new("files-access");
+        let (limited, plain) = (dir.join("limited.json"), dir.join("plain.json"));
+        let icacls = |file: &Path, change: &[&str]| {
+            let mut args = vec![file.to_string_lossy().into_owned()];
+            args.extend(change.iter().map(|arg| arg.to_string()));
+            let out = crate::proc::run(Path::new("icacls"), &args);
+            assert!(out.ok, "{}", out.text);
+            out.stdout
+        };
+        for file in [&limited, &plain] {
+            write_atomic(file, b"one").unwrap();
+        }
+        let me = std::env::var("USERNAME").unwrap();
+        icacls(&limited, &["/inheritance:r", "/grant:r", &format!("{me}:F")]);
+        for file in [&limited, &plain] {
+            let before = icacls(file, &[]);
+            write_atomic(file, b"two").unwrap();
+            assert_eq!(icacls(file, &[]), before);
+            assert_eq!(fs::read_to_string(file).unwrap(), "two");
+        }
+        // The entry given above, the only one, and the line that says how many files were looked at.
+        assert_eq!(icacls(&limited, &[]).lines().filter(|line| line.contains(":(")).count(), 1);
     }
 
     #[cfg(unix)]
