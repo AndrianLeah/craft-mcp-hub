@@ -11,7 +11,15 @@ pub const ALL: &[Test] = &[
     ("every_request_of_a_batch_is_answered_also_when_the_server_goes", every_request_of_a_batch_is_answered_also_when_the_server_goes),
     ("a_question_left_open_when_the_server_goes_is_withdrawn", a_question_left_open_when_the_server_goes_is_withdrawn),
     ("a_chat_with_an_app_that_was_uninstalled_is_told_so_at_once", a_chat_with_an_app_that_was_uninstalled_is_told_so_at_once),
+    ("an_engine_slow_to_start_ends_no_open_session", an_engine_slow_to_start_ends_no_open_session),
+    ("a_server_that_dies_is_started_again_for_a_client_set_up_by_hand", a_server_that_dies_is_started_again_for_a_client_set_up_by_hand),
+    ("a_chat_hears_that_its_tools_may_have_changed_with_a_new_server", a_chat_hears_that_its_tools_may_have_changed_with_a_new_server),
 ];
+
+/// What the app's bridges wrote in their log.
+fn bridge_log(hub: &TestHub) -> String {
+    fs::read_to_string(hub.home.join("logs").join("fake-client.log")).unwrap_or_default()
+}
 
 fn call(id: &str, tool: &str, text: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": tool, "arguments": { "text": text } } })
@@ -88,4 +96,62 @@ fn a_chat_with_an_app_that_was_uninstalled_is_told_so_at_once() {
         assert!(said.contains("is not installed"), "{said}");
         assert!(began.elapsed() < Duration::from_secs(10), "{id} waited {:?}", began.elapsed());
     }
+}
+
+/// `crafthub restart all` after an update, with chats open: an app that takes longer to start than
+/// a server lets a request wait used to be lost to all of them, as each bridge gave up.
+fn an_engine_slow_to_start_ends_no_open_session() {
+    let hub = TestHub::new("an_engine_slow_to_start_ends_no_open_session");
+    let port = hub.add_app("fake");
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    let before = hub.status(port).expect("the server answers");
+
+    hub.engines_take_to_start(Duration::from_secs(28));
+    kill_hard(before["pid"].as_u64().unwrap());
+    // Another chat starts the server: the first one's bridge finds it there, with its engine starting.
+    let _b = hub.connect("fake");
+    let began = Instant::now();
+    hub.wait_for_server(port, "the new server", |status| status["pid"] != before["pid"]);
+    // As long as the test may wait, twice: longer than the engine takes.
+    wait_for("the engine to take longer than the bridge used to wait", || (began.elapsed() > Duration::from_secs(24)).then_some(()));
+    let after = hub.wait_for_server(port, "the session to be back", |status| status["sessionNames"] == json!(["client-a 1.0"]));
+    assert_eq!(after["engine"]["state"], "ready", "{after}");
+    echo_once_back(&mut a);
+}
+
+/// A client the hub can't edit is given the app from `crafthub snippet`: no settings file the hub
+/// knows says that the app is on, and that doesn't mean that it was turned off.
+fn a_server_that_dies_is_started_again_for_a_client_set_up_by_hand() {
+    let hub = TestHub::new("a_server_that_dies_is_started_again_for_a_client_set_up_by_hand");
+    let port = hub.add_app("fake");
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    let before = hub.status(port).expect("the server answers");
+    kill_hard(before["pid"].as_u64().unwrap());
+    hub.wait_for_server(port, "the bridge to start the server again", |status| {
+        status["sessions"] == 1 && status["startedAt"].as_u64() > before["startedAt"].as_u64()
+    });
+    echo_once_back(&mut a);
+
+    // One that has been taken out of the hub meanwhile has nothing to be started from.
+    hub.run(&["remove", "fake"]);
+    wait_for("the bridge to give up", || bridge_log(&hub).contains("The server is gone: closing").then_some(()));
+    assert_eq!(hub.engine_starts().len(), 2);
+}
+
+/// After an update and `crafthub restart all`, an open chat went on with the tools of before.
+fn a_chat_hears_that_its_tools_may_have_changed_with_a_new_server() {
+    let hub = TestHub::new("a_chat_hears_that_its_tools_may_have_changed_with_a_new_server");
+    hub.add_app("fake");
+    let mut a = hub.connect("fake");
+    let init = a.initialize("client-a");
+    // The stand-in has tools and nothing else that is listed.
+    assert_eq!(init["capabilities"]["tools"]["listChanged"], true, "{init}");
+    assert!(a.notifications("notifications/tools/list_changed").is_empty());
+    hub.run(&["restart", "fake"]);
+    a.expect("the word that the tools may have changed", |message| message["method"] == "notifications/tools/list_changed");
+    echo_once_back(&mut a);
+    let others = a.unclaimed().into_iter().filter(|message| message["method"].as_str().is_some_and(|method| method.ends_with("/list_changed"))).count();
+    assert_eq!(others, 0, "it was told once, and of nothing else");
 }

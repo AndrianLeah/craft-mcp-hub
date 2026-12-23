@@ -17,7 +17,8 @@
 //! until it is ended (this test program again, with `SLEEP_VAR` set), as an engine may start
 //! helpers, and writes it down as `{"child": pid, "of": its own pid}`. With one named `deaf`, it
 //! doesn't exit when its input closes, as an engine that hangs wouldn't. With one named `mute`, it
-//! never answers `initialize`, as an engine that hangs at start. With one named `silent-help`, it
+//! never answers `initialize`, as an engine that hangs at start; with one named `slow`, it answers
+//! after the milliseconds in it. With one named `silent-help`, it
 //! doesn't answer `--help` either, as a tool an antivirus holds up right after an update.
 //!
 //! One more tool, not listed: `ask` puts a request to its client (`method`, with `params`) and
@@ -149,6 +150,9 @@ pub fn run(record: PathBuf) -> ExitCode {
     let library = args.iter().position(|arg| arg == "--library").and_then(|i| args.get(i + 1)).cloned();
     let attached = value_of(&args, "--attach").and_then(|port| port.parse::<u16>().ok());
     let mute = record.with_extension("mute").exists();
+    if let Some(ms) = std::fs::read_to_string(record.with_extension("slow")).ok().and_then(|ms| ms.parse().ok()) {
+        thread::sleep(Duration::from_millis(ms));
+    }
     let window = args.iter().any(|arg| arg == "--when-closed").then(|| window_folder(&record)).flatten();
     let window = window.map(|folder| Window { folder, consent_at_start: record.with_extension("consent").exists() });
     let mut engine = Engine { library, held: None, attached, mute, asking: None, asked: 0, window, in_window: None };

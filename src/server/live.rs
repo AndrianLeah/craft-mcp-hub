@@ -133,7 +133,7 @@ impl Workspace {
         self.save_cache();
         let Some((_, capability, _)) = LISTS.iter().find(|(list, _, _)| *list == method) else { return };
         // resources/list and resources/templates/list are both announced as the resources changing.
-        let notification = json!({ "jsonrpc": "2.0", "method": format!("notifications/{capability}/list_changed") }).to_string();
+        let notification = protocol::list_changed(capability).to_string();
         for session in self.members() {
             session.send(&notification);
         }

@@ -4,6 +4,9 @@
 
 - **A restart leaves nothing hanging in a chat.** When an app's server went away, requests an assistant had sent several at a time were never answered, and a question from the app stayed on your screen, though your answer went nowhere. Each request is answered now, once, and the question is withdrawn. What the assistant is told is that the connection was lost, not that the server restarted: it may be the same server, with the work done.
 - **A program that keeps sending on an app's port no longer holds up the panel and `crafthub list`.** They waited for it for as long as it went on, and kept in memory all it sent. The time an answer is given is for the whole answer now.
+- **Open chats keep an app that is slow to start.** After `crafthub restart`, or an update, an app that took more than 20 seconds to start was gone from every open chat until its client connected again. They wait for it now for as long as it may take, a minute.
+- **An open chat finds the tools of a newer version.** After an update and `crafthub restart all`, it went on with the list of before. The client is told to read it again.
+- **A server that crashes comes back also for a client set up by hand.** With an app used only from a client added with `crafthub snippet`, its open chats took it for turned off.
 - **A chat with an app you uninstalled is told so at once.** While the app was still added to an AI client, each new chat waited 20 seconds for its server, and was told only that it didn't start. A server that ends as it starts for another reason is no longer waited for either, and the reason is given.
 - **A port Windows keeps for itself is said to be that.** It showed as used by a program that does not answer.
 - **Stopping a server never ends another program.** A server that didn't stop when asked was ended by its number, which could have been another program's by then.

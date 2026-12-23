@@ -9,7 +9,7 @@
 
 use crate::clients;
 use crate::config::Config;
-use crate::control::{self, Conn};
+use crate::control::{self, Conn, Occupant};
 use crate::hub::Hub;
 use crate::logger::Logger;
 use crate::protocol::{self, HubMethod};
@@ -34,9 +34,34 @@ type ToServer = Arc<Mutex<TcpStream>>;
 struct Bridge {
     app: String,
     port: u16,
+    /// What said that the app was on, as this session began.
+    was: On,
     log: Logger,
     session: Mutex<Session<ToServer>>,
     out: Mutex<io::Stdout>,
+}
+
+/// How long an open session waits for its server to come back.
+const GONE_FOR: Duration = Duration::from_secs(20);
+
+/// What says that an app is on. A client set up by hand is one the hub knows nothing of: then the
+/// app being registered nowhere doesn't mean that it was turned off.
+struct On {
+    /// It is registered in a client the hub knows.
+    registered: bool,
+    /// It is in the hub's settings.
+    saved: bool,
+}
+
+impl On {
+    fn now(app: &str) -> On {
+        On { registered: clients::registered_anywhere(app), saved: Config::load().port_of(app).is_some() }
+    }
+
+    /// Whether the app has been turned off since, or taken out of the hub.
+    fn ended_by(&self, now: &On) -> bool {
+        (self.registered && !now.registered) || (self.saved && !now.saved)
+    }
 }
 
 /// Runs the bridge until the client closes its side. Returns the process exit code.
@@ -77,8 +102,14 @@ pub fn run(app_id: &str) -> i32 {
     };
 
     let Some(server) = to_server(&conn) else { return 1 };
-    let bridge =
-        Arc::new(Bridge { app: app.id.clone(), port: app.port, log, session: Mutex::new(Session::new(&app.id, server)), out: Mutex::new(io::stdout()) });
+    let bridge = Arc::new(Bridge {
+        app: app.id.clone(),
+        port: app.port,
+        was: On::now(&app.id),
+        log,
+        session: Mutex::new(Session::new(&app.id, server)),
+        out: Mutex::new(io::stdout()),
+    });
     let from_server = bridge.clone();
     thread::spawn(move || {
         from_server.relay(conn);
@@ -158,13 +189,12 @@ impl Bridge {
             (session.resume(), session.workspace().map(str::to_owned))
         };
         let Some(resume) = resume else { return Some(None) };
-        let answer = conn.call("hub-reinit", "initialize", Some(resume.initialize), Duration::from_secs(30))?;
+        let answer = conn.call("hub-reinit", "initialize", Some(resume.initialize), protocol::START_TIMEOUT + Duration::from_secs(5))?;
         answer.get("result")?;
         conn.send_line(&protocol::initialized().to_string());
         let mut place = None;
         for wanted in resume.places {
-            // As long as a private engine may take to start.
-            let answer = conn.call("hub-rejoin", HubMethod::Workspace.as_str(), Some(wanted), Duration::from_secs(60));
+            let answer = conn.call("hub-rejoin", HubMethod::Workspace.as_str(), Some(wanted), protocol::ENGINE_START_DEADLINE);
             place = answer.and_then(|mut answer| answer.get_mut("result").map(Value::take));
         }
         if let Some(was) = was {
@@ -176,33 +206,50 @@ impl Bridge {
         Some(place)
     }
 
-    /// Waits for the server to come back. When it doesn't (it crashed, or exited as nothing used
-    /// it while this session was arriving), it is started again, but only while the app is on: an
-    /// app turned off is taken out of the AI clients first, and an open session must not turn it
-    /// on again. Returns the connection, a way to write to it, and where the session is on it.
+    /// Waits for the server to come back, and for its engine to start once it has. When it doesn't
+    /// (it crashed, or exited as nothing used it while this session was arriving), it is started
+    /// again, but only while the app is on: an app turned off is taken out of the AI clients first,
+    /// and an open session must not turn it on again. Returns the connection, a way to write to it,
+    /// and where the session is on it.
     fn reconnect(&self) -> Option<(Conn, ToServer, Option<Value>)> {
-        let began = Instant::now();
-        let deadline = began + Duration::from_secs(20);
+        // Since when there has been no server, and since when there has been one.
+        let mut gone = Instant::now();
+        let mut found = None;
         let mut started = false;
-        while Instant::now() < deadline {
+        loop {
             thread::sleep(Duration::from_millis(500));
             // The server may have come back on another port: the user can move it at any time.
             let port = Config::load().port_of(&self.app).unwrap_or(self.port);
-            if !control::port_in_use(port) {
-                if !started && began.elapsed() > Duration::from_secs(2) && clients::registered_anywhere(&self.app) {
-                    started = true;
-                    self.log.write("The server has not come back, and the app is on: starting it");
-                    if let Err(why) = control::ensure_server(&self.app, port, Duration::from_secs(15)) {
-                        self.log.write(&format!("Could not start the server: {why}"));
-                    }
+            let occupant = control::occupant(&self.app, port);
+            if matches!(occupant, Occupant::Ours(_)) {
+                let found = *found.get_or_insert_with(Instant::now);
+                if let Some(taken_up) = self.take_up(port) {
+                    return Some(taken_up);
                 }
+                if found.elapsed() >= protocol::ENGINE_START_DEADLINE {
+                    return None;
+                }
+                gone = Instant::now();
                 continue;
             }
-            let Some(mut conn) = Conn::open(port, Duration::from_millis(500)) else { continue };
-            let Some(place) = self.resume(&mut conn) else { continue };
-            let Some(server) = to_server(&conn) else { continue };
-            return Some((conn, server, place));
+            if gone.elapsed() >= GONE_FOR {
+                return None;
+            }
+            if occupant == Occupant::Free && !started && gone.elapsed() > Duration::from_secs(2) && !self.was.ended_by(&On::now(&self.app)) {
+                started = true;
+                self.log.write("The server has not come back, and the app is on: starting it");
+                if let Err(why) = control::ensure_server(&self.app, port, Duration::from_secs(15)) {
+                    self.log.write(&format!("Could not start the server: {why}"));
+                }
+            }
         }
-        None
+    }
+
+    /// Connects to the server and takes the session up there.
+    fn take_up(&self, port: u16) -> Option<(Conn, ToServer, Option<Value>)> {
+        let mut conn = Conn::open(port, Duration::from_millis(500))?;
+        let place = self.resume(&mut conn)?;
+        let server = to_server(&conn)?;
+        Some((conn, server, place))
     }
 }

@@ -6,6 +6,7 @@
 //! update, so what is here can gain names, but not change them.
 
 use serde_json::{json, Value};
+use std::time::Duration;
 
 /// The hub's own methods, which a connection may call besides MCP's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,6 +84,17 @@ pub fn initialized() -> Value {
     json!({ "jsonrpc": "2.0", "method": INITIALIZED })
 }
 
+/// The word that a list may have changed, by the capability that announces it (`tools`).
+pub fn list_changed(capability: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "method": format!("notifications/{capability}/list_changed") })
+}
+
+/// How long a session's `initialize` or request waits at the server for an engine that is starting.
+pub const START_TIMEOUT: Duration = Duration::from_secs(25);
+
+/// How long an engine has to answer the hub's `initialize` before it is ended as a failed start.
+pub const ENGINE_START_DEADLINE: Duration = Duration::from_secs(60);
+
 /// What whoever made a request says once it no longer wants the answer.
 pub const CANCELLED: &str = "notifications/cancelled";
 
@@ -137,6 +149,7 @@ mod tests {
             cancelled(&json!(7), "gone").to_string(),
             r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7,"reason":"gone"}}"#
         );
+        assert_eq!(list_changed("tools").to_string(), r#"{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}"#);
         assert_eq!((ENGINE_INIT_ID, list_id("tools/list").as_str(), ask_id(3).as_str()), ("hub-init", "hub-list:tools/list", "hub-ask-3"));
     }
 

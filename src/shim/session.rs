@@ -11,6 +11,9 @@ use crate::rpc;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+/// The lists a client may have asked for, as the capabilities name them.
+const LISTS: [&str; 3] = ["tools", "prompts", "resources"];
+
 /// The two fields of a message the bridge needs. Reading only these skips over the rest of the
 /// message instead of building it in memory, which matters for answers that carry whole images.
 #[derive(Default, Deserialize)]
@@ -73,6 +76,8 @@ pub struct Session<S> {
     asked: Vec<Value>,
     /// Its `initialize`, until a server refuses it: then there is nothing to repeat to another.
     init: Option<Init>,
+    /// The lists it was told it would hear the changes of.
+    lists: Vec<&'static str>,
     /// The server the session has worked on the shared engine of, by its `instance`, as that
     /// server said. One of an earlier version doesn't say.
     shared: Option<String>,
@@ -82,7 +87,16 @@ pub struct Session<S> {
 
 impl<S: Clone> Session<S> {
     pub fn new(app: &str, server: S) -> Session<S> {
-        Session { app: app.to_string(), server: Some(server), waiting: Vec::new(), asked: Vec::new(), init: None, shared: None, private: None }
+        Session {
+            app: app.to_string(),
+            server: Some(server),
+            waiting: Vec::new(),
+            asked: Vec::new(),
+            init: None,
+            lists: Vec::new(),
+            shared: None,
+            private: None,
+        }
     }
 
     /// The client said this.
@@ -159,6 +173,7 @@ impl<S: Clone> Session<S> {
     fn answered(&mut self, id: &Value, line: &str) {
         if self.init.as_ref().is_some_and(|init| !init.answered && init.id == *id) {
             let result = field(line, "result");
+            self.lists = LISTS.into_iter().filter(|list| result["capabilities"][list]["listChanged"] == true).collect();
             self.init = self.init.take().filter(|_| result.is_object()).map(|init| Init { answered: true, ..init });
             return;
         }
@@ -226,11 +241,17 @@ impl<S: Clone> Session<S> {
         if !init.answered {
             return vec![Write::Server { to: server, line: init.line.clone(), request: None }];
         }
-        // On the shared engine it stands as it did, until it works there again and hears so.
         let said = |name: &str| place.and_then(|place| place.get(name)).and_then(Value::as_str);
-        self.private =
-            said("workspace").filter(|name| *name != SHARED).map(|name| Private { name: name.to_owned(), instance: said("instance").map(str::to_owned) });
-        Vec::new()
+        let instance = said("instance");
+        let had = self.private.as_ref().map_or(self.shared.as_deref(), |private| private.instance.as_deref());
+        let same = instance.is_some() && had == instance;
+        // On the shared engine it stands as it did, until it works there again and hears so.
+        self.private = said("workspace").filter(|name| *name != SHARED).map(|name| Private { name: name.to_owned(), instance: instance.map(str::to_owned) });
+        if same {
+            return Vec::new();
+        }
+        // Another server, maybe of a newer version of the app, or of the hub.
+        self.lists.iter().map(|list| Write::Client(protocol::list_changed(list).to_string())).collect()
     }
 
     /// The private workspace the session is in.
@@ -372,7 +393,7 @@ mod tests {
         // Answered: from now on the bridge repeats it by itself.
         session.lost();
         assert_eq!(session.resume().map(|resume| resume.initialize), Some(json!({})));
-        assert_eq!(session.reconnected("newer", None), []);
+        assert_eq!(session.reconnected("newer", None), [], "it was told of no lists");
     }
 
     #[test]
@@ -463,6 +484,21 @@ mod tests {
         // It let go of the app: nothing there is its any more.
         moved(&mut session, json!({ "name": "shared" }));
         assert_eq!(places(&session), [json!({})]);
+    }
+
+    #[test]
+    fn the_client_hears_that_its_lists_may_have_changed_unless_the_server_is_the_same() {
+        let tools = [Write::Client(protocol::list_changed("tools").to_string())];
+        let mut session = begun();
+        moved(&mut session, json!({ "name": "shared", "instance": "one" }));
+        assert_eq!(session.reconnected("again", Some(&json!({ "workspace": "shared", "instance": "one" }))), []);
+        assert_eq!(session.reconnected("new", Some(&json!({ "workspace": "shared", "instance": "two" }))), tools, "of the prompts it was told nothing");
+        // It isn't known to be the same.
+        for unknown in [None, Some(&json!({ "workspace": "shared" }))] {
+            assert_eq!(begun().reconnected("new", unknown), tools);
+        }
+        moved(&mut session, json!({ "name": "w1", "instance": "two" }));
+        assert_eq!(session.reconnected("again", Some(&json!({ "workspace": "w1", "instance": "two" }))), []);
     }
 
     /// A server of an earlier version doesn't say which one it is: only a private workspace is asked for.

@@ -337,16 +337,15 @@ impl Server {
         }
         if let Some(capabilities) = reply.get_mut("capabilities").and_then(Value::as_object_mut) {
             route::keep_routable(capabilities);
-            // The lists a live server answers from the last time may change once the app is open:
-            // the server says so, and the session must listen.
-            if self.common.spec.live.is_some() {
-                for (_, capability, _) in LISTS {
-                    if let Some(declared) = capabilities.get_mut(capability) {
-                        if !declared.is_object() {
-                            *declared = json!({});
-                        }
-                        declared["listChanged"] = json!(true);
+            // The lists a live server answers from the last time may change once the app is open,
+            // and any server's with the next one, of a newer version of the app or of the hub: the
+            // server says so, or the session's bridge does, and the session must listen.
+            for (_, capability, _) in LISTS {
+                if let Some(declared) = capabilities.get_mut(capability) {
+                    if !declared.is_object() {
+                        *declared = json!({});
                     }
+                    declared["listChanged"] = json!(true);
                 }
             }
         }
