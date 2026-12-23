@@ -245,6 +245,8 @@ pub struct TestHub {
     ports: Mutex<Vec<u16>>,
     /// Engines attached to a desktop app keep running when the app goes away.
     outlives_app: AtomicBool,
+    /// The hub is told where a `claude` program is, the stand-in.
+    claude_code: AtomicBool,
     /// How long the servers give an engine to get ready, when not the usual minute.
     start_deadline_ms: Mutex<Option<u64>>,
     bridges: AtomicUsize,
@@ -266,6 +268,7 @@ impl TestHub {
             user,
             ports: Mutex::new(Vec::new()),
             outlives_app: AtomicBool::new(false),
+            claude_code: AtomicBool::new(false),
             start_deadline_ms: Mutex::new(None),
             bridges: AtomicUsize::new(0),
         }
@@ -293,10 +296,24 @@ impl TestHub {
         if self.outlives_app.load(Ordering::Relaxed) {
             command.env(engine::OUTLIVES_APP_VAR, "1");
         }
+        if self.claude_code.load(Ordering::Relaxed) {
+            command.env("CRAFTHUB_CLAUDE", self.engine());
+        }
         if let Some(ms) = *lock(&self.start_deadline_ms) {
             command.env("CRAFTHUB_START_DEADLINE_MS", ms.to_string());
         }
         command
+    }
+
+    /// Installs the stand-in for Claude Code's `claude` program (`claude.rs`), which changes
+    /// `.claude/.claude.json` in the test's home folder.
+    pub fn has_claude_code(&self) {
+        self.claude_code.store(true, Ordering::Relaxed);
+    }
+
+    /// Has Claude Code refuse from now on the servers that hold one of these words.
+    pub fn claude_code_refuses(&self, words: &str) {
+        fs::write(self.record.with_extension("claude-refuses"), words).expect("the stand-in claude can be told to refuse");
     }
 
     /// Has the engines started from now on start a program of their own, which sleeps until it is

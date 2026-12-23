@@ -37,7 +37,10 @@
 //! the real tools do; started without consent, it works without a window for its whole run, as
 //! FigCraft's tool does. Its answers say whether they came from the window, and it lists
 //! `agent_folders` too.
+//!
+//! It is Claude Code's `claude` program too (see `claude.rs`), for a hub that is told so.
 
+use crate::claude;
 use serde_json::{json, Value};
 use std::fs::OpenOptions;
 use std::io::{BufRead, Read, Write};
@@ -96,6 +99,9 @@ fn hold_help() {
 
 pub fn run(record: PathBuf) -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if claude::is_for_it(&args) {
+        return claude::run(&record, &args);
+    }
     if args.iter().any(|arg| arg == "--help") {
         hold_help();
         if record.with_extension("silent-help").exists() {

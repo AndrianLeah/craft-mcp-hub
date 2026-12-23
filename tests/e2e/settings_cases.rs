@@ -29,6 +29,8 @@ pub const ALL: &[Test] = &[
     ("a_client_keeps_its_five_newest_copies", a_client_keeps_its_five_newest_copies),
     ("enabling_a_client_keeps_its_file_from_before_the_hub", enabling_a_client_keeps_its_file_from_before_the_hub),
     ("a_client_described_again_takes_its_servers_along", a_client_described_again_takes_its_servers_along),
+    ("claude_code_gets_the_apps_through_its_own_program", claude_code_gets_the_apps_through_its_own_program),
+    ("a_server_claude_code_refuses_takes_nothing_away", a_server_claude_code_refuses_takes_nothing_away),
     ("a_toml_client_gets_a_table_of_its_own", a_toml_client_gets_a_table_of_its_own),
     ("an_app_started_like_another_is_given_its_folders_the_same_way", an_app_started_like_another_is_given_its_folders_the_same_way),
     ("removing_an_app_finishes_when_a_clients_file_cant_be_read", removing_an_app_finishes_when_a_clients_file_cant_be_read),
@@ -598,6 +600,72 @@ fn a_client_described_again_takes_its_servers_along() {
     hub.run(&["clients", "off", "cline"]);
     hub.run(&["clients", "add", "cline", "--file", arg(&first)]);
     assert_eq!(servers_in(&first), json!({ "keep": own }));
+}
+
+/// Claude Code changes its settings itself, through its `claude` program: the client that is on when
+/// none has been chosen. An app is added to it, takes the place of someone else's server of its name
+/// (kept in the backup folder), and is taken out again; the rest stays as it was.
+fn claude_code_gets_the_apps_through_its_own_program() {
+    let hub = TestHub::new("claude_code_gets_the_apps_through_its_own_program");
+    let file = hub.user.join(".claude").join(".claude.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let own = json!({ "type": "http", "url": "https://example.com/mcp" });
+    let theirs = json!({ "type": "stdio", "command": "node", "args": ["two.js"], "env": { "KEY": "secret" } });
+    let before = json!({ "theme": "dark", "mcpServers": { "own": own, "two": theirs }, "projects": { "/work": { "mcpServers": {} } } });
+    fs::write(&file, before.to_string()).unwrap();
+    let now = || serde_json::from_str::<Value>(&fs::read_to_string(&file).unwrap()).unwrap();
+    let ours = |app: &str| json!({ "type": "stdio", "command": arg(hub.program()), "args": ["connect", app], "env": {} });
+
+    // Its settings are there but the program isn't: nothing is on, and what can be done is said.
+    let one = hub.add_app("one");
+    let said = hub.run_failing(&["on", "one"]);
+    assert!(said.contains("Claude Code's `claude` program was not found on this computer") && said.contains("CRAFTHUB_CLAUDE"), "{said}");
+    assert!(hub.run(&["list"]).contains("set CRAFTHUB_CLAUDE to the program's path."));
+    assert!(!hub.server_started_on(one) && now() == before, "{}", now());
+
+    hub.has_claude_code();
+    hub.run(&["on", "one"]);
+    hub.add_app("two");
+    assert_eq!(listed(&hub, "two")["detail"], "registered by node");
+    hub.run(&["on", "two"]);
+    let mut on = before.clone();
+    on["mcpServers"] = json!({ "own": own, "one": ours("one"), "two": ours("two") });
+    assert_eq!(now(), on);
+    let copies = backups(&hub, "claude-code");
+    assert!(matches!(copies.as_slice(), [copy] if copy.ends_with("-two.json")), "{copies:?}");
+    let kept: Value = serde_json::from_str(&fs::read_to_string(hub.home.join("backup").join(&copies[0])).unwrap()).unwrap();
+    assert_eq!(kept, json!({ "two": theirs }));
+
+    hub.run(&["off", "all"]);
+    let mut off = before.clone();
+    off["mcpServers"] = json!({ "own": own });
+    assert_eq!(now(), off);
+}
+
+/// Claude Code refuses the hub's server: the one that had its name, which had to go first, is put
+/// back; when it refuses that one too, where its copy is is said.
+fn a_server_claude_code_refuses_takes_nothing_away() {
+    let hub = TestHub::new("a_server_claude_code_refuses_takes_nothing_away");
+    let file = hub.user.join(".claude").join(".claude.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let theirs = json!({ "type": "stdio", "command": "node", "args": ["fake.js"], "env": { "KEY": "secret" } });
+    fs::write(&file, json!({ "mcpServers": { "fake": theirs } }).to_string()).unwrap();
+    hub.has_claude_code();
+    let port = hub.add_app("fake");
+
+    hub.claude_code_refuses("connect");
+    let said = hub.run_failing(&["on", "fake"]);
+    assert!(said.contains("Claude Code did not accept the server: Cannot add MCP server \"fake\": not allowed by enterprise policy"), "{said}");
+    assert!(said.contains("The fake server it had is as it was."), "{said}");
+    assert_eq!(servers_in(&file), json!({ "fake": theirs }));
+
+    hub.claude_code_refuses("connect node");
+    let said = hub.run_failing(&["on", "fake"]);
+    let copies = backups(&hub, "claude-code");
+    let copy = hub.home.join("backup").join(copies.last().unwrap());
+    assert!(said.contains(&format!("The fake server it had could not be put back: it is in {}.", copy.display())), "{said}");
+    assert_eq!(serde_json::from_str::<Value>(&fs::read_to_string(copy).unwrap()).unwrap(), json!({ "fake": theirs }));
+    assert!(!hub.server_started_on(port), "a server was started");
 }
 
 /// A client described as TOML, with its servers under a key of its own, gets one table per app,

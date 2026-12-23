@@ -15,7 +15,7 @@
 //! untouched when they can't be parsed.
 
 use crate::config::{Config, CustomClient};
-use crate::{files, paths, proc, sync, timefmt};
+use crate::{files, paths, sync, timefmt};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -24,8 +24,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 mod backup;
+mod claude_code;
 mod formats;
 mod locations;
+pub use claude_code::{claude_found, NO_CLAUDE};
 use formats::*;
 use locations::*;
 
@@ -336,6 +338,11 @@ fn hub_entry_elsewhere(server: &Value, app: &str) -> bool {
     matches!(name.as_str(), "crafthub" | "crafthub.exe") && args == ["connect", app]
 }
 
+/// Whether a client had these servers before the hub was in it: none is the hub's.
+fn from_before(servers: &Map<String, Value>) -> bool {
+    !servers.iter().any(|(app, server)| hub_entry_elsewhere(server, app))
+}
+
 pub fn registration(servers: &Map<String, Value>, app: &str) -> Registration {
     registration_for(servers, app, &paths::hub_exe())
 }
@@ -364,7 +371,7 @@ impl Client {
     /// Whether the client looks installed on this computer.
     pub fn detected(&self) -> bool {
         match (&self.kind, self.found) {
-            (Kind::ClaudeCode, _) => self.settings_file().exists() || find_claude().is_some(),
+            (Kind::ClaudeCode, _) => self.settings_file().exists() || claude_found(),
             (_, Found::File) => self.settings_file().is_file(),
             (_, Found::Folder) => self.settings_file().parent().is_some_and(Path::is_dir),
         }
@@ -415,7 +422,7 @@ impl Client {
             return Ok(());
         }
         let command = paths::hub_exe().to_string_lossy().into_owned();
-        self.edit_each(&missing, register_in_claude_code, |text, app| match self.kind {
+        self.edit_each(&missing, claude_code::register, |text, app| match self.kind {
             Kind::ClaudeCode => Ok(text.to_string()),
             Kind::Json { key, entry, comments: false } => add_to_json(text, key, app, &command, entry),
             Kind::Json { key, entry, comments: true } => add_to_jsonc(text, key, app, &command, entry),
@@ -436,7 +443,7 @@ impl Client {
         if ours.is_empty() {
             return Ok(());
         }
-        self.edit_each(&ours, remove_from_claude_code, |text, app| match self.kind {
+        self.edit_each(&ours, claude_code::remove, |text, app| match self.kind {
             Kind::ClaudeCode => Ok(text.to_string()),
             Kind::Json { key, comments: false, .. } => remove_from_json(text, key, app),
             Kind::Json { key, comments: true, .. } => remove_from_jsonc(text, key, app),
@@ -490,58 +497,8 @@ impl Client {
         let dir = paths::backup_dir();
         let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         backup::keep(&dir, self.id, &timefmt::file_stamp(), &name, text)?;
-        backup::prune(&dir, self.id, |copy| self.servers_in(copy).is_some_and(|servers| !servers.iter().any(|(app, server)| hub_entry_elsewhere(server, app))));
+        backup::prune(&dir, self.id, &name, |copy| self.servers_in(copy).is_some_and(|servers| from_before(&servers)));
         Ok(())
-    }
-}
-
-// ---------------------------------------------------------------- Claude Code
-
-/// Why an app can't be registered with Claude Code, which the hub registers apps with through its
-/// `claude` program, and what to do.
-pub const NO_CLAUDE: &str = "Claude Code's `claude` program was not found on this computer, and the hub registers apps with Claude Code through it: set CRAFTHUB_CLAUDE to the program's path";
-
-/// Whether the hub can register apps with Claude Code: its `claude` program is found.
-pub fn claude_found() -> bool {
-    find_claude().is_some()
-}
-
-fn claude(args: &[&str]) -> Result<proc::Output, String> {
-    let program = find_claude().ok_or(NO_CLAUDE)?;
-    Ok(proc::run(&program, args))
-}
-
-fn register_in_claude_code(app: &str) -> Result<(), String> {
-    let client = get(CLAUDE_CODE).expect("Claude Code is a known client");
-    match client.registered().as_ref().map(|servers| servers.get(app)) {
-        Some(None) => {}
-        Some(Some(existing)) => {
-            // Someone else's server under this name: kept in the backup folder, then replaced.
-            let dir = paths::backup_dir();
-            let copy = serde_json::to_string_pretty(&json!({ app: existing })).unwrap_or_default();
-            backup::keep(&dir, CLAUDE_CODE, &timefmt::file_stamp(), &format!("{app}.json"), &copy)
-                .map_err(|e| format!("could not keep a copy of Claude Code's {app} server in {} ({e}), so it was left as it is.", dir.display()))?;
-            claude(&["mcp", "remove", "-s", "user", app])?;
-        }
-        // The settings couldn't be read: remove blindly, a failure just means there was nothing.
-        None => {
-            claude(&["mcp", "remove", "-s", "user", app])?;
-        }
-    }
-    let added = claude(&["mcp", "add-json", "-s", "user", app, &entry(app).to_string()])?;
-    if added.ok {
-        Ok(())
-    } else {
-        Err(format!("Claude Code did not accept the server: {}", added.text))
-    }
-}
-
-fn remove_from_claude_code(app: &str) -> Result<(), String> {
-    let removed = claude(&["mcp", "remove", "-s", "user", app])?;
-    if removed.ok {
-        Ok(())
-    } else {
-        Err(format!("Claude Code could not remove the server: {}", removed.text))
     }
 }
 
@@ -971,30 +928,5 @@ mod tests {
         assert!(!client(Found::File).detected());
         fs::write(&file, "{}").unwrap();
         assert!(client(Found::File).detected());
-    }
-
-    #[test]
-    fn finds_claude_in_the_vs_code_extension_newest_first() {
-        let home = Folder::new("claude-extension");
-        let name = paths::exe_name("claude");
-        assert_eq!(claude_in_editor_extensions(&home, &name), None);
-        let place = |editor: &str, folder: &str, age_secs: u64| {
-            let dir = home.join(editor).join("extensions").join(folder).join("resources").join("native-binary");
-            fs::create_dir_all(&dir).unwrap();
-            let file = dir.join(&name);
-            fs::write(&file, "").unwrap();
-            let when = std::time::SystemTime::now() - std::time::Duration::from_secs(age_secs);
-            fs::File::options().write(true).open(&file).unwrap().set_modified(when).unwrap();
-            file
-        };
-        place(".vscode", "anthropic.claude-code-2.1.300-win32-x64", 300);
-        let newest = place(".vscode", "anthropic.claude-code-2.1.348-win32-x64", 100);
-        // Another publisher's extension, and an update still unpacking, are passed over.
-        place(".vscode", "someone.claude-code-helper-1.0.0", 10);
-        fs::create_dir_all(home.join(".vscode").join("extensions").join("anthropic.claude-code-2.1.349-win32-x64")).unwrap();
-        assert_eq!(claude_in_editor_extensions(&home, &name), Some(newest));
-        // The editors built on VS Code keep their extensions in a folder of their own.
-        let cursor = place(".cursor", "anthropic.claude-code-2.1.350-win32-x64", 50);
-        assert_eq!(claude_in_editor_extensions(&home, &name), Some(cursor));
     }
 }
