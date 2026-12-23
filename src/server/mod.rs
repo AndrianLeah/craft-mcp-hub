@@ -536,6 +536,14 @@ impl Workspace {
         }
     }
 
+    /// The session has something here from now on, on this start of the engine: see
+    /// [`Client::works_in`].
+    fn stands_on(&self, client: &Client, generation: u64) {
+        if client.works_in(&self.name, generation) {
+            self.standing_changed(client);
+        }
+    }
+
     /// What the session did here is done with: see [`Client::let_go`].
     fn let_go(&self, client: &Client) {
         if client.let_go(&self.name) {

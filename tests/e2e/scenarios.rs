@@ -641,6 +641,8 @@ fn library_open_restarts_the_engine_on_the_library() {
     assert_eq!(hub.engine_starts().len(), 3);
     assert!(!hub.engine_args().contains(&"--library".to_string()), "{:?}", hub.engine_args());
     assert_eq!(hub.status(port).expect("the server answers")["library"], Value::Null);
+    // Whoever had opened it hears so first.
+    assert_eq!(a.tool("echo", json!({ "text": "still there?" }))["isError"], true);
     assert_eq!(content(&a.tool("echo", json!({ "text": "and now?" })))["library"], Value::Null);
 }
 

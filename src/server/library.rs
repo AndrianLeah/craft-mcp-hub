@@ -172,8 +172,12 @@ impl Server {
         if !create && !is_library(Path::new(&path)) {
             return Err(format!("This folder is not a library (no catalog.snap or .lccat): {path}. Pass create: true to make a new library there."));
         }
-        let ready = lock(&workspace.engine).state == EngineState::Ready;
-        if ready && open.as_deref().is_some_and(|open| same_path(open, &path)) {
+        let ready = {
+            let engine = lock(&workspace.engine);
+            (engine.state == EngineState::Ready).then_some(engine.generation)
+        };
+        if let Some(generation) = ready.filter(|_| open.as_deref().is_some_and(|open| same_path(open, &path))) {
+            workspace.stands_on(client, generation);
             return Ok(format!("Already open: {path}"));
         }
         // Two engines writing one catalog would spoil it.
@@ -186,6 +190,9 @@ impl Server {
         }
         self.wait_for_retiring(|open| same_place(open, &path))?;
         workspace.switch_library(Some(path.clone()), Some(client)).map_err(|why| format!("Could not open {path}: {why}"))?;
+        // Its next call is for this library: if another session changes it first, it hears so.
+        let generation = lock(&workspace.engine).generation;
+        workspace.stands_on(client, generation);
         Ok(format!("Library open: {path}"))
     }
 

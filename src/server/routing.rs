@@ -232,9 +232,7 @@ impl Workspace {
                 client.answer(&id, &rpc::result(&id, tool_result(Err(told))));
                 return false;
             }
-            if client.works_in(&self.name, engine.generation) {
-                self.standing_changed(client);
-            }
+            self.stands_on(client, engine.generation);
         }
         let mut sent = false;
         // In one step, sent included: a session giving up on it finds it on hold or with the engine,

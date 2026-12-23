@@ -220,9 +220,9 @@ impl Client {
         let _ = self.out.try_send(None);
     }
 
-    /// Notes that the session works in a workspace, on this start of its engine. One that has yet
-    /// to be told of an engine it lost there still is: only a tool call can say so. Returns whether
-    /// it had nothing there before.
+    /// Notes that the session works in a workspace, or has a library open there, on this start of its
+    /// engine. One that has yet to be told of an engine it lost there still is: only a tool call can
+    /// say so. Returns whether it had nothing there before.
     pub(super) fn works_in(&self, workspace: &str, generation: u64) -> bool {
         let mut standings = lock(&self.standings);
         let new = !standings.contains_key(workspace);

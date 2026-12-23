@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 pub const ALL: &[Test] = &[
     ("a_session_that_never_used_the_app_has_nothing_to_be_told", a_session_that_never_used_the_app_has_nothing_to_be_told),
     ("a_library_changed_by_another_session_is_told_to_those_that_worked", a_library_changed_by_another_session_is_told_to_those_that_worked),
+    ("a_library_changed_under_the_session_that_opened_it_is_told_to_it", a_library_changed_under_the_session_that_opened_it_is_told_to_it),
     ("a_library_that_does_not_open_is_told_to_those_that_worked", a_library_that_does_not_open_is_told_to_those_that_worked),
     ("a_session_is_told_of_a_lost_engine_where_it_worked", a_session_is_told_of_a_lost_engine_where_it_worked),
     ("those_that_worked_are_told_when_another_lets_the_engine_go", those_that_worked_are_told_when_another_lets_the_engine_go),
@@ -130,6 +131,31 @@ fn a_library_changed_by_another_session_is_told_to_those_that_worked() {
         "The fake engine was started again without a library, as it was closed for the desktop app: documents that were open in it are gone. \
          Send the call again to go on."
     );
+}
+
+/// Whoever opened a library, or found it open when asking for it, has it from then on, before asking
+/// the engine for anything: its first call would go to the other library otherwise.
+fn a_library_changed_under_the_session_that_opened_it_is_told_to_it() {
+    let hub = TestHub::new("a_library_changed_under_the_session_that_opened_it_is_told_to_it");
+    hub.add_app("fake");
+    let (spain, vienna) = (library(&hub, "Spain"), library(&hub, "Vienna"));
+    let [mut a, mut b, mut c] = ["client-a", "client-b", "client-c"].map(|name| {
+        let mut session = hub.connect("fake");
+        session.initialize(name);
+        session
+    });
+    a.tool("library_open", json!({ "path": spain }));
+    let open = b.tool("library_open", json!({ "path": spain }));
+    assert_eq!(open["content"][0]["text"], format!("Already open: {spain}"));
+    c.tool("library_open", json!({ "path": vienna }));
+    let changed = format!("The fake engine was started again on the library {vienna}, which another session opened");
+    let lost = told(&mut a);
+    assert!(lost.starts_with(&changed), "{lost}");
+    let busy = told(&mut b);
+    assert!(busy.starts_with("Another AI session (client-a) is working"), "{busy}");
+    let lost = told(&mut b);
+    assert!(lost.starts_with(&changed), "{lost}");
+    assert_eq!(echo(&mut b)["library"], vienna);
 }
 
 /// One that can't be opened costs the others their documents too: the engine is started again on
