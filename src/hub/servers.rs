@@ -64,5 +64,5 @@ pub fn check(id: &str) -> Result<CheckOk, ActionError> {
 
 pub fn close_library(id: &str) -> Result<(), ActionError> {
     let app = known(id)?;
-    Ok(control::close_library(&app.id, app.port)?)
+    Ok(control::close_library(&app.id, app.port).map_err(Problem::Library)?)
 }

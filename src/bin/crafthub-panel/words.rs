@@ -7,7 +7,7 @@
 use crate::text::sentence;
 use crafthub::clients::{ClientError, Format, Unfit};
 use crafthub::config::{PortOwner, ServerId, SettingsError, Unreadable, LIVE_SUFFIX};
-use crafthub::control::{CheckError, StartError, Stranger};
+use crafthub::control::{CheckError, CloseError, StartError, Stranger};
 use crafthub::doctor::{Found, Topic};
 use crafthub::download::DownloadError;
 use crafthub::files::WriteError;
@@ -159,6 +159,18 @@ pub fn check_error(why: &CheckError) -> String {
         CheckError::NoAnswer { to } => tr!("no answer to {request}", request = to),
         CheckError::TokenRefused => tr!("the server refused the hub token"),
         CheckError::Failed(why) => why.clone(),
+    }
+}
+
+/// Why the library an app's engine has open wasn't closed.
+fn close_error(error: &CloseError) -> String {
+    match error {
+        CloseError::Server(why) => check_error(why),
+        CloseError::NoConnection => tr!("the server does not answer"),
+        CloseError::NoAnswer => tr!("no answer from the server"),
+        CloseError::Refused => tr!("the server refused the request"),
+        CloseError::NotClosed(None) => tr!("the library could not be closed"),
+        CloseError::NotClosed(Some(why)) => why.clone(),
     }
 }
 
@@ -374,6 +386,7 @@ fn problem(problem: &Problem) -> String {
         Problem::Download(DownloadError::Failed { url, why }) => tr!("could not download {url}: {why}", url = url, why = why),
         Problem::Other(why) => why.clone(),
         Problem::Check(why) => check_error(why),
+        Problem::Library(why) => close_error(why),
         Problem::NoFile(path) => tr!("There is no file at {path}.", path = path),
         Problem::NoFolder(path) => tr!("There is no folder at {path}.", path = path),
         Problem::AnyFile { app } => {
@@ -719,6 +732,9 @@ mod tests {
         problems.extend(start_errors().map(Problem::NoServer));
         problems.extend(settings_errors().map(Problem::Settings));
         problems.extend(check_errors().into_iter().map(Problem::Check));
+        let asked = CloseError::Server(CheckError::Unreachable { port: 7801 });
+        let closing = [asked, CloseError::NoConnection, CloseError::NoAnswer, CloseError::Refused, CloseError::NotClosed(None)];
+        problems.extend(closing.map(Problem::Library));
         problems
     }
 
@@ -785,6 +801,7 @@ mod tests {
         assert_eq!(state_tip(&StateTip::Failed(owned("no licence"))), "no licence");
         assert_eq!(found(&Found::Tool(owned("photocraft-cli 0.23.1"))), "photocraft-cli 0.23.1");
         assert_eq!(check_error(&CheckError::Failed(owned("no licence"))), "no licence");
+        assert_eq!(close_error(&CloseError::NotClosed(Some(owned("no licence")))), "no licence");
         assert_eq!(undone(&Undone::Other(owned("the disk is full"))), "The disk is full");
         let clients = || Problem::Clients(vec![("Claude Code", ClientError::Refused(owned("not allowed"))), ("Codex", ClientError::NoClaude)]);
         let of_each = format!("Claude Code: Claude Code did not accept the server: not allowed\nCodex: {}", client_error(&ClientError::NoClaude));

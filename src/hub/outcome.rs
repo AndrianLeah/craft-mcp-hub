@@ -87,6 +87,8 @@ pub enum Problem {
     NoServer(StartError),
     /// The server that runs didn't answer as it should.
     Check(CheckError),
+    /// The library its engine has open wasn't closed.
+    Library(CloseError),
     NoFile(String),
     NoFolder(String),
     /// The engine can't be kept to folders.
@@ -157,6 +159,7 @@ impl fmt::Display for Problem {
             Problem::Download(why) => why.fmt(f),
             Problem::Other(why) => f.write_str(why),
             Problem::Check(why) => why.fmt(f),
+            Problem::Library(why) => why.fmt(f),
             Problem::NoFile(path) => write!(f, "There is no file at {path}."),
             Problem::NoFolder(path) => write!(f, "There is no folder at {path}."),
             Problem::AnyFile { app } => write!(f, "The {app} engine can't be restricted to a folder: its command-line tool has no option for it."),

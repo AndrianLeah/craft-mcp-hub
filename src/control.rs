@@ -210,6 +210,17 @@ impl Conn {
         self.send_line(&protocol::initialized().to_string());
         Ok(init)
     }
+
+    /// Asks the server to close the library its engine has open, which starts the engine again.
+    fn close_library(&mut self) -> Result<(), CloseError> {
+        let answer = self.call("hub-close", HubMethod::CloseLibrary.as_str(), None, Duration::from_secs(100)).ok_or(CloseError::NoAnswer)?;
+        let result = answer.get("result").ok_or(CloseError::Refused)?;
+        if result.get("ok").and_then(Value::as_bool) == Some(true) {
+            Ok(())
+        } else {
+            Err(CloseError::NotClosed(result.get("error").and_then(Value::as_str).map(str::to_string)))
+        }
+    }
 }
 
 impl Drop for Conn {
@@ -391,22 +402,41 @@ fn own_server(app: &str, port: u16) -> Result<(), CheckError> {
     }
 }
 
+/// Why the library an app's engine has open wasn't closed. As text it is what the command line prints.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CloseError {
+    /// It isn't the app's own server that is to be asked.
+    Server(CheckError),
+    /// The server takes no more connections.
+    NoConnection,
+    /// It was asked, and hasn't answered in the time it had.
+    NoAnswer,
+    /// It doesn't do this: it is of another version of the hub, or doesn't take its token.
+    Refused,
+    /// The engine didn't start again without the library: why, in the server's words, if it said so.
+    NotClosed(Option<String>),
+}
+
+impl fmt::Display for CloseError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            CloseError::Server(why) => why.fmt(f),
+            CloseError::NoConnection => f.write_str("the server does not answer"),
+            CloseError::NoAnswer => f.write_str("no answer from the server"),
+            CloseError::Refused => f.write_str("the server refused the request"),
+            CloseError::NotClosed(why) => f.write_str(why.as_deref().unwrap_or("the library could not be closed")),
+        }
+    }
+}
+
 /// Closes the library the app's engine has open. Fine when no server is running.
-pub fn close_library(app: &str, port: u16) -> Result<(), CheckError> {
+pub fn close_library(app: &str, port: u16) -> Result<(), CloseError> {
     match own_server(app, port) {
         Ok(()) => {}
         Err(CheckError::NotRunning { .. }) => return Ok(()),
-        Err(why) => return Err(why),
+        Err(why) => return Err(CloseError::Server(why)),
     }
-    let failed = |why: &str| CheckError::Failed(why.to_string());
-    let mut conn = Conn::open(port, Duration::from_secs(1)).ok_or_else(|| failed("the server does not answer"))?;
-    let answer = conn.call("hub-close", HubMethod::CloseLibrary.as_str(), None, Duration::from_secs(100)).ok_or_else(|| failed("no answer from the server"))?;
-    let result = answer.get("result").ok_or_else(|| failed("the server refused the request"))?;
-    if result.get("ok").and_then(Value::as_bool) == Some(true) {
-        Ok(())
-    } else {
-        Err(failed(result.get("error").and_then(Value::as_str).unwrap_or("the library could not be closed")))
-    }
+    Conn::open(port, Duration::from_secs(1)).ok_or(CloseError::NoConnection)?.close_library()
 }
 
 pub struct CheckOk {
@@ -444,13 +474,6 @@ impl fmt::Display for CheckError {
             CheckError::TokenRefused => f.write_str("the server refused the hub token"),
             CheckError::Failed(why) => f.write_str(why),
         }
-    }
-}
-
-/// What the hub itself says went wrong before the check could be made (the server didn't start).
-impl From<String> for CheckError {
-    fn from(why: String) -> CheckError {
-        CheckError::Failed(why)
     }
 }
 
@@ -562,7 +585,26 @@ mod tests {
         assert_eq!(Stranger::Silent.to_string(), "a program that does not answer");
         assert_eq!(CheckError::Unreachable { port: 7802 }.to_string(), "the program on port 7802 does not answer");
         assert_eq!(CheckError::NoAnswer { to: "tools/list".into() }.to_string(), "no answer to tools/list");
-        assert_eq!(CheckError::from("The engine refused to initialize: no answer".to_string()).to_string(), "The engine refused to initialize: no answer");
+        let refused = "The engine refused to initialize: no answer";
+        assert_eq!(CheckError::Failed(refused.to_string()).to_string(), refused);
+    }
+
+    #[test]
+    fn a_library_that_stays_open_says_why() {
+        let close = |answer: Option<Value>| server(&[answer]).0.close_library();
+        let answered = |result: Value| close(Some(json!({ "jsonrpc": "2.0", "id": "hub-close", "result": result })));
+        assert_eq!(answered(json!({ "ok": true })), Ok(()));
+        let cases = [
+            (answered(json!({ "ok": false, "error": "The engine exited (code 3)" })), "The engine exited (code 3)"),
+            (answered(json!({ "ok": false })), "the library could not be closed"),
+            (close(Some(json!({ "jsonrpc": "2.0", "id": "hub-close", "error": { "code": -32601, "message": "unknown" } }))), "the server refused the request"),
+            (close(None), "no answer from the server"),
+            (Err(CloseError::NoConnection), "the server does not answer"),
+            (Err(CloseError::Server(CheckError::Unreachable { port: 7801 })), "the program on port 7801 does not answer"),
+        ];
+        for (closed, text) in cases {
+            assert_eq!(closed.unwrap_err().to_string(), text);
+        }
     }
 
     #[test]

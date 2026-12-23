@@ -4,7 +4,7 @@
 use crate::catalog::{self, Catalog, CatalogApp};
 use crate::clients::{self, ClientError, Format, Snapshot};
 use crate::config::{self, AppConfig, Config, CustomClient, LiveConfig, PortOwner, ServerId, SettingsError, Theme, LIVE_SUFFIX};
-use crate::control::{self, CheckError, CheckOk, EngineState, Occupant, StartError, Status, Stranger};
+use crate::control::{self, CheckError, CheckOk, CloseError, EngineState, Occupant, StartError, Status, Stranger};
 use crate::download::DownloadError;
 use crate::profiles::{self, LiveProfile, Profile, Start};
 use crate::{agent_link, discover, fetch, paths, proc, timefmt, VERSION};
