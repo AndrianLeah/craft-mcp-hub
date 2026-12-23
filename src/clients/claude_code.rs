@@ -2,7 +2,7 @@
 //! program, because running sessions rewrite that file all the time.
 
 use super::formats::{is_bridge, updated, Bridge, Shape};
-use super::{backup, from_before, Client, CLAUDE_CODE};
+use super::{backup, from_before, Client, ClientError, CLAUDE_CODE};
 use crate::{paths, proc, timefmt};
 use serde_json::{json, Value};
 use std::fs;
@@ -16,32 +16,32 @@ pub fn claude_found() -> bool {
     find_claude().is_some()
 }
 
-fn claude(args: &[&str]) -> Result<proc::Output, String> {
-    let program = find_claude().ok_or(NO_CLAUDE)?;
+fn claude(args: &[&str]) -> Result<proc::Output, ClientError> {
+    let program = find_claude().ok_or(ClientError::NoClaude)?;
     Ok(proc::run(&program, args))
 }
 
-fn add(app: &str, server: &Value) -> Result<(), String> {
+fn add(app: &str, server: &Value) -> Result<(), ClientError> {
     let added = claude(&["mcp", "add-json", "-s", "user", app, &server.to_string()])?;
     if added.ok {
         Ok(())
     } else {
-        Err(format!("Claude Code did not accept the server: {}", added.text))
+        Err(ClientError::Refused(added.text))
     }
 }
 
-pub(super) fn remove(app: &str) -> Result<(), String> {
+pub(super) fn remove(app: &str) -> Result<(), ClientError> {
     let removed = claude(&["mcp", "remove", "-s", "user", app])?;
     if removed.ok {
         Ok(())
     } else {
-        Err(format!("Claude Code could not remove the server: {}", removed.text))
+        Err(ClientError::NotRemoved(removed.text))
     }
 }
 
 /// Registers the app. Claude Code doesn't replace a server: the one that has the app's name is kept
 /// in the backup folder and taken out first, and put back when the hub's is refused.
-pub(super) fn register(client: &Client, bridge: &Bridge) -> Result<(), String> {
+pub(super) fn register(client: &Client, bridge: &Bridge) -> Result<(), ClientError> {
     let (app, ours) = (bridge.app, bridge.entry(Shape::ClaudeCode));
     let existing = match client.registered() {
         Some(servers) => servers.get(app).cloned(),
@@ -58,19 +58,19 @@ pub(super) fn register(client: &Client, bridge: &Bridge) -> Result<(), String> {
     let _ = remove(app);
     let Err(why) = add(app, &ours) else { return Ok(()) };
     let still_there = client.registered().is_some_and(|servers| servers.get(app) == Some(&existing));
-    Err(if still_there || add(app, &existing).is_ok() {
-        format!("{why}\nThe {app} server it had is as it was.")
-    } else {
-        format!("{why}\nThe {app} server it had could not be put back: it is in {}.", copy.display())
-    })
+    let left_in = if still_there || add(app, &existing).is_ok() { None } else { Some(copy) };
+    Err(ClientError::NotReplaced { app: app.to_string(), why: Box::new(why), left_in })
 }
 
 /// Keeps what Claude Code has under this name in the backup folder, and says in which file.
-fn keep_a_copy(app: &str, server: &Value) -> Result<PathBuf, String> {
+fn keep_a_copy(app: &str, server: &Value) -> Result<PathBuf, ClientError> {
     let (dir, name) = (paths::backup_dir(), format!("{app}.json"));
     let text = serde_json::to_string_pretty(&json!({ app: server })).unwrap_or_default();
-    let copy = backup::keep(&dir, CLAUDE_CODE, &timefmt::file_stamp(), &name, &text)
-        .map_err(|e| format!("could not keep a copy of Claude Code's {app} server in {} ({e}), so it was left as it is.", dir.display()))?;
+    let copy = backup::keep(&dir, CLAUDE_CODE, &timefmt::file_stamp(), &name, &text).map_err(|e| ClientError::ServerNotCopied {
+        app: app.to_string(),
+        folder: dir.clone(),
+        why: e.to_string(),
+    })?;
     backup::prune(&dir, CLAUDE_CODE, &name, |copy| serde_json::from_str(copy).is_ok_and(|servers| from_before(&servers)));
     Ok(copy)
 }

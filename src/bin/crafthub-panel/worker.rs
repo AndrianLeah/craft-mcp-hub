@@ -533,11 +533,13 @@ mod tests {
     use crate::model::Badge;
     use crate::shared::{DiagnosisView, Removal, Tone};
     use crate::testing::Folder;
+    use crafthub::clients::ClientError;
     use crafthub::config::{Config, PortOwner, Theme};
     use crafthub::control::{CheckOk, Stranger};
     use crafthub::doctor::{Check, Diagnosis};
     use crafthub::paths;
     use crafthub::uninstall::LeftOver;
+    use std::path::{Path, PathBuf};
     use std::sync::mpsc;
 
     /// Runs `check` in a test program of its own on a hub of its own, where no AI client is enabled:
@@ -555,7 +557,7 @@ mod tests {
     }
 
     #[allow(clippy::permissions_set_readonly_false)]
-    fn read_only(file: &std::path::Path, on: bool) {
+    fn read_only(file: &Path, on: bool) {
         let mut permissions = std::fs::metadata(file).unwrap().permissions();
         permissions.set_readonly(on);
         std::fs::set_permissions(file, permissions).unwrap();
@@ -852,11 +854,13 @@ mod tests {
     #[test]
     fn a_job_done_in_part_says_what_is_left() {
         let app = || "photocraft".to_string();
-        let codex = || vec![Problem::Clients(vec![("Codex", "config.toml is read-only".to_string())])];
+        let unread = || ClientError::NotRead { file: "config.toml".into(), why: "access denied".to_string() };
+        let codex = || vec![Problem::Clients(vec![("Codex", unread())])];
         let not_ready = || vec![Problem::EngineFailed { app: "PhotoCraft".to_string(), why: "no licence".to_string() }];
-        let other = || vec![Problem::Other("config.toml is read-only".to_string())];
+        let asked = || vec![Problem::Client(unread())];
         let on = || Done::TurnedOn { app: "PhotoCraft".to_string() };
-        let (codex_says, engine_says) = ("Codex: config.toml is read-only", "The server is up, but the PhotoCraft engine does not start: no licence");
+        let (codex_says, engine_says) =
+            ("Codex: config.toml can't be read: access denied", "The server is up, but the PhotoCraft engine does not start: no licence");
         let cases = [
             (Job::TurnOn(app()), "turn on photocraft", on(), codex(), "PhotoCraft is on, but could not be registered everywhere", codex_says),
             (Job::TurnOff(app()), "turn off photocraft", Done::TurnedOff, codex(), "PhotoCraft is off, but some assistants may still have it", codex_says),
@@ -873,17 +877,17 @@ mod tests {
                 Job::SetClient("codex", true),
                 "enable codex",
                 Done::ClientOn,
-                other(),
+                asked(),
                 "Codex is on, but your apps couldn't be added to it",
-                "config.toml is read-only",
+                "config.toml can't be read: access denied",
             ),
             (
                 Job::SetClient("codex", false),
                 "disable codex",
                 Done::ClientOff,
-                other(),
+                asked(),
                 "Codex is off, but it may still have your apps",
-                "config.toml is read-only",
+                "config.toml can't be read: access denied",
             ),
         ];
         for (job, asks, done, problems, title, text) in cases {
@@ -1056,27 +1060,33 @@ mod tests {
         });
     }
 
+    /// An app that Cursor has from the hub, and Codex, off, with this in its settings file. The file.
+    fn a_fork_in_cursor_and_in_codex(this: &str) -> PathBuf {
+        let file = |client: &str| {
+            let file = clients::get(client).expect("a client the hub knows").settings_file();
+            assert!(file.starts_with(paths::home_dir()), "{}", file.display());
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            file
+        };
+        let (cursor, codex) = (file("cursor"), file("codex"));
+        let program = paths::home_dir().join("fork-cli");
+        std::fs::write(&program, "").unwrap();
+        let settings = format!(
+            "clients = [\"cursor\"]\n[apps.fork]\nname = \"My Fork\"\nport = 17802\ncustom = true\ncli = ['{}']\nargs = [\"mcp\"]\n",
+            program.display()
+        );
+        std::fs::write(paths::config_file(), settings).unwrap();
+        std::fs::write(cursor, r#"{ "mcpServers": { "fork": { "command": "crafthub", "args": ["connect", "fork"] } } }"#).unwrap();
+        std::fs::write(&codex, this).unwrap();
+        codex
+    }
+
     /// What the hub itself says it did when one assistant's settings can't be written: each of these
     /// jobs was done.
     #[test]
     fn a_hub_that_cant_write_one_assistants_settings_says_what_it_did() {
         in_a_scratch_hub("a_hub_that_cant_write_one_assistants_settings_says_what_it_did", || {
-            let file = |client: &str| {
-                let file = clients::get(client).expect("a client the hub knows").settings_file();
-                assert!(file.starts_with(paths::home_dir()), "{}", file.display());
-                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-                file
-            };
-            let (cursor, codex) = (file("cursor"), file("codex"));
-            let program = paths::home_dir().join("fork-cli");
-            std::fs::write(&program, "").unwrap();
-            let settings = format!(
-                "clients = [\"cursor\"]\n[apps.fork]\nname = \"My Fork\"\nport = 17802\ncustom = true\ncli = ['{}']\nargs = [\"mcp\"]\n",
-                program.display()
-            );
-            std::fs::write(paths::config_file(), settings).unwrap();
-            std::fs::write(cursor, r#"{ "mcpServers": { "fork": { "command": "crafthub", "args": ["connect", "fork"] } } }"#).unwrap();
-            std::fs::write(codex, "fork = \n").unwrap();
+            a_fork_in_cursor_and_in_codex("fork = \n");
             for (job, title) in [
                 (Job::SetClient("codex", true), "Codex is on, but your apps couldn't be added to it"),
                 (Job::SetClient("codex", false), "Codex is off, but it may still have your apps"),
@@ -1090,6 +1100,33 @@ mod tests {
                 assert_eq!((failure.title.as_str(), failure.badge()), (title, Badge::Notice), "{job:?}: {}", failure.text);
                 assert!(failure.text.contains("config.toml"), "{job:?}: {}", failure.text);
             }
+        });
+    }
+
+    /// Why an assistant's settings can't be changed is in the panel's language, whatever was asked, and
+    /// only what the file's reader says of the mistake isn't.
+    #[test]
+    fn why_an_assistants_settings_stay_as_they_are_is_said_in_italian() {
+        in_a_scratch_hub("why_an_assistants_settings_stay_as_they_are_is_said_in_italian", || {
+            crate::lang::choose("it");
+            let codex = a_fork_in_cursor_and_in_codex("fork = \n");
+            let file = codex.display();
+            let said = |job: Job| {
+                let shared = Mutex::new(Shared::default());
+                refresh(&shared);
+                done(job, &shared);
+                let failure = lock(&shared).failure.clone().expect("the window");
+                failure.text
+            };
+            let fix = "quindi è stato lasciato com'è. Correggilo, poi riprova.";
+            assert_eq!(said(Job::SetClient("codex", true)), format!("{file} non è TOML valido (TOML parse error at line 1, column 8), {fix}"));
+            assert_eq!(said(Job::TurnOff("fork".into())), format!("Codex: {file} non si può leggere, quindi potrebbe avere ancora fork"));
+            assert_eq!(said(Job::SetClient("codex", false)), format!("{file} non si può leggere, quindi potrebbe avere ancora le tue app"));
+
+            a_fork_in_cursor_and_in_codex("model = \"x\"\n");
+            read_only(&codex, true);
+            assert_eq!(said(Job::SetClient("codex", true)), format!("non è stato possibile scrivere {file}: è di sola lettura"));
+            read_only(&codex, false);
         });
     }
 

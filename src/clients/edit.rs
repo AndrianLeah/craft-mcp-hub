@@ -1,6 +1,7 @@
 //! Changing a client's settings file, which other programs change too: the hub's own, one at a time
 //! under a lock, and the client, which knows nothing of it.
 
+use super::{ClientError, Unfit};
 use crate::{files, lock};
 use std::fs;
 use std::io;
@@ -14,20 +15,20 @@ const TRIES: usize = 10;
 /// text to `keep`, writes the new one, or deletes the file when the change leaves `None` (with
 /// `folder_too`, its folder as well when nothing else is in it). When someone has written the file
 /// since it was read, the change is made again to what they wrote. What `change` refuses changes
-/// nothing: its few words follow the file's name.
+/// nothing.
 pub(super) fn edit(
     file: &Path,
     lock: &Path,
     folder_too: bool,
-    keep: impl Fn(&str) -> Result<(), String>,
-    change: impl Fn(&str) -> Result<Option<String>, String>,
-) -> Result<(), String> {
-    let busy = |lock: &Path| format!("{} is being changed by another program (lock {}): try again", file.display(), lock.display());
-    let _lock = lock::take(lock, Duration::from_secs(10)).map_err(|e| format!("cannot take the lock {}: {e}", lock.display()))?.ok_or_else(|| busy(lock))?;
+    keep: impl Fn(&str) -> Result<(), ClientError>,
+    change: impl Fn(&str) -> Result<Option<String>, Unfit>,
+) -> Result<(), ClientError> {
+    let _lock = lock::take(lock, Duration::from_secs(10))
+        .map_err(|e| ClientError::NoLock { lock: lock.to_path_buf(), why: e.to_string() })?
+        .ok_or_else(|| ClientError::Busy { file: file.to_path_buf(), lock: lock.to_path_buf() })?;
     for _ in 0..TRIES {
         let existing = read(file)?;
-        let changed = change(existing.as_deref().unwrap_or(""))
-            .map_err(|why| format!("{} {why}, so it was left as it is. `crafthub snippet <app>` prints the server to add by hand.", file.display()))?;
+        let changed = change(existing.as_deref().unwrap_or("")).map_err(|why| ClientError::Unfit { file: file.to_path_buf(), why })?;
         if existing == changed {
             return Ok(());
         }
@@ -36,25 +37,25 @@ pub(super) fn edit(
         }
         if read(file)? == existing {
             let Some(text) = changed else {
-                fs::remove_file(file).map_err(|e| format!("could not delete {}: {e}", file.display()))?;
+                fs::remove_file(file).map_err(|e| ClientError::NotDeleted { file: file.to_path_buf(), why: e.to_string() })?;
                 // A link to a folder is someone's own.
                 if let Some(folder) = file.parent().filter(|folder| folder_too && fs::symlink_metadata(folder).is_ok_and(|it| it.is_dir())) {
                     let _ = fs::remove_dir(folder);
                 }
                 return Ok(());
             };
-            return files::write_atomic(file, text.as_bytes()).map_err(|e| format!("could not write {}: {e}", file.display()));
+            return files::write_atomic(file, text.as_bytes()).map_err(|why| ClientError::NotWritten { file: file.to_path_buf(), why });
         }
     }
-    Err(format!("{} is being written by another program all the time: try again", file.display()))
+    Err(ClientError::AlwaysWritten { file: file.to_path_buf() })
 }
 
 /// The file's text; `None` when there is no file.
-fn read(file: &Path) -> Result<Option<String>, String> {
+fn read(file: &Path) -> Result<Option<String>, ClientError> {
     match fs::read_to_string(file) {
         Ok(text) => Ok(Some(text)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("could not read {}: {e}", file.display())),
+        Err(e) => Err(ClientError::NotRead { file: file.to_path_buf(), why: e.to_string() }),
     }
 }
 
@@ -65,7 +66,7 @@ mod tests {
     use std::cell::RefCell;
     use std::thread;
 
-    fn line(line: String) -> impl Fn(&str) -> Result<Option<String>, String> {
+    fn line(line: String) -> impl Fn(&str) -> Result<Option<String>, Unfit> {
         move |text| Ok(Some(format!("{text}{line}\n")))
     }
 
@@ -82,7 +83,7 @@ mod tests {
                         // On a slow disk one may wait for the lock longer than it is given: it says so, and tries again.
                         let done = (0..6).any(|_| match edit(file, lock, false, |_| Ok(()), line(format!("{who} {n}"))) {
                             Ok(()) => true,
-                            Err(why) if why.contains("is being changed by another program") => false,
+                            Err(ClientError::Busy { .. }) => false,
                             Err(why) => panic!("{why}"),
                         });
                         assert!(done);
@@ -138,9 +139,10 @@ mod tests {
         let busy = RefCell::new(0);
         let keep = |_: &str| {
             *busy.borrow_mut() += 1;
-            fs::write(&file, format!("{}\n", busy.borrow())).map_err(|e| e.to_string())
+            fs::write(&file, format!("{}\n", busy.borrow())).unwrap();
+            Ok(())
         };
-        assert!(edit(&file, &lock, false, keep, line("hub".to_string())).unwrap_err().contains("all the time"));
+        assert_eq!(edit(&file, &lock, false, keep, line("hub".to_string())), Err(ClientError::AlwaysWritten { file: file.clone() }));
         assert_eq!(fs::read_to_string(&file).unwrap(), format!("{TRIES}\n"));
     }
 }

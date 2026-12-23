@@ -2,7 +2,7 @@
 //! another port, check.
 
 use crate::catalog::{self, Catalog, CatalogApp};
-use crate::clients::{self, Format, Snapshot};
+use crate::clients::{self, ClientError, Format, Snapshot};
 use crate::config::{self, AppConfig, Config, CustomClient, LiveConfig, PortOwner, ServerId, SettingsError, Theme, LIVE_SUFFIX};
 use crate::control::{self, CheckError, CheckOk, EngineState, Occupant, StartError, Status, Stranger};
 use crate::download::DownloadError;

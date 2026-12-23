@@ -22,13 +22,17 @@ pub enum Done {
     TurnedOff,
     /// The hub has forgotten it, but some clients may still have it.
     Removed { id: String },
-    /// The setting is changed, but not everything goes by it yet: a server didn't start again with it,
-    /// or a client didn't take it.
+    /// The setting is changed, but a server didn't start again with it.
     Changed,
     /// The client is given the apps from now on, but it couldn't be given those that are on.
     ClientOn,
     /// The client is given no more apps, but it may still have some.
     ClientOff,
+    /// The client goes by its new description, but the hub's servers may be where the old one said, or
+    /// not yet where this one says.
+    DescribedAnew { id: String },
+    /// The hub has forgotten the client, which may still have the hub's servers.
+    Forgotten { id: String },
 }
 
 /// One thing that didn't work.
@@ -67,7 +71,13 @@ pub enum Problem {
     /// No AI client is on.
     NoClient,
     /// These clients couldn't be given the app, or have it taken out, each with why.
-    Clients(Vec<(&'static str, String)>),
+    Clients(Vec<(&'static str, ClientError)>),
+    /// The client that was asked for couldn't be given the apps, or have them taken out.
+    Client(ClientError),
+    /// The hub's servers couldn't be taken out of where the client's old description says they are.
+    OldPlace(ClientError),
+    /// The client can't be described like this, or be forgotten.
+    Description(DescriptionError),
     /// The server is up, and its engine doesn't start: why, in its own words.
     EngineFailed {
         app: String,
@@ -110,7 +120,7 @@ pub enum Problem {
     Settings(SettingsError),
     /// Nothing was downloaded: the list of apps.
     Download(DownloadError),
-    /// In the words of what failed: fetching an app's tool, a client's settings.
+    /// In the words of what failed: fetching an app's tool.
     Other(String),
 }
 
@@ -138,6 +148,9 @@ impl fmt::Display for Problem {
             Problem::Port(conflict) | Problem::ControlPort(conflict) => conflict.fmt(f),
             Problem::NoClient => f.write_str(&no_client_hint()),
             Problem::Clients(clients) => f.write_str(&clients.iter().map(|(client, why)| format!("{client}: {why}")).collect::<Vec<_>>().join("\n")),
+            Problem::Client(why) => why.fmt(f),
+            Problem::OldPlace(why) => write!(f, "the hub's servers may still be where they were:\n{why}"),
+            Problem::Description(why) => why.fmt(f),
             Problem::EngineFailed { app, why } => write!(f, "The server is up, but the {app} engine does not start: {why}"),
             Problem::NoServer(why) => why.fmt(f),
             Problem::Settings(why) => why.fmt(f),
@@ -170,6 +183,8 @@ impl fmt::Display for ActionError {
         match &self.done {
             Some(Done::TurnedOn { app }) => writeln!(f, "{app} is on, but could not be registered everywhere.")?,
             Some(Done::Removed { id }) => writeln!(f, "{id} is removed from the hub, but it may still be in these clients:")?,
+            Some(Done::DescribedAnew { id }) => write!(f, "{id} is described anew, but ")?,
+            Some(Done::Forgotten { id }) => writeln!(f, "{id} is forgotten, but the hub's servers could not be taken out of it:")?,
             Some(Done::TurnedOff | Done::Changed | Done::ClientOn | Done::ClientOff) | None => {}
         }
         for (index, problem) in self.problems.iter().enumerate() {
@@ -249,22 +264,36 @@ mod tests {
 
     #[test]
     fn an_action_says_what_it_did_and_what_didnt_work() {
-        let clients = || Problem::Clients(vec![("Codex", "read-only".to_string()), ("Cursor", "gone".to_string())]);
+        let why = |text: &str| ClientError::Refused(text.to_string());
+        let clients = || Problem::Clients(vec![("Codex", why("read-only")), ("Cursor", why("gone"))]);
+        let of_each = "Codex: Claude Code did not accept the server: read-only\nCursor: Claude Code did not accept the server: gone";
         let engine = || Problem::EngineFailed { app: "FigCraft".to_string(), why: "no licence".to_string() };
         let said = |done, problems| outcome(done, problems).unwrap_err().to_string();
         assert!(outcome(None, Vec::new()).is_ok());
-        assert_eq!(said(None, vec![clients()]), "Codex: read-only\nCursor: gone");
+        assert_eq!(said(None, vec![clients()]), of_each);
         assert_eq!(
             said(Some(Done::TurnedOn { app: "FigCraft".to_string() }), vec![clients()]),
-            "FigCraft is on, but could not be registered everywhere.\nCodex: read-only\nCursor: gone"
+            format!("FigCraft is on, but could not be registered everywhere.\n{of_each}")
         );
         assert_eq!(
             said(None, vec![engine(), clients()]),
-            "The server is up, but the FigCraft engine does not start: no licence\nIt could not be registered everywhere either.\nCodex: read-only\nCursor: gone"
+            format!("The server is up, but the FigCraft engine does not start: no licence\nIt could not be registered everywhere either.\n{of_each}")
         );
         assert_eq!(
             said(Some(Done::Removed { id: "figcraft".to_string() }), vec![clients()]),
-            "figcraft is removed from the hub, but it may still be in these clients:\nCodex: read-only\nCursor: gone"
+            format!("figcraft is removed from the hub, but it may still be in these clients:\n{of_each}")
+        );
+        let (id, refused) = (|| "mine".to_string(), "Claude Code did not accept the server: gone");
+        for done in [Done::ClientOn, Done::ClientOff] {
+            assert_eq!(said(Some(done), vec![Problem::Client(why("gone"))]), refused);
+        }
+        assert_eq!(
+            said(Some(Done::DescribedAnew { id: id() }), vec![Problem::OldPlace(why("gone")), Problem::Client(why("gone"))]),
+            format!("mine is described anew, but the hub's servers may still be where they were:\n{refused}\n{refused}")
+        );
+        assert_eq!(
+            said(Some(Done::Forgotten { id: id() }), vec![Problem::Client(why("gone"))]),
+            format!("mine is forgotten, but the hub's servers could not be taken out of it:\n{refused}")
         );
         let two = said(Some(Done::Changed), vec![engine(), Problem::NoServer(StartError::PortUsed { port: 7805, by: Stranger::Program })]);
         assert_eq!(

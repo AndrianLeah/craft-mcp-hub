@@ -26,11 +26,13 @@ use std::sync::Mutex;
 mod backup;
 mod claude_code;
 mod edit;
+mod error;
 mod formats;
 mod locations;
 mod snapshot;
 mod table;
 pub use claude_code::{claude_found, NO_CLAUDE};
+pub use error::{ClientError, Unfit};
 pub use formats::Format;
 use formats::{command_and_args, is_bridge, Bridge, Servers, Shape};
 pub use snapshot::{Snapshot, Summary};
@@ -62,7 +64,7 @@ enum Kind {
     ClaudeCode,
     /// A file with the servers under `key`, each an entry of this shape.
     File { format: Format, key: &'static str, shape: Shape },
-    /// A client described in a format the hub doesn't know: why its file can't be used.
+    /// A client described in this format, which the hub doesn't know: its file can't be used.
     Unknown(String),
 }
 
@@ -112,13 +114,13 @@ fn custom(id: &str, described: &CustomClient) -> &'static Client {
     }
     let keep = |text: &str| -> &'static str { Box::leak(text.to_string().into_boxed_str()) };
     // The settings may have been written by hand.
-    let format = if described.format.is_empty() { Ok(Format::Json) } else { described.format.parse::<Format>() };
+    let format = if described.format.is_empty() { Some(Format::Json) } else { Format::named(&described.format) };
     let kind = match format {
-        Ok(format) => {
+        Some(format) => {
             let key = keep(if described.key.is_empty() { format.usual_key() } else { &described.key });
             Kind::File { format, key, shape: if described.typed { Shape::Typed } else { Shape::Plain } }
         }
-        Err(why) => Kind::Unknown(why),
+        None => Kind::Unknown(described.format.clone()),
     };
     let client: &'static Client = Box::leak(Box::new(Client {
         id: keep(id),
@@ -237,9 +239,9 @@ impl Client {
     }
 
     /// Why the hub can't use the client as it is described in the settings, when it can't.
-    pub fn problem(&self) -> Option<String> {
+    pub fn problem(&self) -> Option<ClientError> {
         match &self.kind {
-            Kind::Unknown(why) => Some(format!("{why}: describe {} again with `crafthub clients add`.", self.id)),
+            Kind::Unknown(format) => Some(ClientError::UnknownFormat { client: self.id, format: format.clone() }),
             Kind::ClaudeCode | Kind::File { .. } => None,
         }
     }
@@ -284,7 +286,7 @@ impl Client {
     /// Registers the apps' bridges in the client, replacing whatever was registered under their
     /// names (a bridge from elsewhere is updated, see [`formats::updated`]): one change to its
     /// settings, whatever the number of apps.
-    pub fn register(&self, apps: &[&str]) -> Result<(), String> {
+    pub fn register(&self, apps: &[&str]) -> Result<(), ClientError> {
         let servers = self.registered().unwrap_or_default();
         let missing: Vec<&str> = apps.iter().copied().filter(|app| registration(&servers, app) != Registration::Ours).collect();
         if missing.is_empty() {
@@ -297,19 +299,19 @@ impl Client {
                 let add = |text: String, app: &&str| format.set(&text, key, &Bridge { app, command: &command }, *shape);
                 missing.iter().try_fold(text.to_string(), add).map(Some)
             }),
-            Kind::Unknown(_) => Err(self.problem().unwrap_or_default()),
+            Kind::Unknown(_) => self.problem().map_or(Ok(()), Err),
         }
     }
 
     /// Removes the apps from the client, those this hub registered there, in one change to its
     /// settings. Someone else's server under the same name is left alone.
-    pub fn unregister(&self, apps: &[&str]) -> Result<(), String> {
+    pub fn unregister(&self, apps: &[&str]) -> Result<(), ClientError> {
         let Some(servers) = self.registered() else {
             if self.cannot_have(apps) {
                 return Ok(());
             }
-            let entries = if let [app] = apps { format!("the {app} entry") } else { "the hub's entries".to_string() };
-            return Err(format!("could not read {}: {entries} may still be in it", self.settings_file().display()));
+            let app = if let [app] = apps { Some(app.to_string()) } else { None };
+            return Err(ClientError::MayHave { file: self.settings_file(), app });
         };
         let ours: Vec<&str> = apps.iter().copied().filter(|app| registration(&servers, app).is_ours()).collect();
         if ours.is_empty() {
@@ -352,12 +354,9 @@ impl Client {
     }
 
     /// Changes the client's settings file, keeping a copy of it as it was.
-    fn edit(&self, change: impl Fn(&str) -> Result<Option<String>, String>) -> Result<(), String> {
+    fn edit(&self, change: impl Fn(&str) -> Result<Option<String>, Unfit>) -> Result<(), ClientError> {
         let file = self.settings_file();
-        let keep = |text: &str| {
-            let left = |e| format!("could not keep a copy of {} in {} ({e}), so it was left as it is.", file.display(), paths::backup_dir().display());
-            self.back_up(text).map_err(left)
-        };
+        let keep = |text: &str| self.back_up(text).map_err(|e| ClientError::NotCopied { file: file.clone(), folder: paths::backup_dir(), why: e.to_string() });
         // Its folder says that a client is here (see [`Found::Folder`]). A described client's was there before.
         let folder_too = matches!(self.file, Location::Known(_));
         edit::edit(&file, &paths::clients_lock(), folder_too, keep, change)
@@ -383,19 +382,21 @@ impl Client {
 }
 
 /// Makes the same change for each app, and says which ones failed.
-fn one_by_one(apps: &[&str], change: impl Fn(&str) -> Result<(), String>) -> Result<(), String> {
-    let failures: Vec<String> =
-        apps.iter().filter_map(|app| change(app).err().map(|why| if apps.len() == 1 { why } else { format!("{app}: {why}") })).collect();
+fn one_by_one(apps: &[&str], change: impl Fn(&str) -> Result<(), ClientError>) -> Result<(), ClientError> {
+    if let [app] = apps {
+        return change(app);
+    }
+    let failures: Vec<(String, ClientError)> = apps.iter().filter_map(|app| Some((app.to_string(), change(app).err()?))).collect();
     if failures.is_empty() {
         Ok(())
     } else {
-        Err(failures.join("\n"))
+        Err(ClientError::Each(failures))
     }
 }
 
 /// The servers for these apps as text to paste into a client's settings by hand: an `mcpServers`
 /// object, or `[mcp_servers.<app>]` tables.
-pub fn snippet(apps: &[String], format: Format) -> Result<String, String> {
+pub fn snippet(apps: &[String], format: Format) -> Result<String, Unfit> {
     let command = paths::hub_exe().to_string_lossy().into_owned();
     let add = |text: String, app: &String| format.set(&text, format.usual_key(), &Bridge { app, command: &command }, Shape::Typed);
     apps.iter().try_fold(String::new(), add)
@@ -510,8 +511,8 @@ mod tests {
         fs::write(&file, "{}").unwrap();
         let described = |format: &str| CustomClient { file: file.to_string_lossy().into_owned(), format: format.to_string(), ..Default::default() };
         let client = custom("mine", &described("yaml"));
-        let why = "`yaml` is not a format the hub knows (json, jsonc or toml): describe mine again with `crafthub clients add`.";
-        assert_eq!((client.registered(), client.problem().as_deref(), client.register(&["figcraft"])), (None, Some(why), Err(why.to_string())));
+        let why = || ClientError::UnknownFormat { client: "mine", format: "yaml".to_string() };
+        assert_eq!((client.registered(), client.problem(), client.register(&["figcraft"])), (None, Some(why()), Err(why())));
         assert_eq!(fs::read_to_string(&file).unwrap(), "{}");
         assert!(custom("mine", &described("JSON")).registered().is_some_and(|servers| servers.is_empty()));
     }

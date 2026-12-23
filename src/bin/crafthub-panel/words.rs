@@ -5,12 +5,13 @@
 //! as it is.
 
 use crate::text::sentence;
+use crafthub::clients::{ClientError, Format, Unfit};
 use crafthub::config::{PortOwner, ServerId, SettingsError, Unreadable, LIVE_SUFFIX};
 use crafthub::control::{CheckError, StartError, Stranger};
 use crafthub::doctor::{Found, Topic};
 use crafthub::download::DownloadError;
 use crafthub::files::WriteError;
-use crafthub::hub::{live_id, ActionError, AppState, Done, Files, PortConflict, Problem, StateTip};
+use crafthub::hub::{live_id, ActionError, AppState, DescriptionError, Done, Files, PortConflict, Problem, StateTip};
 use crafthub::linuxapp;
 use crafthub::uninstall::{LeftOver, Step, Undone};
 use std::path::Path;
@@ -226,6 +227,95 @@ fn unreadable(settings: &Unreadable) -> String {
     tr!("{file} can't be read: {why}", file = settings.file.display(), why = settings.why)
 }
 
+/// Why an assistant's settings couldn't be read or changed.
+fn client_error(error: &ClientError) -> String {
+    match error {
+        ClientError::NotRead { file, why } => tr!("{file} can't be read: {why}", file = file.display(), why = why),
+        ClientError::NotWritten { file, why } => not_written(file, why),
+        ClientError::NotDeleted { file, why } => tr!("could not delete {file}: {why}", file = file.display(), why = why),
+        ClientError::NotCopied { file, folder, why } => tr!(
+            "could not keep a copy of {file} in {folder} ({why}), so it was left as it is.",
+            file = file.display(),
+            folder = folder.display(),
+            why = why
+        ),
+        ClientError::Unfit { file, why } => {
+            tr!("{file} {why}, so it was left as it is. Fix it, then try again.", file = file.display(), why = unfit(why))
+        }
+        ClientError::Busy { file, lock } => {
+            tr!("{file} is being changed by another program (lock {lock}): try again", file = file.display(), lock = lock.display())
+        }
+        ClientError::NoLock { lock, why } => tr!("cannot take the lock {lock}: {why}", lock = lock.display(), why = why),
+        ClientError::AlwaysWritten { file } => {
+            tr!("{file} is being written by another program all the time: try again", file = file.display())
+        }
+        ClientError::MayHave { file, app: Some(app) } => {
+            tr!("{file} can't be read, so it may still have {app}", file = file.display(), app = app)
+        }
+        ClientError::MayHave { file, app: None } => tr!("{file} can't be read, so it may still have your apps", file = file.display()),
+        ClientError::UnknownFormat { client, format } => {
+            tr!("the hub's settings say that {client} keeps its own in `{format}`, a format the hub doesn't know", client = client, format = format)
+        }
+        ClientError::NoClaude => tr!(
+            "Claude Code's `claude` program was not found on this computer, and the hub adds apps to Claude Code through it: set CRAFTHUB_CLAUDE to the program's path"
+        ),
+        ClientError::Refused(why) => tr!("Claude Code did not accept the server: {why}", why = why),
+        ClientError::NotRemoved(why) => tr!("Claude Code could not remove the server: {why}", why = why),
+        ClientError::ServerNotCopied { app, folder, why } => tr!(
+            "could not keep a copy of Claude Code's {app} server in {folder} ({why}), so it was left as it is.",
+            app = app,
+            folder = folder.display(),
+            why = why
+        ),
+        ClientError::NotReplaced { app, why, left_in } => {
+            let before = match left_in {
+                None => tr!("The {app} server it had is as it was.", app = app),
+                Some(copy) => tr!("The {app} server it had could not be put back: it is in {file}.", app = app, file = copy.display()),
+            };
+            format!("{}\n{before}", client_error(why))
+        }
+        ClientError::Each(apps) => of_each(apps.iter().map(|(app, why)| (app.as_str(), why))),
+    }
+}
+
+/// Why each of these couldn't be done, on a line of its own.
+fn of_each<'a>(errors: impl Iterator<Item = (&'a str, &'a ClientError)>) -> String {
+    errors.map(|(name, why)| format!("{name}: {}", client_error(why))).collect::<Vec<_>>().join("\n")
+}
+
+/// What is in a settings file that the hub can't change: these words follow the file's name.
+fn unfit(why: &Unfit) -> String {
+    match why {
+        Unfit::Invalid { format: Format::Json, why } => tr!("is not plain JSON ({why})", why = why),
+        Unfit::Invalid { format: Format::Jsonc, why } => tr!("is not valid JSON with comments ({why})", why = why),
+        Unfit::Invalid { format: Format::Toml, why } => tr!("is not valid TOML ({why})", why = why),
+        Unfit::NoObject => tr!("does not hold a JSON object"),
+        Unfit::OtherUnderKey { format: Format::Json | Format::Jsonc, key } => tr!("has a `{key}` that is not an object", key = key),
+        Unfit::OtherUnderKey { format: Format::Toml, key } => tr!("has a `{key}` that is not a table", key = key),
+        Unfit::KeyTwice { key } => tr!("has `{key}` in it twice", key = key),
+        Unfit::AppTwice { app, key } => tr!("has `{app}` twice in its `{key}`", app = app, key = key),
+    }
+}
+
+/// Why an assistant can't be described to the hub, or be forgotten.
+fn description_error(error: &DescriptionError) -> String {
+    match error {
+        DescriptionError::BadId(id) => tr!("`{id}` can't be an assistant's id: use lowercase letters, digits and dashes.", id = id),
+        DescriptionError::AlreadyKnown(id) => tr!("The hub already knows `{id}`: add it in the Overview.", id = id),
+        DescriptionError::BuiltIn(id) => tr!("The hub knows `{id}` by itself, so it can't be forgotten: it can only be turned off.", id = id),
+        DescriptionError::NotFullPath(file) => tr!("Give the settings file as a full path, not `{file}`.", file = file),
+        DescriptionError::NoFolder(file) => {
+            tr!("The folder of {file} does not exist. Check where the assistant really keeps its settings.", file = file.display())
+        }
+        DescriptionError::HasComments(file) => {
+            tr!("{file} is not plain JSON, but it can be read as JSON with comments: describe it as that.", file = file.display())
+        }
+        DescriptionError::OtherFormat { file, format } => {
+            tr!("{file} could not be read as {format}, so the hub can't change it.", file = file.display(), format = format)
+        }
+    }
+}
+
 /// What an action did, though not all of it worked. `name` is its app's or its assistant's.
 pub fn in_part(done: &Done, name: &str) -> String {
     match done {
@@ -235,6 +325,8 @@ pub fn in_part(done: &Done, name: &str) -> String {
         Done::Changed => tr!("The change is kept, but {name} couldn't restart.", name = name),
         Done::ClientOn => tr!("{client} is on, but your apps couldn't be added to it.", client = name),
         Done::ClientOff => tr!("{client} is off, but it may still have your apps.", client = name),
+        Done::DescribedAnew { .. } => tr!("{client} is described anew, but it may not have your apps yet.", client = name),
+        Done::Forgotten { .. } => tr!("{client} is forgotten, but it may still have your apps.", client = name),
     }
 }
 
@@ -271,7 +363,10 @@ fn problem(problem: &Problem) -> String {
         Problem::NoPort { id } => tr!("{id} has no port: give it one in Details.", id = id),
         Problem::Port(conflict) | Problem::ControlPort(conflict) => port_conflict(conflict),
         Problem::NoClient => tr!("No AI assistant is on, so there is nowhere to add the app: add an assistant in the Overview first."),
-        Problem::Clients(clients) => clients.iter().map(|(client, why)| format!("{client}: {why}")).collect::<Vec<_>>().join("\n"),
+        Problem::Clients(clients) => of_each(clients.iter().map(|(client, why)| (*client, why))),
+        Problem::Client(why) => client_error(why),
+        Problem::OldPlace(why) => tr!("your apps may still be where they were: {why}", why = client_error(why)),
+        Problem::Description(why) => description_error(why),
         Problem::EngineFailed { app, why } => tr!("The server is up, but the {name} engine does not start: {why}", name = app, why = why),
         Problem::NoServer(why) => no_start(why),
         Problem::Settings(why) => settings_error(why),
@@ -465,6 +560,50 @@ mod tests {
         ]
     }
 
+    /// Every way an assistant's settings can't be read or changed.
+    fn client_errors() -> Vec<ClientError> {
+        let (file, folder, why) = (|| "D:/mcp.json".into(), || "D:/backup".into(), || owned("access denied"));
+        let (app, key) = (|| owned("photocraft"), || owned("mcpServers"));
+        let refused = || Box::new(ClientError::Refused(owned("not allowed")));
+        let mut errors = vec![
+            ClientError::NotRead { file: file(), why: why() },
+            ClientError::NotWritten { file: file(), why: WriteError::ReadOnly(file()) },
+            ClientError::NotDeleted { file: file(), why: why() },
+            ClientError::NotCopied { file: file(), folder: folder(), why: why() },
+            ClientError::Busy { file: file(), lock: "D:/clients.lock".into() },
+            ClientError::NoLock { lock: "D:/clients.lock".into(), why: why() },
+            ClientError::AlwaysWritten { file: file() },
+            ClientError::MayHave { file: file(), app: Some(app()) },
+            ClientError::MayHave { file: file(), app: None },
+            ClientError::UnknownFormat { client: "mine", format: owned("yaml") },
+            ClientError::NoClaude,
+            *refused(),
+            ClientError::NotRemoved(owned("not allowed")),
+            ClientError::ServerNotCopied { app: app(), folder: folder(), why: why() },
+            ClientError::NotReplaced { app: app(), why: refused(), left_in: None },
+            ClientError::NotReplaced { app: app(), why: refused(), left_in: Some("D:/copy.json".into()) },
+            ClientError::Each(vec![(app(), ClientError::NoClaude), (owned("figcraft"), *refused())]),
+        ];
+        let formats = [Format::Json, Format::Jsonc, Format::Toml];
+        let unfit = formats.into_iter().flat_map(|format| [Unfit::Invalid { format, why: owned("line 2") }, Unfit::OtherUnderKey { format, key: key() }]);
+        let unfit = unfit.chain([Unfit::NoObject, Unfit::KeyTwice { key: key() }, Unfit::AppTwice { app: app(), key: key() }]);
+        errors.extend(unfit.map(|why| ClientError::Unfit { file: file(), why }));
+        errors
+    }
+
+    fn description_errors() -> [DescriptionError; 7] {
+        let (id, file) = (|| owned("mine"), || "D:/mcp.json".into());
+        [
+            DescriptionError::BadId(id()),
+            DescriptionError::AlreadyKnown(id()),
+            DescriptionError::BuiltIn(id()),
+            DescriptionError::NotFullPath(owned("mcp.json")),
+            DescriptionError::NoFolder(file()),
+            DescriptionError::HasComments(file()),
+            DescriptionError::OtherFormat { file: file(), format: Format::Toml },
+        ]
+    }
+
     fn start_errors() -> [StartError; 5] {
         let ended = |why: Option<&str>| StartError::Ended { why: why.map(owned), log: "D:/x.log".into() };
         [
@@ -575,15 +714,26 @@ mod tests {
         problems.extend(everyone().map(|by| Problem::Port(PortConflict::Used { port: 7801, by })));
         let failed = DownloadError::Failed { url: owned("https://example.com/a"), why: owned("no such host") };
         problems.extend([DownloadError::NoCurl, failed].map(Problem::Download));
+        problems.extend(client_errors().into_iter().flat_map(|why| [Problem::Client(why.clone()), Problem::OldPlace(why)]));
+        problems.extend(description_errors().map(Problem::Description));
         problems.extend(start_errors().map(Problem::NoServer));
         problems.extend(settings_errors().map(Problem::Settings));
         problems.extend(check_errors().into_iter().map(Problem::Check));
         problems
     }
 
-    fn done_in_part() -> [Done; 6] {
+    fn done_in_part() -> [Done; 8] {
         let app = || owned("PhotoCraft");
-        [Done::TurnedOn { app: app() }, Done::TurnedOff, Done::Removed { id: app() }, Done::Changed, Done::ClientOn, Done::ClientOff]
+        [
+            Done::TurnedOn { app: app() },
+            Done::TurnedOff,
+            Done::Removed { id: app() },
+            Done::Changed,
+            Done::ClientOn,
+            Done::ClientOff,
+            Done::DescribedAnew { id: owned("mine") },
+            Done::Forgotten { id: owned("mine") },
+        ]
     }
 
     /// Everything the panel says for the hub's own types.
@@ -615,6 +765,11 @@ mod tests {
                 undone(&Undone::KeepSettings(broken())),
                 "D:/config.toml non si può leggere: line 3: a comma too many: potrebbe nominare app personalizzate ancora in un assistente AI"
             );
+            let clients = vec![("Codex", ClientError::Unfit { file: "D:/config.toml".into(), why: Unfit::KeyTwice { key: owned("mcp_servers") } })];
+            assert_eq!(
+                problem(&Problem::Clients(clients)),
+                "Codex: D:/config.toml contiene due volte `mcp_servers`, quindi è stato lasciato com'è. Correggilo, poi riprova."
+            );
             let older = AppState { stale: true, tip: Some(StateTip::AppClosed), ..demo_state() };
             assert_eq!(tip(&older), "L'app è stata chiusa. La riapre il prossimo comando che ne ha bisogno. Riavviala per applicare le impostazioni attuali.");
         });
@@ -631,13 +786,14 @@ mod tests {
         assert_eq!(found(&Found::Tool(owned("photocraft-cli 0.23.1"))), "photocraft-cli 0.23.1");
         assert_eq!(check_error(&CheckError::Failed(owned("no licence"))), "no licence");
         assert_eq!(undone(&Undone::Other(owned("the disk is full"))), "The disk is full");
-        let clients = || Problem::Clients(vec![("Codex", owned("it is read-only")), ("Cursor", owned("it is gone"))]);
-        assert_eq!(problem(&clients()), "Codex: it is read-only\nCursor: it is gone");
+        let clients = || Problem::Clients(vec![("Claude Code", ClientError::Refused(owned("not allowed"))), ("Codex", ClientError::NoClaude)]);
+        let of_each = format!("Claude Code: Claude Code did not accept the server: not allowed\nCodex: {}", client_error(&ClientError::NoClaude));
+        assert_eq!(problem(&clients()), of_each);
         assert_eq!(problem(&Problem::Other(owned("no network"))), "no network");
         let engine = || Problem::EngineFailed { app: owned("PhotoCraft"), why: owned("no licence") };
         assert_eq!(
             problems(&ActionError { done: None, problems: vec![engine(), clients()] }),
-            "The server is up, but the PhotoCraft engine does not start: no licence\nIt could not be registered everywhere either.\nCodex: it is read-only\nCursor: it is gone"
+            format!("The server is up, but the PhotoCraft engine does not start: no licence\nIt could not be registered everywhere either.\n{of_each}")
         );
         assert_eq!(check_in_short(&engine().into(), Duration::ZERO), problem(&engine()), "a server that didn't start for the check");
     }

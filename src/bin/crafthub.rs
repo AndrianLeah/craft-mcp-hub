@@ -641,7 +641,7 @@ fn servers_to_paste(app: Option<String>, format: Format) -> Result<String, Strin
     if apps.is_empty() {
         return Err(NONE_ADDED.to_string());
     }
-    clients::snippet(&apps, format)
+    clients::snippet(&apps, format).map_err(|why| why.to_string())
 }
 
 /// `crafthub clients`: the AI clients the hub knows, which are on this computer, which are enabled.
