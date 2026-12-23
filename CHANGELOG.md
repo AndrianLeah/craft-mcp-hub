@@ -43,6 +43,7 @@
 - **`--like photocraft` starts an app exactly like PhotoCraft.** A build added like PhotoCraft or AniCraft lost that they save into one folder: it was given several, and its save folder couldn't be chosen. Add it again to correct one added before. A PhotoCraft build whose help is read is started right too, and *Start it like* in the panel offers every app the hub knows. `--like` for an app the hub already knows had no effect and is refused now, saying what to do; `--settings` is kept for every app.
 - **A port Windows keeps for itself is said to be that.** It showed as used by a program that does not answer.
 - **A program that keeps sending on an app's port no longer holds up the panel and `crafthub list`.** They waited for it for as long as it went on, and kept in memory all it sent. The time an answer is given is for the whole answer now.
+- **A chat is told that a server is stopping, not that its engine is still starting.** What was asked in the moment a server took to stop was answered with "it is still starting".
 - **Half an answer isn't passed on.** When a server was ended while it was writing an answer, the assistant got the half that had come, which isn't a message, before the error that says the answer was lost. It gets only the error now.
 
 ### Live servers

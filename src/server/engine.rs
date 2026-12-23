@@ -611,6 +611,9 @@ impl Workspace {
             let mut engine = lock(&self.engine);
             engine.state = EngineState::Stopped;
             engine.init = None;
+            if engine.last_error.is_empty() {
+                engine.last_error = "its server is stopping".to_string();
+            }
             // Ends its rest, or cuts short a pause after a failed start.
             *lock(&self.wake) = true;
             self.close_input()
@@ -715,6 +718,15 @@ mod tests {
             assert_eq!(after_exit(false, None, false, &run(false, true), in_flight), Next::WithoutLibrary);
             assert_eq!(after_exit(false, None, false, &run(false, false), in_flight), Next::Backoff);
         }
+    }
+
+    /// Whoever waits for an engine as its server stops is told that, not that it is still starting.
+    #[test]
+    fn an_engine_whose_server_stops_is_said_to_be_ending() {
+        let stage = Stage::new(spec(false, false));
+        stage.workspace.begin_end();
+        let why = stage.workspace.wait_ready(Duration::from_secs(5)).err().map(|why| why.to_string());
+        assert_eq!(why.as_deref(), Some("The figcraft engine is not ready: its server is stopping"));
     }
 
     /// The engine is told to open another library just as it turns out that it can't open the one it
