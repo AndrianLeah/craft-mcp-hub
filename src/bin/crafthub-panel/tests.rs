@@ -1,7 +1,10 @@
+use crate::model::Badge;
+use crate::shared::DiagnosisView;
 use crate::text::and_list;
 use crate::widgets::choice;
 use crate::worker::short_failure;
 use crate::{demo, model, theme};
+use crafthub::doctor::{Check, Fix, Mark, Topic};
 use eframe::egui::{self, vec2, Pos2, Rect};
 use std::time::Duration;
 
@@ -262,4 +265,64 @@ fn a_button_in_the_chosen_card_takes_its_click() {
     frame(vec![egui::Event::PointerMoved(at)]);
     frame(vec![press(true)]);
     assert!(frame(vec![press(false)]).1, "the card took the button's click");
+}
+
+/// The diagnosis a scene shows, changed by `change`, and what it comes to.
+fn verdict(scene: &str, change: impl FnOnce(&mut DiagnosisView)) -> model::Verdict {
+    let mut view = demo::shared(scene).diagnosis.expect("the scene has a diagnosis open");
+    change(&mut view);
+    model::verdict(&view)
+}
+
+#[test]
+fn a_diagnosis_says_what_is_wrong_and_what_puts_it_right() {
+    let said = verdict("diagnose-problem", |_| {});
+    assert_eq!((said.badge, said.title.as_str(), said.about.as_str(), said.to_fix), (Badge::Problem, "VectorCraft doesn't answer", "One thing to fix.", 1));
+    assert_eq!(said.advice, "Move VectorCraft to a free port and it starts by itself. Chats open while it wasn't working can't reach it: start a new chat.");
+
+    // Missing from an assistant needs the person, and no more: amber, with nothing about its chats.
+    let said = verdict("diagnose-client", |_| {});
+    assert_eq!((said.badge, said.title.as_str()), (Badge::Notice, "WordCraft is missing from an assistant"));
+    assert_eq!(said.advice, "Add it to every assistant that is on.");
+    // From two of them: two things to fix, and the advice said once.
+    let said = verdict("diagnose-client", |view| {
+        let missing = view.checks.last().expect("its checks").clone();
+        view.checks.push(Check { name: "Cursor".to_string(), ..missing });
+    });
+    assert_eq!((said.about.as_str(), said.to_fix, said.advice.as_str()), ("2 things to fix.", 2, "Add it to every assistant that is on."));
+
+    // Older settings are amber too, until something fails with them.
+    let older = |view: &mut DiagnosisView| {
+        view.checks.push(Check { topic: Topic::Settings, name: "Settings".into(), mark: Mark::Warn, found: "changed since".into(), fix: Some(Fix::Restart) })
+    };
+    let said = verdict("diagnose-good", older);
+    assert_eq!((said.badge, said.title.as_str()), (Badge::Notice, "PhotoCraft runs with old settings"));
+    assert_eq!(said.advice, "Restart it to apply the current settings.");
+    let said = verdict("diagnose-good", |view| {
+        let engine = view.checks.iter_mut().find(|check| check.topic == Topic::Engine).expect("the engine's check");
+        (engine.mark, engine.fix) = (Mark::Fail, Some(Fix::Restart));
+        older(view);
+    });
+    assert_eq!((said.badge, said.title.as_str()), (Badge::Problem, "PhotoCraft doesn't answer"));
+
+    let said = verdict("diagnose-good", |view| view.checks[0].mark = Mark::Fail);
+    assert_eq!((said.badge, said.title.as_str()), (Badge::Problem, "PhotoCraft can't be found"));
+    assert_eq!(said.advice, "Install or update PhotoCraft with the ArtCraft launcher.");
+}
+
+#[test]
+fn a_diagnosis_with_nothing_wrong_says_how_the_app_is() {
+    let says = |scene: &str, change: fn(&mut DiagnosisView)| {
+        let said = verdict(scene, change);
+        assert_eq!((said.to_fix, said.advice.as_str()), (0, ""), "{}", said.title);
+        (said.badge, said.title)
+    };
+    assert_eq!(says("diagnose-checking", |_| {}), (Badge::Working, "Checking PhotoCraft…".to_string()));
+    // What it has found so far waits for the rest.
+    assert_eq!(says("diagnose-problem", |view| view.report = None), (Badge::Working, "Checking VectorCraft…".to_string()));
+    assert_eq!(says("diagnose-good", |_| {}), (Badge::Good, "PhotoCraft is working".to_string()));
+    let stopped = |view: &mut DiagnosisView| view.checks.retain(|check| check.topic != Topic::Server);
+    assert_eq!(says("diagnose-good", stopped), (Badge::Good, "PhotoCraft is ready".to_string()));
+    // An app that is off isn't in the assistants, as it should be.
+    assert_eq!(says("diagnose-off", |_| {}), (Badge::Off, "LightCraft is off".to_string()));
 }

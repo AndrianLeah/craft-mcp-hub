@@ -3,9 +3,10 @@
 use crate::app::Panel;
 use crate::jobs::Job;
 use crate::lang;
+use crate::model::Badge;
 use crate::shared::Failure;
 use crate::theme::th;
-use crate::widgets::{foot_fits, modal, modal_head, window_button, window_link, Badge, Look, FAILURE_WIDTH};
+use crate::widgets::{foot_fits, modal, modal_head, window_button, window_link, Look, FAILURE_WIDTH};
 use crafthub::sync::lock;
 use eframe::egui::{self, Align, Layout, RichText};
 

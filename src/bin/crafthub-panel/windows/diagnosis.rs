@@ -2,11 +2,11 @@
 
 use crate::app::Panel;
 use crate::jobs::Job;
-use crate::lang;
 use crate::shared::{DiagnosisView, Note};
 use crate::theme::th;
-use crate::widgets::{check_line, foot_fits, list_box, modal, modal_head, window_button, window_link, Badge, LineMark, Look, DIAGNOSE_WIDTH};
-use crafthub::doctor::{self, Check, Fix, Mark, Topic};
+use crate::widgets::{check_line, foot_fits, list_box, modal, modal_head, window_button, window_link, LineMark, Look, DIAGNOSE_WIDTH};
+use crate::{lang, model};
+use crafthub::doctor::{self, Fix, Mark};
 use crafthub::sync::lock;
 use eframe::egui::{self, Align, Layout, Margin, RichText};
 
@@ -22,43 +22,16 @@ impl Panel {
     /// Diagnose: the checks as a list, the fix for what failed in its line, and the full report
     /// one click away.
     pub fn diagnosis_window(&mut self, ctx: &egui::Context, view: &DiagnosisView, busy: bool) {
-        let name = &view.name;
         let running = view.report.is_none();
-        // What is wrong: what failed, and what has a fix. Not being in a client is no problem for an
-        // app that is off.
-        let problem = |check: &Check| check.mark == Mark::Fail || (check.fix.is_some() && (view.on || check.topic != Topic::Client));
-        let problems: Vec<&Check> = view.checks.iter().filter(|check| problem(check)).collect();
-        let server_up = view.checks.iter().any(|check| check.topic == Topic::Server && check.mark == Mark::Ok);
-        let (badge, title, about) = if running {
-            (Some(Badge::Working), tr!("Checking {name}…", name = name), tr!("This takes a few seconds."))
-        } else if let Some(first) = problems.first() {
-            let title = match first.topic {
-                Topic::Program => tr!("{name} can't be found", name = name),
-                Topic::Client => tr!("{name} is missing from an assistant", name = name),
-                Topic::Settings => tr!("{name} runs with old settings", name = name),
-                _ => tr!("{name} doesn't answer", name = name),
-            };
-            let about = if problems.len() == 1 { tr!("One thing to fix.") } else { tr!("{n} things to fix.", n = problems.len()) };
-            // What needs the person (a client without it, older settings) is amber, as on its card;
-            // what failed is red.
-            let needs_you = problems.iter().all(|check| check.mark != Mark::Fail && matches!(check.topic, Topic::Client | Topic::Settings));
-            (Some(if needs_you { Badge::Notice } else { Badge::Problem }), title, about)
-        } else if !view.on {
-            (Some(Badge::Off), tr!("{name} is off", name = name), tr!("Turn it on to use it in your assistants."))
-        } else if server_up {
-            (Some(Badge::Good), tr!("{name} is working", name = name), tr!("New chats connect to it."))
-        } else {
-            (Some(Badge::Good), tr!("{name} is ready", name = name), tr!("It starts with the next chat."))
-        };
-
+        let verdict = model::verdict(view);
         let mut close = false;
         let mut fix_clicked: Option<Job> = None;
         let mut turn_on = false;
         let shown = modal(ctx, "diagnosis", DIAGNOSE_WIDTH, |ui| {
-            close |= modal_head(ui, badge, &title, &about, true);
+            close |= modal_head(ui, Some(verdict.badge), &verdict.title, &verdict.about, true);
             list_box(ui, |ui| {
                 for check in &view.checks {
-                    let fix = check.fix.as_ref().filter(|_| problem(check)).map(|fix| match fix {
+                    let fix = check.fix.as_ref().filter(|_| model::needs_fixing(view, check)).map(|fix| match fix {
                         Fix::Port(port) => (tr!("Use port {port}", port = port), Job::SetPort(view.id.clone(), *port)),
                         Fix::Restart => (tr!("Restart it"), Job::Restart(view.id.clone())),
                         Fix::TurnOn => (tr!("Add it"), Job::TurnOn(view.id.clone())),
@@ -85,28 +58,8 @@ impl Panel {
                     }
                 }
             });
-            // What the fixes do, and what else to know, in a sentence or two.
-            if !running && !problems.is_empty() {
-                let mut advice: Vec<String> = Vec::new();
-                for check in &problems {
-                    let line = match (&check.fix, check.topic) {
-                        (Some(Fix::Port(_)), _) => tr!("Move {name} to a free port and it starts by itself.", name = name),
-                        (Some(Fix::Restart), Topic::Settings) => tr!("Restart it to apply the current settings."),
-                        (Some(Fix::Restart), _) => tr!("Restart it to try again: the full report has the engine's last lines."),
-                        (Some(Fix::TurnOn), _) => tr!("Add it to every assistant that is on."),
-                        (None, Topic::Program) => tr!("Install or update {name} with the ArtCraft launcher.", name = name),
-                        (None, _) => continue,
-                    };
-                    if !advice.contains(&line) {
-                        advice.push(line);
-                    }
-                }
-                if problems.iter().any(|check| matches!(check.topic, Topic::Port | Topic::Server | Topic::Engine)) {
-                    advice.push(tr!("Chats open while it wasn't working can't reach it: start a new chat."));
-                }
-                if !advice.is_empty() {
-                    ui.add(egui::Label::new(RichText::new(advice.join(" ")).color(th().text)).wrap());
-                }
+            if !verdict.advice.is_empty() {
+                ui.add(egui::Label::new(RichText::new(&verdict.advice).color(th().text)).wrap());
             }
             if self.show_report {
                 if let Some(report) = &view.report {
@@ -120,7 +73,7 @@ impl Panel {
             }
             // The last line: the report's link, and the buttons. An app that is off has Turn on.
             let toggle = if self.show_report { tr!("Hide the full report") } else { tr!("Show the full report") };
-            let settled = !running && problems.is_empty();
+            let settled = !running && verdict.to_fix == 0;
             let off = settled && !view.on;
             let buttons = match (settled, off) {
                 (true, true) => [tr!("Close"), tr!("Turn on")],

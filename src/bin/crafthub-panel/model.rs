@@ -2,10 +2,11 @@
 //! what needs the person. No drawing here, so it can be tested on its own.
 
 use crate::lang;
-use crate::shared::{ClientRow, Row};
+use crate::shared::{ClientRow, DiagnosisView, Row};
 use crate::text::{and_list, apps, sentence};
 use crafthub::clients;
 use crafthub::control::Status;
+use crafthub::doctor::{Check, Fix, Mark, Topic};
 use crafthub::hub::StateKind;
 
 /// A chat counts as using an app while it works in it, and for this long after its last request:
@@ -493,4 +494,86 @@ pub fn chat_groups(chats: &[crafthub::control::ChatStatus]) -> Vec<ChatGroup> {
     }
     groups.sort_by_key(|group| !group.recent);
     groups
+}
+
+/// How things stand, as the round mark at the top of a window shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Badge {
+    Working,
+    Good,
+    /// Something failed: red.
+    Problem,
+    /// Something needs the person: amber.
+    Notice,
+    /// It is off.
+    Off,
+}
+
+/// What a diagnosis comes to: what its window says at the top, and what to do.
+#[derive(Debug)]
+pub struct Verdict {
+    pub badge: Badge,
+    pub title: String,
+    pub about: String,
+    /// How many things there are to put right.
+    pub to_fix: usize,
+    /// What the fixes do, and what else to know, in a sentence or two; empty with nothing to fix.
+    pub advice: String,
+}
+
+/// Whether a check found something to put right: it failed, or there is a fix for it. Not being in
+/// an assistant is no problem for an app that is off.
+pub fn needs_fixing(view: &DiagnosisView, check: &Check) -> bool {
+    check.mark == Mark::Fail || (check.fix.is_some() && (view.on || check.topic != Topic::Client))
+}
+
+/// What an app's checks come to, once they have run; that they are running, until then.
+pub fn verdict(view: &DiagnosisView) -> Verdict {
+    let name = &view.name;
+    let all_well = |badge: Badge, title: String, about: String| Verdict { badge, title, about, to_fix: 0, advice: String::new() };
+    if view.report.is_none() {
+        return all_well(Badge::Working, tr!("Checking {name}…", name = name), tr!("This takes a few seconds."));
+    }
+    let problems: Vec<&Check> = view.checks.iter().filter(|check| needs_fixing(view, check)).collect();
+    let Some(first) = problems.first() else {
+        let server_up = view.checks.iter().any(|check| check.topic == Topic::Server && check.mark == Mark::Ok);
+        return match (view.on, server_up) {
+            (false, _) => all_well(Badge::Off, tr!("{name} is off", name = name), tr!("Turn it on to use it in your assistants.")),
+            (true, true) => all_well(Badge::Good, tr!("{name} is working", name = name), tr!("New chats connect to it.")),
+            (true, false) => all_well(Badge::Good, tr!("{name} is ready", name = name), tr!("It starts with the next chat.")),
+        };
+    };
+    let title = match first.topic {
+        Topic::Program => tr!("{name} can't be found", name = name),
+        Topic::Client => tr!("{name} is missing from an assistant", name = name),
+        Topic::Settings => tr!("{name} runs with old settings", name = name),
+        _ => tr!("{name} doesn't answer", name = name),
+    };
+    // What needs the person (an assistant without it, older settings) is amber, as on its card; what
+    // failed is red.
+    let needs_you = problems.iter().all(|check| check.mark != Mark::Fail && matches!(check.topic, Topic::Client | Topic::Settings));
+    let mut advice: Vec<String> = Vec::new();
+    for check in &problems {
+        let line = match (&check.fix, check.topic) {
+            (Some(Fix::Port(_)), _) => tr!("Move {name} to a free port and it starts by itself.", name = name),
+            (Some(Fix::Restart), Topic::Settings) => tr!("Restart it to apply the current settings."),
+            (Some(Fix::Restart), _) => tr!("Restart it to try again: the full report has the engine's last lines."),
+            (Some(Fix::TurnOn), _) => tr!("Add it to every assistant that is on."),
+            (None, Topic::Program) => tr!("Install or update {name} with the ArtCraft launcher.", name = name),
+            (None, _) => continue,
+        };
+        if !advice.contains(&line) {
+            advice.push(line);
+        }
+    }
+    if problems.iter().any(|check| matches!(check.topic, Topic::Port | Topic::Server | Topic::Engine)) {
+        advice.push(tr!("Chats open while it wasn't working can't reach it: start a new chat."));
+    }
+    Verdict {
+        badge: if needs_you { Badge::Notice } else { Badge::Problem },
+        title,
+        about: if problems.len() == 1 { tr!("One thing to fix.") } else { tr!("{n} things to fix.", n = problems.len()) },
+        to_fix: problems.len(),
+        advice: advice.join(" "),
+    }
 }

@@ -1,6 +1,7 @@
 //! The panel's look and its building blocks: type sizes, flat buttons, painted marks, and the
 //! pieces every window and menu is made of.
 
+use crate::model::Badge;
 use crate::theme::{self, th};
 use eframe::egui::{self, pos2, vec2, Align, Color32, CornerRadius, FontId, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder};
 use std::time::Duration;
@@ -202,19 +203,6 @@ pub const DIAGNOSE_WIDTH: f32 = 580.0;
 pub const WINDOW_WIDTH: f32 = 540.0;
 
 pub const FAILURE_WIDTH: f32 = 500.0;
-
-/// The round mark at the top of a window.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Badge {
-    Working,
-    Good,
-    /// Something failed: red.
-    Problem,
-    /// Something needs the person: amber.
-    Notice,
-    /// It is off.
-    Off,
-}
 
 /// A window over the dimmed panel, `width` wide, or as wide as the panel's window lets it be;
 /// what doesn't fit in the window's height scrolls. For screen readers it is one dialog, `id`.

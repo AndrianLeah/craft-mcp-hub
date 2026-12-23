@@ -3,10 +3,11 @@
 use crate::app::Panel;
 use crate::jobs::Job;
 use crate::lang;
+use crate::model::Badge;
 use crate::shared::Uninstalling;
 use crate::text::{and_list, sentence};
 use crate::theme::th;
-use crate::widgets::{foot_fits, left_to_do, list_box, modal, modal_head, step_line, window_button, Badge, LineMark, Look, WINDOW_WIDTH};
+use crate::widgets::{foot_fits, left_to_do, list_box, modal, modal_head, step_line, window_button, LineMark, Look, WINDOW_WIDTH};
 use crafthub::sync::lock;
 use crafthub::uninstall::{Stage, Summary};
 use eframe::egui::{self, Align, Layout, RichText, Ui};
