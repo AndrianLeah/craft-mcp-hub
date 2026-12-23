@@ -763,6 +763,26 @@ fn a_client_turned_off_is_left_as_it_was_found() {
     // It is found here now, and it isn't said again.
     let said = hub.run(&["clients", "on", "gemini-cli"]);
     assert!(!said.contains("not found"), "{said}");
+    hub.run(&["clients", "off", "gemini-cli"]);
+
+    // One that is known by its folder isn't found here either once it is off, unless it is.
+    let found = |id: &str| {
+        let clients: Vec<Value> = serde_json::from_str(&hub.run(&["clients", "--json"])).unwrap();
+        clients.iter().find(|client| client["id"] == id).expect("a client the hub knows")["found"] == true
+    };
+    let kiro = hub.user.join(".kiro").join("settings");
+    for here in [false, true] {
+        if here {
+            fs::create_dir_all(&kiro).unwrap();
+            fs::write(kiro.join("cli.json"), "{}").unwrap();
+        }
+        let said = hub.run(&["clients", "on", "kiro"]);
+        assert_eq!(said.contains("Kiro was not found on this computer"), !here, "{said}");
+        hub.run(&["on", "fake"]);
+        assert!(found("kiro") && servers_in(&kiro.join("mcp.json"))["fake"].is_object());
+        hub.run(&["clients", "off", "kiro"]);
+        assert_eq!((found("kiro"), kiro.join("mcp.json").exists()), (here, false));
+    }
 }
 
 /// A client described as TOML, with its servers under a key of its own, gets one table per app,

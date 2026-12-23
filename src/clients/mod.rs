@@ -357,7 +357,9 @@ impl Client {
             let left = |e| format!("could not keep a copy of {} in {} ({e}), so it was left as it is.", file.display(), paths::backup_dir().display());
             self.back_up(text).map_err(left)
         };
-        edit::edit(&file, &paths::clients_lock(), keep, change)
+        // Its folder says that a client is here (see [`Found::Folder`]). A described client's was there before.
+        let folder_too = matches!(self.file, Location::Known(_));
+        edit::edit(&file, &paths::clients_lock(), folder_too, keep, change)
     }
 
     /// Keeps a copy of the settings as they are, before they are changed.
