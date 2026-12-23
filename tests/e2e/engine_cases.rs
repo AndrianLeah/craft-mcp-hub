@@ -14,6 +14,7 @@ pub const ALL: &[Test] = &[
     ("a_library_that_does_not_open_is_told_to_those_that_worked", a_library_that_does_not_open_is_told_to_those_that_worked),
     ("a_session_is_told_of_a_lost_engine_where_it_worked", a_session_is_told_of_a_lost_engine_where_it_worked),
     ("those_that_worked_are_told_when_another_lets_the_engine_go", those_that_worked_are_told_when_another_lets_the_engine_go),
+    ("a_library_opened_elsewhere_meanwhile_does_not_keep_chats_out", a_library_opened_elsewhere_meanwhile_does_not_keep_chats_out),
     ("an_engine_has_time_to_finish_when_its_library_changes", an_engine_has_time_to_finish_when_its_library_changes),
     ("a_request_made_as_the_engine_exits_waits_for_the_next_one", a_request_made_as_the_engine_exits_waits_for_the_next_one),
 ];
@@ -144,6 +145,13 @@ fn a_library_that_does_not_open_is_told_to_those_that_worked() {
         )
     );
     assert_eq!(echo(&mut a)["library"], spain);
+
+    // Nor can the one it had, any more: the engine is started all the same, with none.
+    taken_elsewhere(&spain);
+    assert_eq!(b.tool("library_open", json!({ "path": vienna }))["isError"], true);
+    let lost = told(&mut a);
+    assert!(lost.starts_with(&format!("The fake engine was started again without the library {spain}, which it could not open again (")), "{lost}");
+    assert_eq!(echo(&mut a)["library"], Value::Null);
 }
 
 /// What a session lost is told in the workspace where it worked, not in the one it has moved to;
@@ -202,6 +210,38 @@ fn those_that_worked_are_told_when_another_lets_the_engine_go() {
     echo(&mut b);
     // Whoever let it go knows.
     echo(&mut a);
+}
+
+/// An engine at rest is started again on the library it had. While it rested, the person opened that
+/// library in the desktop app: the engine starts without it then, instead of failing for every chat.
+fn a_library_opened_elsewhere_meanwhile_does_not_keep_chats_out() {
+    let hub = TestHub::new("a_library_opened_elsewhere_meanwhile_does_not_keep_chats_out");
+    let port = hub.add_app("fake");
+    hub.stop_quiet_engines_after(0.05);
+    let spain = library(&hub, "Spain");
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    a.tool("library_open", json!({ "path": spain }));
+    echo(&mut a);
+    let idle = hub.wait_for_server(port, "the engine to stop", |status| status["engine"]["state"] == "idle");
+    assert_eq!(idle["library"], spain, "{idle}");
+    taken_elsewhere(&spain);
+
+    // A chat that starts now wakes the engine, and has the app's tools.
+    let mut b = hub.connect("fake");
+    b.initialize("client-b");
+    assert_eq!(hub.status(port).expect("the server answers")["library"], Value::Null);
+    // The one that worked in the library hears that it isn't open, and why.
+    let lost = told(&mut a);
+    assert!(lost.starts_with(&format!("The fake engine was started again without the library {spain}, which it could not open again (")), "{lost}");
+    assert!(lost.contains("already open in another program"), "{lost}");
+    assert!(
+        lost.ends_with(
+            "): documents that were open in it are gone. Send the call again to go on. library_open opens the library again, once nothing else has it."
+        ),
+        "{lost}"
+    );
+    assert_eq!(echo(&mut a)["library"], Value::Null);
 }
 
 /// A change of library asks the engine to exit, as every other stop does: one that is writing its

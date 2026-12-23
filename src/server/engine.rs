@@ -22,6 +22,8 @@ pub(super) struct Run {
     pub(super) why: String,
     /// It had got ready.
     pub(super) was_ready: bool,
+    /// A request started it, from its rest, on the library it had before.
+    pub(super) reopening: bool,
 }
 
 /// What the engine loop does once an engine has ended.
@@ -31,6 +33,8 @@ pub(super) enum Next {
     Restart,
     /// Starts it again when a request needs it.
     Rest,
+    /// Starts it again at once, with no library.
+    WithoutLibrary,
     /// Starts it again after a pause that grows while it keeps failing.
     Backoff,
     /// Nothing more: the server is stopping, or the private workspace has ended.
@@ -39,7 +43,7 @@ pub(super) enum Next {
 
 /// What to do after an engine has ended: `ending` when it was stopped on purpose; `app_closed` when
 /// it is a live server's and the desktop app is closed; `in_flight` requests were waiting for it.
-pub(super) fn after_exit(over: bool, ending: Option<Ending>, app_closed: bool, was_ready: bool, in_flight: usize) -> Next {
+pub(super) fn after_exit(over: bool, ending: Option<Ending>, app_closed: bool, run: &Run, in_flight: usize) -> Next {
     match ending {
         _ if over => Next::End,
         Some(Ending::Restart) => Next::Restart,
@@ -50,7 +54,11 @@ pub(super) fn after_exit(over: bool, ending: Option<Ending>, app_closed: bool, w
         // An engine that was working and exits with no request waiting (the app's updater closing
         // it, a crash between requests) starts again on the next request, not now: started again at
         // once, it would hold the app's files while the update replaces them.
-        None if was_ready && in_flight == 0 => Next::Rest,
+        None if run.was_ready && in_flight == 0 => Next::Rest,
+        // Another program, the desktop app most likely, opened the library while the engine rested.
+        // Tried again and again it would keep every chat out, and take the library back the moment
+        // the app closes. (Whoever changes the library has a way back of its own.)
+        None if run.reopening && !run.was_ready => Next::WithoutLibrary,
         // One that fails as it starts, or during a request.
         None => Next::Backoff,
     }
@@ -70,6 +78,8 @@ impl Workspace {
     /// Keeps an engine running, or at rest until it is needed: see [`after_exit`].
     pub(super) fn engine_loop(self: Arc<Self>) {
         let mut failures: u32 = 0;
+        // Whether a request started it, from its rest.
+        let mut woken = false;
         // A live server's engine needs the desktop app, which may well be closed: it waits for a
         // request instead of starting with the server.
         if let Some(live) = &self.common.spec.live {
@@ -77,13 +87,13 @@ impl Workspace {
         }
         while !self.ended() {
             let began = Instant::now();
-            let run = self.run_engine();
+            let run = self.run_engine(std::mem::take(&mut woken));
             let (ending, gone) = {
                 let mut engine = lock(&self.engine);
                 (engine.ending.take(), engine.gone.clone())
             };
             let closed = self.common.spec.live.as_ref().filter(|live| ending.is_none() && !self.ended() && app_closed(live));
-            match after_exit(self.ended(), ending, closed.is_some(), run.was_ready, self.in_flight()) {
+            match after_exit(self.ended(), ending, closed.is_some(), &run, self.in_flight()) {
                 Next::End => break,
                 Next::Restart => {
                     failures = 0;
@@ -112,6 +122,11 @@ impl Workspace {
                         lock(&self.engine).last_error = run.why;
                     }
                     self.rest_until_woken(&dropped, &note);
+                    woken = true;
+                }
+                Next::WithoutLibrary => {
+                    self.log(&run.why);
+                    self.go_without_library(&run.why);
                 }
                 Next::Backoff => {
                     self.fail(&run.why);
@@ -124,6 +139,16 @@ impl Workspace {
                 }
             }
         }
+    }
+
+    /// The engine couldn't open the library it was to have: it is to have none from now on.
+    pub(super) fn go_without_library(&self, why: &str) {
+        let mut engine = lock(&self.engine);
+        let Some(library) = engine.library.take() else { return };
+        let gone = self.gone(&format!("was started again without the library {library}, which it could not open again ({why})"));
+        engine.gone = format!("{gone} library_open opens the library again, once nothing else has it.");
+        drop(engine);
+        self.log(&format!("The library {library} could not be opened again: the engine starts with none"));
     }
 
     /// Stops the engine once nobody has used it for long enough (see [`IdleLimits`]).
@@ -252,10 +277,10 @@ impl Workspace {
         }
     }
 
-    /// Starts the engine and relays what it says until it exits.
-    fn run_engine(self: &Arc<Self>) -> Run {
-        let failed = |why: String| Run { why, was_ready: false };
-        let command_line = {
+    /// Starts the engine and relays what it says until it exits. `woken`: a request started it.
+    fn run_engine(self: &Arc<Self>, woken: bool) -> Run {
+        let failed = |why: String| Run { why, ..Run::default() };
+        let (command_line, reopening) = {
             let mut engine = lock(&self.engine);
             if self.ended() {
                 return failed(engine.last_error.clone());
@@ -267,8 +292,8 @@ impl Workspace {
             engine.stderr_tail.clear();
             // This start answers every wake and every restart asked for before it.
             *lock(&self.wake) = false;
-            engine.ending = None;
-            self.engine_command(engine.library.as_ref())
+            let restarted = engine.ending.take().is_some();
+            (self.engine_command(engine.library.as_ref()), woken && !restarted && engine.library.is_some())
         };
         if let Some(live) = self.common.spec.live.as_ref().filter(|live| live.window.is_some()) {
             self.without_window.store(!live.app_open(), Ordering::SeqCst);
@@ -382,12 +407,12 @@ impl Workspace {
         let code = self.finish_engine(EXIT_GRACE);
         orphans::forget(&self.common.spec.app, pid);
         if let Some(why) = lock(&self.exit_note).take() {
-            return Run { why, was_ready };
+            return Run { why, was_ready, reopening };
         }
         let tail: Vec<String> = lock(&self.engine).stderr_tail.iter().rev().take(2).rev().cloned().collect();
         let code = code.map_or("unknown".to_string(), |c| c.to_string());
         let why = if tail.is_empty() { format!("The engine exited (code {code})") } else { format!("The engine exited (code {code}): {}", tail.join(" ")) };
-        Run { why, was_ready }
+        Run { why, was_ready, reopening }
     }
 
     pub(super) fn send_to_engine(&self, line: &str) -> bool {
@@ -648,32 +673,48 @@ impl Workspace {
 mod tests {
     use super::*;
 
+    fn run(was_ready: bool, reopening: bool) -> Run {
+        Run { why: "The engine exited (code 3)".to_string(), was_ready, reopening }
+    }
+
     #[test]
     fn an_engine_stopped_on_purpose_does_what_it_was_stopped_for() {
-        for (was_ready, in_flight, app_closed) in [(true, 0, false), (true, 2, false), (false, 1, false), (true, 0, true)] {
-            assert_eq!(after_exit(false, Some(Ending::Restart), app_closed, was_ready, in_flight), Next::Restart);
-            assert_eq!(after_exit(false, Some(Ending::Rest), app_closed, was_ready, in_flight), Next::Rest);
+        for (was_ready, reopening, in_flight, app_closed) in
+            [(true, false, 0, false), (true, false, 2, false), (false, true, 1, false), (false, false, 1, false), (true, false, 0, true)]
+        {
+            let run = run(was_ready, reopening);
+            assert_eq!(after_exit(false, Some(Ending::Restart), app_closed, &run, in_flight), Next::Restart);
+            assert_eq!(after_exit(false, Some(Ending::Rest), app_closed, &run, in_flight), Next::Rest);
             // Unless its server is stopping, or its workspace has ended: that is the end, whatever
             // else was asked.
             for ending in [None, Some(Ending::Restart), Some(Ending::Rest)] {
-                assert_eq!(after_exit(true, ending, app_closed, was_ready, in_flight), Next::End);
+                assert_eq!(after_exit(true, ending, app_closed, &run, in_flight), Next::End);
             }
         }
     }
 
     #[test]
     fn an_engine_that_exits_by_itself_with_nothing_asked_of_it_waits_for_the_next_request() {
-        assert_eq!(after_exit(false, None, false, true, 0), Next::Rest);
+        assert_eq!(after_exit(false, None, false, &run(true, false), 0), Next::Rest);
+        assert_eq!(after_exit(false, None, false, &run(true, true), 0), Next::Rest);
         // One that fails during a request, or before it is ready, is started again by the server.
-        assert_eq!(after_exit(false, None, false, true, 1), Next::Backoff);
-        assert_eq!(after_exit(false, None, false, false, 0), Next::Backoff);
-        assert_eq!(after_exit(false, None, false, false, 3), Next::Backoff);
+        assert_eq!(after_exit(false, None, false, &run(true, true), 1), Next::Backoff);
+        assert_eq!(after_exit(false, None, false, &run(false, false), 0), Next::Backoff);
+        assert_eq!(after_exit(false, None, false, &run(false, false), 3), Next::Backoff);
+    }
+
+    #[test]
+    fn a_library_that_does_not_open_again_is_left_only_when_a_request_started_the_engine() {
+        for in_flight in [0, 2] {
+            assert_eq!(after_exit(false, None, false, &run(false, true), in_flight), Next::WithoutLibrary);
+            assert_eq!(after_exit(false, None, false, &run(false, false), in_flight), Next::Backoff);
+        }
     }
 
     #[test]
     fn a_live_servers_engine_rests_once_its_app_is_closed() {
         for (was_ready, in_flight) in [(true, 0), (true, 1), (false, 0), (false, 1)] {
-            assert_eq!(after_exit(false, None, true, was_ready, in_flight), Next::Rest);
+            assert_eq!(after_exit(false, None, true, &run(was_ready, false), in_flight), Next::Rest);
         }
     }
 }

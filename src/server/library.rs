@@ -75,8 +75,17 @@ impl Workspace {
             Err(why) => {
                 self.log(&format!("Library not opened: {why}"));
                 let gone = restarted(previous.as_deref(), &format!("as {asked} could not be opened"));
+                let had_one = previous.is_some();
                 lock(&self.engine).library = previous;
-                let _ = self.restart_engine(gone);
+                match self.restart_engine(gone) {
+                    // Nor could that one, any more. An engine with none is better than no engine.
+                    Err(why) if had_one => {
+                        self.go_without_library(&why);
+                        let gone = lock(&self.engine).gone.clone();
+                        let _ = self.restart_engine(gone);
+                    }
+                    _ => {}
+                }
                 Err(why)
             }
         }

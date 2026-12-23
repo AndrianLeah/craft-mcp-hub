@@ -219,8 +219,9 @@ ArtCraft launcher from updating its app. So nothing of the hub runs longer than 
   library the engine had open is not reopened: the AI opens it again with `library_open`.
 - **Sessions connected, but no request for 30 minutes:** AI clients such as Claude Desktop keep
   their sessions connected for as long as they run, so the engine is stopped anyway, with the
-  documents it had open. The next request starts a new one, on the library it had open. Pings and
-  other notifications are not requests.
+  documents it had open. The next request starts a new one, on the library it had open (or with none,
+  when another program has opened that library meanwhile). Pings and other notifications are not
+  requests.
 - **A session that is done** calls `app_release` (the sessions are told to, when they connect): the engine stops at once, unless another session sent it a request within the quiet time (30 minutes), in which case it keeps running for them. Sessions that never sent one don't hold it. A private workspace the session leaves empty ends at once; a live server lets go of the app, which stays open.
 - **An engine that exits while no request waits for it**, as when the app's updater closes it, starts again on the next request, not at once: started again, it would hold the app's files while the update replaces them. One that exits during a request, or as it starts, is started again after a pause that grows while it keeps failing.
 - Requests that arrive while an engine starts wait for it.
