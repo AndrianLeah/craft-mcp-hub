@@ -57,6 +57,10 @@ impl Workspace {
                 );
                 continue;
             }
+            // Not for a live server's, whose sessions' documents are in the open app.
+            if was_ready && self.common.spec.live.is_none() {
+                lock(&self.engine).gone = self.gone("exited on its own");
+            }
             // An engine that was working and exits with no request waiting (the app's updater
             // closing it, a crash between requests) starts again on the next request, not now:
             // started again at once, it would hold the app's files while the update replaces them.
@@ -113,15 +117,16 @@ impl Workspace {
 
     /// Asks the engine to exit, the way an MCP client does (by closing its input), and ends it if
     /// it doesn't, with what it started. The engine loop then waits for a request to start it
-    /// again. Sessions still connected are told on their next tool call.
+    /// again.
     pub(super) fn stop_idle_engine(&self, limits: IdleLimits) {
         // Not while a library change or an update restarts it.
         let _one_at_a_time = lock(&self.switch_gate);
         // Decided again: a session may have arrived meanwhile.
         let (decision, limit, members) = self.idle_now(limits);
         let (Idle::Stop, Some(limit)) = (decision, limit) else { return };
-        let Some(generation) = self.begin_stop() else { return };
         let span = timefmt::span(limit);
+        let gone = self.gone(&format!("was stopped after {span} with no request, to free its memory and let the app be updated"));
+        let Some(generation) = self.begin_stop(gone) else { return };
         if members.is_empty() {
             self.log(&format!("No session for {span}: stopping the engine to free its memory. The next request starts it again."));
         } else if let Some(live) = &self.common.spec.live {
@@ -136,12 +141,6 @@ impl Workspace {
                 "No request for {span} from the {} session(s) connected: stopping the engine to free its memory and let the app be updated. The next request starts it again.",
                 members.len()
             ));
-            let app = &self.common.spec.app;
-            for member in members {
-                *lock(&member.owed) = Some(format!(
-                    "The {app} engine was stopped after {span} with no request, to free its memory and let the app be updated: documents that were open in it are gone. Send the call again to start a new one."
-                ));
-            }
         }
         self.finish_stop(generation);
     }
@@ -434,6 +433,10 @@ impl Workspace {
     pub(super) fn drop_pending(&self, why: &str) {
         let dropped: Vec<Pending> = lock(&self.pending).drain().map(|(_, pending)| pending).collect();
         for pending in dropped {
+            // It hears that the engine is gone now.
+            if pending.work {
+                pending.client.let_go(&self.name);
+            }
             pending.client.send_value(&rpc::error(&pending.orig_id, rpc::FAILED, why));
         }
         // What the engine had asked the sessions is moot: nobody is left to take the answer.
@@ -447,10 +450,11 @@ impl Workspace {
     }
 
     /// Stops the engine now, if it is running, as an idle stop does: the next request starts it
-    /// again. Returns whether it was running.
-    pub(super) fn stop_now(&self, why: &str) -> bool {
+    /// again. `gone` is what the sessions that worked in it are told. Returns whether it was
+    /// running.
+    pub(super) fn stop_now(&self, why: &str, gone: String) -> bool {
         let _one_at_a_time = lock(&self.switch_gate);
-        let Some(generation) = self.begin_stop() else { return false };
+        let Some(generation) = self.begin_stop(gone) else { return false };
         self.log(why);
         self.finish_stop(generation);
         true
@@ -458,7 +462,7 @@ impl Workspace {
 
     /// Marks a ready engine as stopped: from here on a request finds it idle and wakes it, so
     /// nothing is sent to the engine that is exiting. Its generation, or `None` if it isn't ready.
-    pub(super) fn begin_stop(&self) -> Option<u64> {
+    fn begin_stop(&self, gone: String) -> Option<u64> {
         let generation = {
             let mut engine = lock(&self.engine);
             if engine.state != EngineState::Ready {
@@ -466,6 +470,7 @@ impl Workspace {
             }
             engine.state = EngineState::Idle;
             engine.init = None;
+            engine.gone = gone;
             // A wake left over from earlier must not start it again.
             *lock(&self.wake) = false;
             self.idling.store(true, Ordering::SeqCst);
@@ -477,7 +482,7 @@ impl Workspace {
 
     /// Asks the engine to exit, the way an MCP client does (by closing its input), and ends it,
     /// with what it started, if it doesn't.
-    pub(super) fn finish_stop(&self, generation: u64) {
+    fn finish_stop(&self, generation: u64) {
         *lock(&self.engine_in) = None;
         let deadline = Instant::now() + EXIT_GRACE;
         loop {
@@ -539,8 +544,14 @@ impl Workspace {
         format!("The {} engine is not ready: {why}", self.common.spec.app)
     }
 
-    pub(super) fn restart_engine(&self) -> Result<(), String> {
-        let before = lock(&self.engine).generation;
+    /// Ends the engine and waits until it is started again. `gone` is what the sessions that worked
+    /// in it are told.
+    pub(super) fn restart_engine(&self, gone: String) -> Result<(), String> {
+        let before = {
+            let mut engine = lock(&self.engine);
+            engine.gone = gone;
+            engine.generation
+        };
         self.switching.store(true, Ordering::SeqCst);
         self.kill_engine();
         *lock(&self.wake) = true;

@@ -533,7 +533,11 @@ fn an_engine_that_exits_between_requests_waits_for_the_next_one() {
     thread::sleep(Duration::from_secs(3));
     assert_eq!(hub.engine_starts().len(), 1, "nothing started it again");
 
-    // The next request starts it, and is answered by it.
+    // The next request starts it. The session's documents went with the engine that exited: it
+    // hears so once, then the new engine answers it.
+    let told = a.tool("echo", json!({ "text": "where was I?" }));
+    assert_eq!(told["isError"], true, "{told}");
+    assert_eq!(text(&told), "The fake engine exited on its own: documents that were open in it are gone. Send the call again to go on.");
     let after = content(&a.tool("echo", json!({ "text": "after" })))["pid"].clone();
     assert_ne!(before, after);
     assert_eq!(hub.engine_starts().len(), 2);
@@ -1218,14 +1222,14 @@ fn a_quiet_session_does_not_keep_the_engine_running() {
     let listed: Value = serde_json::from_str(&hub.run(&["list", "fake", "--json"])).unwrap();
     assert_eq!(listed[0]["detail"], "idle: starts on the next request", "{listed}");
 
-    // The session's next tool call is told, once, that its documents are gone; the one after
-    // starts a new engine.
+    // The session's next tool call is told, once, that its documents are gone; the one after goes
+    // to the new engine.
     let told = a.tool("echo", json!({ "text": "where was I?" }));
     assert_eq!(told["isError"], true, "{told}");
     assert_eq!(
         text(&told),
         "The fake engine was stopped after 1 second with no request, to free its memory and let the app be updated: documents that were open in it are \
-         gone. Send the call again to start a new one."
+         gone. Send the call again to go on."
     );
     let again = content(&a.tool("echo", json!({ "text": "again" })))["pid"].clone();
     assert_ne!(again, first);

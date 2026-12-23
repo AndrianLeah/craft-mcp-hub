@@ -34,15 +34,26 @@ pub(super) struct Client {
     /// The name of the workspace whose engine the session uses: [`SHARED`] until it opens a
     /// private one. Changed only with `Server::private` held.
     pub(super) workspace: Mutex<String>,
-    /// What the session's next tool call is told instead of being run: after the server
-    /// restarted, that its workspace came back empty.
-    pub(super) owed: Mutex<Option<String>>,
-    /// When it last asked the engine to do something (a tool call, reading a resource, a
-    /// prompt); never yet, or let go with app_release, is `None`. Connecting and listing don't
-    /// count: an AI client may connect to every app it knows and never use most of them.
+    /// How it stands in the workspaces it worked in, by their names. One it never worked in, or
+    /// let go of, isn't there.
+    standings: Mutex<HashMap<String, Standing>>,
+    /// When it last asked the engine of the workspace it is in to do something (a tool call,
+    /// reading a resource, a prompt); never yet, or let go with app_release, is `None`. Connecting
+    /// and listing don't count: an AI client may connect to every app it knows and never use most
+    /// of them.
     pub(super) last_work: Mutex<Option<Instant>>,
-    /// It has been told that another session is working in its workspace: only once.
+    /// It has been told that another session is working in the workspace it is in: only once.
     pub(super) told_busy: AtomicBool,
+}
+
+/// How a session stands in a workspace it worked in. Once the engine it worked in is gone, with
+/// what was open in it, its next tool call there is told so, once, instead of being run on an
+/// engine that has nothing of its own.
+enum Standing {
+    /// Its last work went to this start of the engine (see `Engine::generation`).
+    Worked(u64),
+    /// The engine it worked in was another server's: what to tell it.
+    Lost(String),
 }
 
 impl Client {
@@ -73,7 +84,7 @@ impl Client {
             capabilities: Mutex::new(Map::new()),
             connected: AtomicBool::new(true),
             workspace: Mutex::new(SHARED.to_string()),
-            owed: Mutex::new(None),
+            standings: Mutex::new(HashMap::new()),
             last_work: Mutex::new(None),
             told_busy: AtomicBool::new(false),
         }
@@ -82,6 +93,36 @@ impl Client {
     /// Whether its AI client can put a question to the person (MCP elicitation).
     pub(super) fn can_ask_person(&self) -> bool {
         lock(&self.capabilities).contains_key("elicitation")
+    }
+
+    /// Notes that the session works in a workspace, on this start of its engine. One that has yet
+    /// to be told of an engine it lost there still is: only a tool call can say so.
+    pub(super) fn works_in(&self, workspace: &str, generation: u64) {
+        lock(&self.standings).entry(workspace.to_string()).or_insert(Standing::Worked(generation));
+    }
+
+    /// What the session had in a workspace went with the server before this one: `told` says so.
+    pub(super) fn lost(&self, workspace: &str, told: String) {
+        lock(&self.standings).insert(workspace.to_string(), Standing::Lost(told));
+    }
+
+    /// The session has nothing (more) to be told about what it did in a workspace: it has heard
+    /// what became of it, or it is done.
+    pub(super) fn let_go(&self, workspace: &str) {
+        lock(&self.standings).remove(workspace);
+    }
+
+    /// What a tool call of the session is told instead of being run on this start of a workspace's
+    /// engine, as the one it worked in is gone: `gone` when it was an earlier start's. Only once.
+    pub(super) fn take_loss(&self, workspace: &str, generation: u64, gone: &str) -> Option<String> {
+        let mut standings = lock(&self.standings);
+        let told = match standings.get(workspace)? {
+            Standing::Worked(then) if *then == generation => return None,
+            Standing::Worked(_) => gone.to_string(),
+            Standing::Lost(told) => told.clone(),
+        };
+        standings.remove(workspace);
+        Some(told)
     }
 
     pub(super) fn send(&self, line: &str) {

@@ -167,9 +167,10 @@ impl Server {
             let params = message.get("params");
             let name = params.and_then(|p| p.get("name")).and_then(Value::as_str).unwrap_or("");
             let own = HubTool::parse(name).filter(|tool| tool.answered(&self.common.spec));
-            // The notices a session gets once are for the first call that reaches the engine, or
-            // the app: the hub's other tools don't depend on them.
-            let notice = if own.is_none_or(|tool| tool == HubTool::AppOpen) { self.notice(client, &workspace) } else { None };
+            // Before the first call that reaches the engine, or the app, or takes the engine to
+            // another library: the hub's other tools are nobody else's business.
+            let meets_the_others = own.is_none_or(|tool| matches!(tool, HubTool::AppOpen | HubTool::LibraryOpen | HubTool::LibraryClose));
+            let notice = if meets_the_others { self.busy_notice(client, &workspace) } else { None };
             let answer = match (notice, own) {
                 (Some(notice), _) => Some(Err(notice)),
                 (None, Some(tool)) => Some(self.call_own(tool, client, &workspace, params.and_then(|p| p.get("arguments")).unwrap_or(&Value::Null))),
@@ -198,15 +199,11 @@ impl Server {
         let _ = self.workspaces().iter().any(|workspace| workspace.answer_engine(client, &message));
     }
 
-    /// What the session has to know before its call goes to the engine, once: the call isn't made.
-    fn notice(&self, client: &Client, workspace: &Workspace) -> Option<String> {
-        // The engine was stopped, or came back empty after a restart.
-        if let Some(owed) = lock(&client.owed).take() {
-            return Some(owed);
-        }
-        // Another session working on the same shared engine (or in the same window): this one is
-        // told, so it can ask the user whether to wait or to work apart, rather than get in the
-        // other's way unknowingly. Sessions that joined a private workspace share it on purpose.
+    /// What a call is answered with, once, instead of being made while another session is working on
+    /// the same shared engine (or in the same window): the session can then ask the user whether to
+    /// wait or to work apart, rather than get in the other's way unknowingly. Sessions that joined a
+    /// private workspace share it on purpose.
+    fn busy_notice(&self, client: &Client, workspace: &Workspace) -> Option<String> {
         if workspace.is_private() || client.told_busy.load(Ordering::SeqCst) {
             return None;
         }
@@ -215,15 +212,27 @@ impl Server {
             return None;
         }
         client.told_busy.store(true, Ordering::SeqCst);
-        Some(self.busy_notice(&others))
+        let who = others.join(", ");
+        let app = self.app_name();
+        Some(match &self.common.spec.live {
+            Some(_) => format!(
+                "Another AI session ({who}) is working in {app} right now, in the same window. Ask the user whether to wait until it has finished. \
+                 Then send the call again: {ONCE}."
+            ),
+            None => format!(
+                "Another AI session ({who}) is working in {app} right now, and shares its open documents, selection and undo history with you. \
+                 Ask the user whether to wait until it has finished, or to work apart on a private engine of your own (workspace_open). \
+                 Then send the call again: {ONCE}."
+            ),
+        })
     }
 
     /// Does what one of the hub's own tools is for.
     fn call_own(&self, tool: HubTool, client: &Arc<Client>, workspace: &Arc<Workspace>, arguments: &Value) -> Result<String, String> {
         match tool {
             HubTool::LibraryList => workspace.call_library_list(),
-            HubTool::LibraryOpen => self.call_library_open(workspace, arguments),
-            HubTool::LibraryClose => workspace.call_library_close(),
+            HubTool::LibraryOpen => self.call_library_open(client, workspace, arguments),
+            HubTool::LibraryClose => workspace.call_library_close(client),
             HubTool::WorkspaceList => self.call_workspace_list(client),
             HubTool::WorkspaceOpen => self.call_workspace_open(client, arguments),
             HubTool::WorkspaceLeave => self.call_workspace_leave(client),
@@ -273,7 +282,7 @@ impl Server {
         // Every server adds tools of its own: the workspace or library tools, or a live server's
         // app_open.
         let add_tools = method == "tools/list" && first_page(&message);
-        if workspace.forward(client, id, message, add_tools) {
+        if workspace.forward(client, id, message, method, add_tools) {
             self.requests.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -354,7 +363,7 @@ impl Server {
                 for workspace in self.workspaces() {
                     let open = lock(&workspace.engine).library.is_some();
                     if open {
-                        outcome = outcome.and(workspace.switch_library(None));
+                        outcome = outcome.and(workspace.switch_library(None, None));
                     }
                 }
                 client.send_value(&rpc::result(&id, json!({ "ok": outcome.is_ok(), "error": outcome.err() })));
@@ -429,31 +438,14 @@ impl Server {
         self.common.spec.live.as_ref().map_or_else(|| self.common.spec.app.clone(), |live| live.name.clone())
     }
 
-    /// What a session is told, once, when another is working on the same shared engine.
-    pub(super) fn busy_notice(&self, others: &[String]) -> String {
-        let who = others.join(", ");
-        let app = self.app_name();
-        match &self.common.spec.live {
-            Some(_) => format!(
-                "Another AI session ({who}) is working in {app} right now, in the same window. Ask the user whether to wait until it has finished. \
-                 Then send the call again: {ONCE}."
-            ),
-            None => format!(
-                "Another AI session ({who}) is working in {app} right now, and shares its open documents, selection and undo history with you. \
-                 Ask the user whether to wait until it has finished, or to work apart on a private engine of your own (workspace_open). \
-                 Then send the call again: {ONCE}."
-            ),
-        }
-    }
-
     /// `app_release`: the session has finished with the app. Unless another session has used it
     /// recently, its engine stops now instead of after the idle wait; a private workspace it
     /// leaves empty ends now.
     pub(super) fn call_app_release(&self, client: &Arc<Client>) -> String {
         // It no longer counts as using the app, and has nothing more to be told.
-        *lock(&client.last_work) = None;
-        lock(&client.owed).take();
         let workspace = self.workspace_of(client);
+        *lock(&client.last_work) = None;
+        client.let_go(&workspace.name);
         let app = self.app_name();
         if workspace.is_private() {
             let name = workspace.name.clone();
@@ -474,16 +466,9 @@ impl Server {
             Some(_) => format!("Released: this server has let go of {app}, which stays open with its documents. The next call attaches to it again."),
             None => format!("Released: the {app} engine has stopped, freeing its memory and letting the app be updated. The next call starts it again, without the documents that were open."),
         };
-        let earlier: Vec<Arc<Client>> = workspace.members().into_iter().filter(|other| other.id != client.id && lock(&other.last_work).is_some()).collect();
-        if !workspace.stop_now(&format!("Session {} released the app: stopping the engine", client.id)) {
+        let gone = workspace.gone("was stopped, as another session had finished with it");
+        if !workspace.stop_now(&format!("Session {} released the app: stopping the engine", client.id), gone) {
             return format!("Released: the {app} engine wasn't running.");
-        }
-        if self.common.spec.live.is_none() {
-            for other in earlier {
-                *lock(&other.owed) = Some(format!(
-                    "The {app} engine was stopped, as another session had finished with it: documents that were open in it are gone. Send the call again to start a new one."
-                ));
-            }
         }
         text
     }

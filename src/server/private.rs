@@ -130,14 +130,21 @@ impl Server {
             return json!({ "workspace": lock(&client.workspace).clone() });
         }
         let app = &self.common.spec.app;
-        let owed = match self.start_workspace(Some(name), client) {
+        match self.start_workspace(Some(name), client) {
             Ok(workspace) => {
                 let _ = self.move_to(client, &workspace);
-                format!("The {app} server restarted, and workspace `{name}` came back empty: the documents open in it are gone. Send the call again to go on.")
+                client.lost(
+                    name,
+                    format!(
+                        "The {app} server restarted, and workspace `{name}` came back empty: the documents open in it are gone. Send the call again to go on."
+                    ),
+                );
             }
-            Err(why) => format!("The {app} server restarted, and workspace `{name}` could not start again: {why}. This session is on the shared engine now."),
-        };
-        *lock(&client.owed) = Some(owed);
+            Err(why) => client.lost(
+                SHARED,
+                format!("The {app} server restarted, and workspace `{name}` could not start again: {why}. This session is on the shared engine now."),
+            ),
+        }
         json!({ "workspace": lock(&client.workspace).clone() })
     }
 
@@ -192,6 +199,8 @@ impl Server {
             }
             let from = private.get(current.as_str()).cloned().unwrap_or_else(|| self.shared.clone());
             *current = to.name.clone();
+            // It has done nothing here yet, nor been told who does.
+            *lock(&client.last_work) = None;
             client.told_busy.store(false, Ordering::SeqCst);
             from
         };

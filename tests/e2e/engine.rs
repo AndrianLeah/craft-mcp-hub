@@ -20,6 +20,9 @@
 //! never answers `initialize`, as an engine that hangs at start. With one named `silent-help`, it
 //! doesn't answer `--help` either, as a tool an antivirus holds up right after an update.
 //!
+//! A library with a file named `in-use` in it is another program's: started on it, the engine says
+//! so and exits.
+//!
 //! One more tool, not listed: `ask` puts a request to its client (`method`, with `params`) and
 //! answers with the client's answer, as an engine asks for a model's answer (sampling), a question
 //! to the person (elicitation) or the folders it may use.
@@ -135,6 +138,11 @@ pub fn run(record: PathBuf) -> ExitCode {
         eprintln!("fake-engine: told not to start");
         return ExitCode::from(3);
     }
+    let library = value_of(&args, "--library").map(str::to_string);
+    if library.as_ref().is_some_and(|library| PathBuf::from(library).join("in-use").exists()) {
+        eprintln!("fake-engine: the library is already open in another program");
+        return ExitCode::from(5);
+    }
     let start = json!({ "pid": std::process::id(), "args": args });
     let written = OpenOptions::new().create(true).append(true).open(&record).and_then(|mut file| file.write_all(format!("{start}\n").as_bytes()));
     if let Err(e) = written {
@@ -146,7 +154,6 @@ pub fn run(record: PathBuf) -> ExitCode {
         start_child(&record);
     }
 
-    let library = args.iter().position(|arg| arg == "--library").and_then(|i| args.get(i + 1)).cloned();
     let attached = value_of(&args, "--attach").and_then(|port| port.parse::<u16>().ok());
     let mute = record.with_extension("mute").exists();
     let window = args.iter().any(|arg| arg == "--when-closed").then(|| window_folder(&record)).flatten();

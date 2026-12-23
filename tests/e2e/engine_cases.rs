@@ -1,0 +1,203 @@
+//! An engine's life as its sessions see it: what those that worked in it are told once it is gone,
+//! and what a start, a stop and a library change do to the requests around them.
+
+use crate::scenarios::Test;
+use crate::support::{arg, Session, TestHub};
+use serde_json::{json, Value};
+use std::fs;
+use std::thread;
+use std::time::{Duration, Instant};
+
+pub const ALL: &[Test] = &[
+    ("a_session_that_never_used_the_app_has_nothing_to_be_told", a_session_that_never_used_the_app_has_nothing_to_be_told),
+    ("a_library_changed_by_another_session_is_told_to_those_that_worked", a_library_changed_by_another_session_is_told_to_those_that_worked),
+    ("a_library_that_does_not_open_is_told_to_those_that_worked", a_library_that_does_not_open_is_told_to_those_that_worked),
+    ("a_session_is_told_of_a_lost_engine_where_it_worked", a_session_is_told_of_a_lost_engine_where_it_worked),
+    ("those_that_worked_are_told_when_another_lets_the_engine_go", those_that_worked_are_told_when_another_lets_the_engine_go),
+];
+
+/// What the stand-in engine put in a tool's answer.
+fn content(result: &Value) -> &Value {
+    &result["structuredContent"]
+}
+
+/// An echo the engine answers. Fails the test when the hub answers it with a notice.
+fn echo(session: &mut Session) -> Value {
+    let answer = session.tool("echo", json!({ "text": "hello" }));
+    assert_eq!(answer["isError"], false, "{answer}");
+    content(&answer).clone()
+}
+
+/// What the hub answers an echo with, instead of the engine.
+fn told(session: &mut Session) -> String {
+    let answer = session.tool("echo", json!({ "text": "hello" }));
+    assert_eq!(answer["isError"], true, "{answer}");
+    answer["content"][0]["text"].as_str().expect("a text").to_string()
+}
+
+/// A folder the hub takes for a library.
+fn library(hub: &TestHub, name: &str) -> String {
+    let dir = hub.user.join("Photos").join(name);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("catalog.snap"), "").unwrap();
+    arg(&dir).to_string()
+}
+
+/// Has another program hold a library: an engine told to open it won't start.
+fn taken_elsewhere(library: &str) {
+    fs::write(std::path::Path::new(library).join("in-use"), "").unwrap();
+}
+
+fn wait_for_rest(hub: &TestHub, port: u16) {
+    hub.wait_for_server(port, "the engine to stop", |status| status["engine"]["state"] == "idle" && status["engine"]["pid"] == 0);
+}
+
+/// AI clients connect to every app they know: one that never asked this one for anything has lost
+/// nothing when its engine is stopped.
+fn a_session_that_never_used_the_app_has_nothing_to_be_told() {
+    let hub = TestHub::new("a_session_that_never_used_the_app_has_nothing_to_be_told");
+    let port = hub.add_app("fake");
+    hub.stop_quiet_engines_after(0.02);
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    wait_for_rest(&hub, port);
+    echo(&mut a);
+}
+
+/// A library opened or closed starts the engine again for everyone: the others that worked in it
+/// hear so before their next call goes to another library.
+fn a_library_changed_by_another_session_is_told_to_those_that_worked() {
+    let hub = TestHub::new("a_library_changed_by_another_session_is_told_to_those_that_worked");
+    hub.add_app("fake");
+    let (spain, vienna) = (library(&hub, "Spain"), library(&hub, "Vienna"));
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    let mut b = hub.connect("fake");
+    b.initialize("client-b");
+    a.tool("library_open", json!({ "path": spain }));
+    assert_eq!(echo(&mut a)["library"], spain);
+
+    // Whoever is about to change it is told first that another session is working in it, once.
+    let warned = b.tool("library_open", json!({ "path": vienna }));
+    assert!(warned["content"][0]["text"].as_str().is_some_and(|text| text.starts_with("Another AI session (client-a) is working in fake")), "{warned}");
+    assert_eq!(hub.engine_starts().len(), 2, "the library was not changed");
+    let opened = b.tool("library_open", json!({ "path": vienna }));
+    assert_eq!(opened["isError"], false, "{opened}");
+
+    assert_eq!(
+        told(&mut a),
+        format!(
+            "The fake engine was started again on the library {vienna}, which another session opened: documents that were open in it are gone. \
+             Send the call again to go on."
+        )
+    );
+    // Once; and the session that opened it has nothing to hear.
+    assert_eq!(echo(&mut a)["library"], vienna);
+    assert_eq!(echo(&mut b)["library"], vienna);
+
+    let warned = a.tool("library_close", json!({}));
+    assert!(warned["content"][0]["text"].as_str().is_some_and(|text| text.starts_with("Another AI session (client-b) is working in fake")), "{warned}");
+    a.tool("library_close", json!({}));
+    assert_eq!(
+        told(&mut b),
+        "The fake engine was started again without a library, as another session closed it: documents that were open in it are gone. \
+         Send the call again to go on."
+    );
+    assert_eq!(echo(&mut b)["library"], Value::Null);
+    assert_eq!(echo(&mut a)["library"], Value::Null);
+
+    // The same when the desktop app takes its library back.
+    a.tool("library_open", json!({ "path": spain }));
+    echo(&mut a);
+    hub.run(&["close-library", "fake"]);
+    assert_eq!(
+        told(&mut a),
+        "The fake engine was started again without a library, as it was closed for the desktop app: documents that were open in it are gone. \
+         Send the call again to go on."
+    );
+}
+
+/// One that can't be opened costs the others their documents too: the engine is started again on
+/// the library it had.
+fn a_library_that_does_not_open_is_told_to_those_that_worked() {
+    let hub = TestHub::new("a_library_that_does_not_open_is_told_to_those_that_worked");
+    hub.add_app("fake");
+    let (spain, vienna) = (library(&hub, "Spain"), library(&hub, "Vienna"));
+    taken_elsewhere(&vienna);
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    let mut b = hub.connect("fake");
+    b.initialize("client-b");
+    a.tool("library_open", json!({ "path": spain }));
+    echo(&mut a);
+    b.tool("library_open", json!({ "path": vienna }));
+    let failed = b.tool("library_open", json!({ "path": vienna }));
+    let why = failed["content"][0]["text"].as_str().unwrap_or_default();
+    assert!(failed["isError"] == true && why.starts_with(&format!("Could not open {vienna}: ")) && why.contains("already open"), "{failed}");
+    assert_eq!(
+        told(&mut a),
+        format!(
+            "The fake engine was started again on the library {spain}, as {vienna} could not be opened: documents that were open in it are gone. \
+             Send the call again to go on."
+        )
+    );
+    assert_eq!(echo(&mut a)["library"], spain);
+}
+
+/// What a session lost is told in the workspace where it worked, not in the one it has moved to;
+/// nor does its work follow it there.
+fn a_session_is_told_of_a_lost_engine_where_it_worked() {
+    let hub = TestHub::new("a_session_is_told_of_a_lost_engine_where_it_worked");
+    let port = hub.add_app("fake");
+    hub.stop_quiet_engines_after(0.05);
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    echo(&mut a);
+    wait_for_rest(&hub, port);
+    a.tool("workspace_open", json!({}));
+    echo(&mut a);
+
+    // Back on the shared engine, where it did nothing lately: another session isn't told that it
+    // is working there.
+    a.tool("workspace_leave", json!({}));
+    let mut b = hub.connect("fake");
+    b.initialize("client-b");
+    echo(&mut b);
+    // It still hears what happened to the documents it had there.
+    a.tool("workspace_list", json!({}));
+    let busy = told(&mut a);
+    assert!(busy.starts_with("Another AI session (client-b) is working in fake"), "{busy}");
+    let lost = told(&mut a);
+    assert!(lost.starts_with("The fake engine was stopped after 3 seconds with no request"), "{lost}");
+    echo(&mut a);
+}
+
+/// `app_release` by the one session still using the engine: another that worked in it earlier
+/// hears that it has gone.
+fn those_that_worked_are_told_when_another_lets_the_engine_go() {
+    let hub = TestHub::new("those_that_worked_are_told_when_another_lets_the_engine_go");
+    let port = hub.add_app("fake");
+    hub.stop_quiet_engines_after(0.05);
+    let mut b = hub.connect("fake");
+    b.initialize("client-b");
+    echo(&mut b);
+    let worked = Instant::now();
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    told(&mut a);
+    // Until b's work is older than the quiet limit: the engine is a's alone by then.
+    while worked.elapsed() < Duration::from_millis(3300) {
+        echo(&mut a);
+        thread::sleep(Duration::from_millis(100));
+    }
+    let released = a.tool("app_release", json!({}));
+    assert!(released["content"][0]["text"].as_str().is_some_and(|text| text.starts_with("Released: the fake engine has stopped")), "{released}");
+    wait_for_rest(&hub, port);
+    assert_eq!(
+        told(&mut b),
+        "The fake engine was stopped, as another session had finished with it: documents that were open in it are gone. Send the call again to go on."
+    );
+    echo(&mut b);
+    // Whoever let it go knows.
+    echo(&mut a);
+}

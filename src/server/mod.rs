@@ -58,6 +58,9 @@ mod library;
 mod private;
 mod routing;
 mod sessions;
+#[cfg(test)]
+mod testing;
+use sessions::is_work;
 
 pub struct ServerSpec {
     pub app: String,
@@ -209,6 +212,9 @@ struct Engine {
     stderr_tail: VecDeque<String>,
     /// The library the engine has open; `None` is an empty, temporary session.
     library: Option<String>,
+    /// What became of the engine before this one, for the sessions that worked in it: see
+    /// [`Client::take_loss`].
+    gone: String,
 }
 
 struct Pending {
@@ -217,6 +223,8 @@ struct Pending {
     progress_token: Option<Value>,
     /// A first page of tools, to which the hub's own tools are added.
     add_tools: bool,
+    /// See [`is_work`].
+    work: bool,
 }
 
 /// A request of the engine's, put to a session.
@@ -444,6 +452,7 @@ impl Workspace {
                 last_error: String::new(),
                 stderr_tail: VecDeque::new(),
                 library: None,
+                gone: String::new(),
             }),
             engine_changed: Condvar::new(),
             child: Mutex::new(None),
@@ -463,6 +472,11 @@ impl Workspace {
 
     fn is_private(&self) -> bool {
         self.name != SHARED
+    }
+
+    /// What sessions that worked in its engine are told once it is gone, given what happened to it.
+    fn gone(&self, what_happened: &str) -> String {
+        format!("The {} engine {what_happened}: documents that were open in it are gone. Send the call again to go on.", self.common.spec.app)
     }
 
     /// Writes to the server's log; a private workspace's lines start with its name.
@@ -702,7 +716,7 @@ impl Server {
                         self.common.log.write("The engine is stopped while idle: the next request starts it on the updated program");
                     } else {
                         self.common.log.write("Restarting the engine on the updated program");
-                        match self.shared.restart_engine() {
+                        match self.shared.restart_engine(self.shared.gone("was started again on a newer version of its program")) {
                             Ok(()) => self.common.log.write("The engine runs the updated program"),
                             Err(why) => self.common.log.write(&format!("The engine did not restart on the updated program: {why}")),
                         }

@@ -38,31 +38,47 @@ pub(super) fn collect_library_paths(value: &Value, out: &mut Vec<String>) {
 }
 
 impl Workspace {
-    /// Restarts the engine on another library (`None`: no library). On failure the previous one is
-    /// reopened and the reason returned.
-    pub(super) fn switch_library(&self, library: Option<String>) -> Result<(), String> {
+    /// Restarts the engine on another library (`None`: no library), for a session or, with none, for
+    /// the desktop app. On failure the previous one is reopened and the reason returned. The other
+    /// sessions that worked in the engine are told so.
+    pub(super) fn switch_library(&self, library: Option<String>, by: Option<&Client>) -> Result<(), String> {
         let _one_at_a_time = lock(&self.switch_gate);
+        let restarted = |on: Option<&str>, why: &str| {
+            let on = on.map_or("without a library".to_string(), |path| format!("on the library {path}"));
+            self.gone(&format!("was started again {on}, {why}"))
+        };
+        let gone = match (&library, by) {
+            (Some(path), _) => restarted(Some(path), "which another session opened"),
+            (None, Some(_)) => restarted(None, "as another session closed it"),
+            (None, None) => restarted(None, "as it was closed for the desktop app"),
+        };
+        if let Some(by) = by {
+            by.let_go(&self.name);
+        }
         {
             // An engine stopped for being idle has nothing open: closing its library needs no start,
             // it just starts with none next time.
             let mut engine = lock(&self.engine);
             if library.is_none() && engine.state == EngineState::Idle {
                 engine.library = None;
+                engine.gone = gone;
                 drop(engine);
                 self.log("Library closed: the engine, stopped while idle, starts with none next time");
                 return Ok(());
             }
         }
         let previous = std::mem::replace(&mut lock(&self.engine).library, library.clone());
+        let asked = library.as_deref().unwrap_or("an empty session").to_string();
         // (`restart_engine` sets `switching` before it ends the engine; an engine started meanwhile
         // sees it and goes, see `run_engine`.)
         self.log(&format!("Opening library: {}", library.as_deref().unwrap_or("(none, temporary session)")));
-        match self.restart_engine() {
+        match self.restart_engine(gone) {
             Ok(()) => Ok(()),
             Err(why) => {
                 self.log(&format!("Library not opened: {why}"));
+                let gone = restarted(previous.as_deref(), &format!("as {asked} could not be opened"));
                 lock(&self.engine).library = previous;
-                let _ = self.restart_engine();
+                let _ = self.restart_engine(gone);
                 Err(why)
             }
         }
@@ -113,18 +129,18 @@ impl Workspace {
     }
 
     /// `library_close`.
-    pub(super) fn call_library_close(&self) -> Result<String, String> {
+    pub(super) fn call_library_close(&self, client: &Client) -> Result<String, String> {
         if lock(&self.engine).library.is_none() {
             return Ok("No library was open: the engine is on an empty, temporary session.".to_string());
         }
-        self.switch_library(None)?;
+        self.switch_library(None, Some(client))?;
         Ok("Library closed: the engine is on an empty, temporary session.".to_string())
     }
 }
 
 impl Server {
     /// `library_open`, in the session's workspace.
-    pub(super) fn call_library_open(&self, workspace: &Workspace, arguments: &Value) -> Result<String, String> {
+    pub(super) fn call_library_open(&self, client: &Client, workspace: &Workspace, arguments: &Value) -> Result<String, String> {
         // One opening at a time, so two workspaces can't both find a library free and open it.
         let _one_at_a_time = lock(&self.library_gate);
         let open = lock(&workspace.engine).library.clone();
@@ -162,7 +178,7 @@ impl Server {
         if let Some(holder) = holder {
             return Err(library_held(&path, &holder.name));
         }
-        workspace.switch_library(Some(path.clone())).map_err(|why| format!("Could not open {path}: {why}"))?;
+        workspace.switch_library(Some(path.clone()), Some(client)).map_err(|why| format!("Could not open {path}: {why}"))?;
         Ok(format!("Library open: {path}"))
     }
 }

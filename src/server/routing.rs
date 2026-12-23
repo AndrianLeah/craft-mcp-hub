@@ -188,24 +188,44 @@ impl Workspace {
 
     /// Sends a session's request to the engine, under an id of the server's, once the engine is
     /// ready. `add_tools`: a first page of tools, to which the hub's own are added. Returns whether
-    /// the engine was ready for it.
-    pub(super) fn forward(&self, client: &Arc<Client>, id: Value, mut message: Map<String, Value>, add_tools: bool) -> bool {
-        // A request that arrives while the engine starts (or is woken from idle) waits for it.
-        if let Err(why) = self.wait_ready(START_TIMEOUT) {
-            client.send_value(&rpc::error(&id, rpc::FAILED, &why));
-            return false;
-        }
+    /// it was sent: not when the engine isn't ready, nor when the session has to hear first that the
+    /// engine it worked in is gone.
+    pub(super) fn forward(&self, client: &Arc<Client>, id: Value, mut message: Map<String, Value>, method: &str, add_tools: bool) -> bool {
         let n = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
-        let mut pending = Pending { client: client.clone(), orig_id: id.clone(), progress_token: None, add_tools };
+        let work = is_work(method);
+        let mut pending = Pending { client: client.clone(), orig_id: id.clone(), progress_token: None, add_tools, work };
         if let Some(meta) = message.get_mut("params").and_then(|p| p.get_mut("_meta")).and_then(Value::as_object_mut) {
             if let Some(token) = meta.get("progressToken").cloned() {
                 pending.progress_token = Some(token);
                 meta.insert("progressToken".to_string(), route::progress_token(n));
             }
         }
-        lock(&self.pending).insert(n, pending);
         message.insert("id".to_string(), json!(n));
-        if !self.send_to_engine(&Value::Object(message).to_string()) {
+        let line = Value::Object(message).to_string();
+
+        // A request that arrives while the engine starts (or is woken from idle) waits for it.
+        let engine = match self.wait_ready(START_TIMEOUT) {
+            Ok(engine) => engine,
+            Err(why) => {
+                client.send_value(&rpc::error(&id, rpc::FAILED, &why));
+                return false;
+            }
+        };
+        // Looked at here, with the engine held: the call may be what started it, or have waited for
+        // it through a library change. (A live server's sessions have their documents in the app.)
+        if work && self.common.spec.live.is_none() {
+            let loss = if method == "tools/call" { client.take_loss(&self.name, engine.generation, &engine.gone) } else { None };
+            if let Some(told) = loss {
+                drop(engine);
+                client.send_value(&rpc::result(&id, tool_result(Err(told))));
+                return false;
+            }
+            client.works_in(&self.name, engine.generation);
+        }
+        lock(&self.pending).insert(n, pending);
+        let sent = self.send_to_engine(&line);
+        drop(engine);
+        if !sent {
             lock(&self.pending).remove(&n);
             client.send_value(&rpc::error(&id, rpc::FAILED, &format!("The {} engine is not answering", self.common.spec.app)));
         }
@@ -231,5 +251,118 @@ impl Workspace {
         for engine_id in unanswered {
             self.send_to_engine(&rpc::error(&engine_id, rpc::FAILED, "The AI client session this request was put to has disconnected").to_string());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::{spec, Session, Stage};
+    use super::*;
+
+    fn request(id: u64, method: &str) -> Map<String, Value> {
+        let message = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": { "name": "echo" } });
+        message.as_object().cloned().unwrap()
+    }
+
+    /// Has a session send a request; whether it reached the engine.
+    fn send(stage: &Stage, from: &Session, id: u64, method: &str) -> bool {
+        stage.workspace.forward(&from.client, json!(id), request(id, method), method, false)
+    }
+
+    /// The engine a session worked in ends, and the next one is ready.
+    fn start_again(stage: &Stage) {
+        stage.engine(|engine| {
+            engine.generation += 1;
+            engine.gone = "It is gone.".to_string();
+        });
+    }
+
+    #[test]
+    fn a_session_hears_once_that_the_engine_it_worked_in_is_gone() {
+        let stage = Stage::new(spec(false, false));
+        let (worked, connected) = (stage.session(1), stage.session(2));
+        assert!(send(&stage, &worked, 1, "tools/call"));
+        assert_eq!(stage.engine_gets()["method"], "tools/call");
+        assert!(send(&stage, &worked, 2, "tools/call"), "on the same engine");
+        stage.engine_gets();
+
+        start_again(&stage);
+        // Its lists are asked for all the same, and a read goes through: only a tool call has an
+        // answer that can say it.
+        assert!(send(&stage, &worked, 3, "tools/list"));
+        assert!(send(&stage, &worked, 4, "resources/read"));
+        assert_eq!((stage.engine_gets()["method"].clone(), stage.engine_gets()["method"].clone()), (json!("tools/list"), json!("resources/read")));
+        assert!(!send(&stage, &worked, 5, "tools/call"));
+        let told = worked.gets();
+        assert_eq!((&told["id"], &told["result"]["isError"]), (&json!(5), &json!(true)), "{told}");
+        assert_eq!(told["result"]["content"][0]["text"], "It is gone.");
+        stage.engine_gets_nothing();
+        assert!(send(&stage, &worked, 6, "tools/call"), "only once");
+        // One that had only connected lost nothing.
+        assert!(send(&stage, &connected, 7, "tools/call"));
+        worked.gets_nothing();
+        connected.gets_nothing();
+    }
+
+    /// The case a check before the wait would miss: the call would run on the other library.
+    #[test]
+    fn a_call_that_waited_through_a_library_change_is_told_and_not_run() {
+        let stage = Stage::new(spec(true, false));
+        let worked = stage.session(1);
+        send(&stage, &worked, 1, "tools/call");
+        stage.engine_gets();
+        stage.engine(|engine| engine.state = EngineState::Starting);
+        let (workspace, client) = (stage.workspace.clone(), worked.client.clone());
+        let call = thread::spawn(move || workspace.forward(&client, json!(2), request(2, "tools/call"), "tools/call", false));
+        worked.gets_nothing();
+        start_again(&stage);
+        stage.engine(|engine| engine.state = EngineState::Ready);
+        assert!(!call.join().unwrap());
+        assert_eq!(worked.gets()["result"]["content"][0]["text"], "It is gone.");
+        stage.engine_gets_nothing();
+    }
+
+    #[test]
+    fn a_session_whose_request_failed_with_the_engine_knows_that_it_is_gone() {
+        let stage = Stage::new(spec(false, false));
+        let (asked, other) = (stage.session(1), stage.session(2));
+        send(&stage, &other, 1, "tools/call");
+        let n = stage.engine_gets()["id"].clone();
+        stage.workspace.handle_engine_message(json!({ "id": n, "result": {} }).as_object().cloned().unwrap(), "");
+        other.gets();
+        send(&stage, &asked, 2, "tools/call");
+        stage.engine_gets();
+        stage.workspace.drop_pending("The engine exited (code 3)");
+        assert_eq!(asked.gets()["error"]["message"], "The engine exited (code 3)");
+
+        start_again(&stage);
+        assert!(send(&stage, &asked, 3, "tools/call"));
+        assert!(!send(&stage, &other, 4, "tools/call"));
+    }
+
+    /// Its documents are in the open app, which stays.
+    #[test]
+    fn a_live_servers_sessions_lose_nothing_with_its_engine() {
+        let stage = Stage::new(spec(false, true));
+        let session = stage.session(1);
+        send(&stage, &session, 1, "tools/call");
+        start_again(&stage);
+        assert!(send(&stage, &session, 2, "tools/call"));
+        session.gets_nothing();
+    }
+
+    /// After a restart of the server, or in one workspace and not in another.
+    #[test]
+    fn what_a_session_lost_is_told_in_the_workspace_it_lost_it_in() {
+        let stage = Stage::new(spec(false, false));
+        let session = stage.session(1);
+        session.client.lost("w1", "w1 came back empty.".to_string());
+        assert!(send(&stage, &session, 1, "tools/call"));
+        assert_eq!(session.client.take_loss("w1", 1, "").as_deref(), Some("w1 came back empty."));
+        assert_eq!(session.client.take_loss("w1", 1, ""), None);
+        // Done with it: nothing more to hear.
+        session.client.let_go(SHARED);
+        start_again(&stage);
+        assert!(send(&stage, &session, 2, "tools/call"));
     }
 }

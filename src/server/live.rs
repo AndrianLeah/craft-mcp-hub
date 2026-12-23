@@ -304,7 +304,8 @@ impl Server {
         // A tool started while no window accepted agents may keep working without one.
         if self.shared.without_window.load(Ordering::SeqCst) && matches!(lock(&self.shared.engine).state, EngineState::Ready | EngineState::Starting) {
             self.common.log.write("The engine was started while no window accepted agents: starting it again, to work in the window");
-            self.shared.restart_engine()?;
+            // (Its sessions' documents are in the app: they have nothing to be told.)
+            self.shared.restart_engine(String::new())?;
         }
         Ok(opened)
     }
