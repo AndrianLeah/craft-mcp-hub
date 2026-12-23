@@ -31,7 +31,7 @@ mod formats;
 mod locations;
 mod snapshot;
 mod table;
-pub use claude_code::{claude_found, NO_CLAUDE};
+pub use claude_code::{claude_found, forget_claude, NO_CLAUDE};
 pub use error::{ClientError, Unfit};
 pub use formats::Format;
 use formats::{command_and_args, is_bridge, Bridge, Servers, Shape};

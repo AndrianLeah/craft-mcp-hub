@@ -9,7 +9,7 @@ use crafthub::doctor::{self, Check, Diagnosis};
 use crafthub::hub::{self, ActionError, AddOptions, App, Hub, Problem};
 use crafthub::sync::lock;
 use crafthub::uninstall::{self, LeftOver, Stage, Undone};
-use crafthub::{catalog, discover};
+use crafthub::{catalog, clients, discover};
 use std::process::Command;
 use std::sync::Mutex;
 
@@ -112,6 +112,7 @@ impl Actions for ThisHub {
     fn update_catalog(&self) -> Result<usize, ActionError> {
         let listed = catalog::update().map_err(Problem::Catalog);
         discover::forget_all();
+        clients::forget_claude();
         Ok(listed?)
     }
 

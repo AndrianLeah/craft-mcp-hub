@@ -3,17 +3,38 @@
 
 use super::formats::{is_bridge, updated, Bridge, Shape};
 use super::{backup, from_before, Client, ClientError, CLAUDE_CODE};
-use crate::{paths, proc, timefmt};
+use crate::{paths, proc, sync, timefmt};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 /// Why an app can't be registered with Claude Code, and what to do.
 pub const NO_CLAUDE: &str = "Claude Code's `claude` program was not found on this computer, and the hub registers apps with Claude Code through it: set CRAFTHUB_CLAUDE to the program's path";
 
+/// Whether the program was found, and when it was looked for.
+static LOOKED: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+
+/// How long that is kept: looking through the folders of the Claude app takes a while, and the panel
+/// asks every couple of seconds.
+const KEEP: Duration = Duration::from_secs(15);
+
 /// Whether the hub can register apps with Claude Code: its `claude` program is found.
 pub fn claude_found() -> bool {
-    find_claude().is_some()
+    found_lately(&mut sync::lock(&LOOKED), Instant::now(), || find_claude().is_some())
+}
+
+fn found_lately(looked: &mut Option<(Instant, bool)>, now: Instant, look: impl FnOnce() -> bool) -> bool {
+    match looked {
+        Some((at, found)) if now.saturating_duration_since(*at) < KEEP => *found,
+        _ => looked.insert((now, look())).1,
+    }
+}
+
+/// Has the next [`claude_found`] look for the program as things are then.
+pub fn forget_claude() {
+    *sync::lock(&LOOKED) = None;
 }
 
 fn claude(args: &[&str]) -> Result<proc::Output, ClientError> {
@@ -142,6 +163,19 @@ fn claude_in_editor_extensions(home: &Path, name: &str) -> Option<PathBuf> {
 mod tests {
     use super::*;
     use crate::testing::Folder;
+
+    #[test]
+    fn the_program_is_looked_for_once_in_a_while() {
+        let (mut looked, start, mut looks) = (None, Instant::now(), 0);
+        let mut found = |after: Duration, there: bool| {
+            found_lately(&mut looked, start + after, || {
+                looks += 1;
+                there
+            })
+        };
+        assert!(!found(Duration::ZERO, false) && !found(KEEP - Duration::from_secs(1), true) && found(KEEP, true));
+        assert_eq!(looks, 2);
+    }
 
     #[test]
     fn finds_claude_in_the_vs_code_extension_newest_first() {
