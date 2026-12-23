@@ -63,7 +63,7 @@ fn latest_from_headers(headers: &str) -> Option<String> {
 }
 
 fn ask_github() -> Result<String, String> {
-    let headers = download::headers(&format!("{RELEASES_URL}/latest")).map_err(|why| format!("could not reach GitHub: {why}"))?;
+    let headers = download::headers(&format!("{RELEASES_URL}/latest"), "could not reach GitHub")?;
     latest_from_headers(&headers).ok_or_else(|| "GitHub's answer did not name a release".to_string())
 }
 
