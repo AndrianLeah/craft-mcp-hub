@@ -1265,6 +1265,19 @@ fn the_port_field_moves_an_app_to_the_port_typed() {
         panel.retype("7000");
         panel.key(egui::Key::Escape, egui::Modifiers::NONE);
         assert!(panel.jobs().is_empty(), "at {width}");
+        // More than a port can be: said, and nothing changes. An empty field is a change of mind.
+        for (typed, said) in [("78201", true), ("", false)] {
+            panel.click(Role::TextInput, "7802");
+            panel.key(egui::Key::A, egui::Modifiers::COMMAND);
+            panel.key(egui::Key::Backspace, egui::Modifiers::NONE);
+            if !typed.is_empty() {
+                panel.type_text(typed);
+            }
+            panel.key(egui::Key::Enter, egui::Modifiers::NONE);
+            assert!(panel.jobs().is_empty(), "{typed:?} at {width}");
+            assert_eq!(panel.has(Role::Label, "Ports go up to 65535."), said, "{typed:?} at {width}: {:?}", panel.names());
+            lock(&panel.panel.shared).note = None;
+        }
         // The same port: nothing to do.
         panel.click(Role::TextInput, "7806");
         panel.retype("7806");

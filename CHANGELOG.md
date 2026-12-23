@@ -22,6 +22,7 @@
 - **Screen readers and the keyboard get what the panel shows.** Windows were announced by names of the code's (*failure*, *app-folders*), a card by its app's name alone, and what has the keyboard's focus didn't show on cards, tabs and menus. A window is announced by its title now, a card and an assistant with their state or problem, each line of a check with what came of it, fields with what they are for; and a ring shows where the keyboard is.
 - **Closing the panel no longer stops uninstalling half-way.** Closed while it was at it, the panel could leave the hub's settings, token and logs behind with nothing left to delete them. The window stays open until it is done.
 - ***Uninstall…* and *Diagnose* open at once.** The window stood still while the panel looked for every app on the disk, twice for *Uninstall…*, which took long with apps on a network drive or a sleeping disk.
+- **A port that is too high is refused in words.** Typing 78201 as an app's port and pressing Enter put the old one back without a word.
 
 ## 1.2.2
 

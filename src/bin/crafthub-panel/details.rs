@@ -6,7 +6,7 @@ use crate::forms::RootEdit;
 use crate::jobs::Job;
 use crate::lang;
 use crate::model::{self, chat_groups, ChatGroup, Overview};
-use crate::shared::{ClientRow, Row};
+use crate::shared::{ClientRow, Note, Row};
 use crate::text::{bytes, figures_in_words, file_name, since};
 use crate::theme::{self, th};
 use crate::widgets::{
@@ -16,6 +16,7 @@ use crate::widgets::{
 use crate::windows::Window;
 use crafthub::hub::{self, App, AppState, Origin, StateKind};
 use crafthub::paths;
+use crafthub::sync::lock;
 use eframe::egui::{self, pos2, vec2, Align, Color32, CornerRadius, FontId, Layout, Margin, Rect, RichText, Sense, Stroke, StrokeKind, Ui};
 
 /// An engine in the Details: what it is, what it is doing, who uses it, and what it runs.
@@ -579,8 +580,13 @@ impl Panel {
             self.ports.remove(&app.id);
             let cancelled = ui.input(|input| input.key_pressed(egui::Key::Escape));
             match text.parse::<u16>() {
-                Ok(port) if port != app.port && !cancelled => self.send(Job::SetPort(app.id.clone(), port)),
-                _ => {}
+                _ if cancelled || text.is_empty() => {}
+                Ok(port) if port != app.port => self.send(Job::SetPort(app.id.clone(), port)),
+                Ok(_) => {}
+                // Only digits: there are too many.
+                Err(_) => {
+                    lock(&self.shared).say(Note::plain(tr!("Ports go up to 65535."), tr!("{name} stays on port {port}.", name = app.name, port = app.port)))
+                }
             }
         } else if field.has_focus() {
             self.ports.insert(app.id.clone(), text);
