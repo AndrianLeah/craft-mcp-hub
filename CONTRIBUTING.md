@@ -11,7 +11,7 @@ Thanks for looking. Craft MCP Hub is a small project with one maintainer, and it
 
 ## Building and checking
 
-You need [Rust](https://rustup.rs). On Linux the panel also needs the window-system packages listed in [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
+You need [Rust](https://rustup.rs) 1.89 or later. On Linux the panel also needs the window-system packages listed in [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
 
 ```sh
 cargo build

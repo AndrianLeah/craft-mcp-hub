@@ -360,7 +360,7 @@ The hub itself is tested end to end on Windows, macOS and Linux in CI, against a
 
 ## Build from source
 
-With [Rust](https://rustup.rs) installed:
+With [Rust](https://rustup.rs) 1.89 or later installed:
 
 ```sh
 git clone https://github.com/AndrianLeah/craft-mcp-hub

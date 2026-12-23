@@ -2,6 +2,8 @@
 name = "craft-mcp-hub"
 version = "1.2.2"
 edition = "2021"
+# The first with file locks in its standard library. CI builds with this version too.
+rust-version = "1.89"
 description = "Unofficial MCP hub for the ArtCraft app suite: one shared, windowless MCP server per app, for every AI client session."
 license = "MIT"
 repository = "https://github.com/AndrianLeah/craft-mcp-hub"
