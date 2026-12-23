@@ -85,10 +85,7 @@ impl Conn {
     }
 
     pub fn send_line(&mut self, line: &str) -> bool {
-        let mut data = Vec::with_capacity(line.len() + 1);
-        data.extend_from_slice(line.as_bytes());
-        data.push(b'\n');
-        self.stream.write_all(&data).is_ok()
+        self.stream.write_all(&rpc::framed(line)).is_ok()
     }
 
     /// The next line, or `None` when the server closed the connection.

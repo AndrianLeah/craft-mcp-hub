@@ -1,0 +1,202 @@
+//! The bridge an AI client launches (`crafthub connect <app>`): stdio on one side, the app's shared
+//! server on the other.
+//!
+//! It starts the server when none is running. If the server restarts on the same port (a new
+//! version, a changed setting) it reconnects and repeats the handshake, so the client's session
+//! carries on; requests that were in flight get an error answer instead of hanging. A session that
+//! was in a private workspace is put back in it (the server says which one each time the session
+//! moves), so it doesn't carry on on the shared engine unknowingly.
+
+use crate::clients;
+use crate::config::Config;
+use crate::control::{self, Conn};
+use crate::hub::Hub;
+use crate::logger::Logger;
+use crate::protocol::{self, HubMethod};
+use crate::rpc;
+use crate::sync::lock;
+use serde_json::Value;
+use session::{Session, Write};
+use std::io::{self, BufReader, Write as _};
+use std::net::TcpStream;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+mod session;
+
+/// The way to a server. The thread that reads the client writes to it, and the one that reads the
+/// server when it takes the session up on another: a line at a time.
+type ToServer = Arc<Mutex<TcpStream>>;
+
+/// The bridge's two sides, each with a thread that reads it: what follows from what they read is
+/// the [`Session`]'s to say.
+struct Bridge {
+    app: String,
+    port: u16,
+    log: Logger,
+    session: Mutex<Session<ToServer>>,
+    out: Mutex<io::Stdout>,
+}
+
+/// Runs the bridge until the client closes its side. Returns the process exit code.
+pub fn run(app_id: &str) -> i32 {
+    let Some(app) = Hub::load().app(app_id) else {
+        eprintln!("crafthub: `{app_id}` is not an app the hub knows. Run `crafthub list`, or add it with `crafthub add {app_id} --cli <path>`.");
+        return 1;
+    };
+    let log = Logger::new(&format!("{app_id}-client"));
+    // A server that nothing used may be exiting just as this session arrives: then it is started
+    // again (`ensure_server` waits a moment for a port such a server still holds). What can't
+    // change by trying again (another program on the port, a server that doesn't start) is said
+    // then.
+    let mut tries = 0;
+    let conn = loop {
+        tries += 1;
+        let conn = control::ensure_server(&app.id, app.port, Duration::from_secs(20))
+            .map(|_| Conn::open(app.port, Duration::from_secs(2)).ok_or_else(|| format!("the server on port {} does not answer", app.port)));
+        match conn {
+            Ok(Err(_)) if tries < 3 => thread::sleep(Duration::from_millis(500)),
+            Ok(conn) => break conn,
+            Err(why) => break Err(why),
+        }
+    };
+    let conn = match conn {
+        Ok(conn) => conn,
+        Err(why) => {
+            log.write(&format!("Connection failed: {why}"));
+            eprintln!("crafthub {app_id}: {why}");
+            return 1;
+        }
+    };
+
+    let Some(server) = to_server(&conn) else { return 1 };
+    let bridge =
+        Arc::new(Bridge { app: app.id.clone(), port: app.port, log, session: Mutex::new(Session::new(&app.id, server)), out: Mutex::new(io::stdout()) });
+    let from_server = bridge.clone();
+    thread::spawn(move || {
+        from_server.relay(conn);
+        std::process::exit(0);
+    });
+
+    let mut stdin = BufReader::new(io::stdin());
+    while let Some(line) = rpc::read_line(&mut stdin) {
+        if !line.trim().is_empty() {
+            let writes = lock(&bridge.session).client_said(line);
+            bridge.write(writes);
+        }
+    }
+    0
+}
+
+fn to_server(conn: &Conn) -> Option<ToServer> {
+    conn.writer().map(|stream| Arc::new(Mutex::new(stream)))
+}
+
+impl Bridge {
+    fn write(&self, writes: Vec<Write<ToServer>>) {
+        for write in writes {
+            match write {
+                Write::Client(line) => {
+                    self.to_client(&line);
+                }
+                Write::Server { to, line, request } => {
+                    if lock(&to).write_all(&rpc::framed(&line)).is_ok() {
+                        continue;
+                    }
+                    let answer = request.and_then(|request| lock(&self.session).not_sent(&request));
+                    if let Some(answer) = answer {
+                        self.to_client(&answer);
+                    }
+                }
+            }
+        }
+    }
+
+    fn to_client(&self, line: &str) -> bool {
+        let mut out = lock(&self.out);
+        writeln!(out, "{line}").and_then(|_| out.flush()).is_ok()
+    }
+
+    /// Everything the server says, on to the client; reconnects when the server goes away. Returns
+    /// when the client has gone, or the server for good.
+    fn relay(&self, mut conn: Conn) {
+        loop {
+            while let Some(line) = conn.read_line() {
+                let line = lock(&self.session).server_said(line);
+                if line.is_some_and(|line| !self.to_client(&line)) {
+                    return;
+                }
+            }
+            let lost = lock(&self.session).lost();
+            for line in lost {
+                self.to_client(&line);
+            }
+            self.log.write("The connection to the server is lost: reconnecting");
+            let Some((again, server, place)) = self.reconnect() else {
+                self.log.write("The server is gone: closing");
+                return;
+            };
+            let writes = lock(&self.session).reconnected(server, place.as_ref());
+            self.write(writes);
+            conn = again;
+            self.log.write("Reconnected to the server");
+        }
+    }
+
+    /// Takes the session up on another connection. `None` when the server doesn't take it, else
+    /// where it says the session is.
+    fn resume(&self, conn: &mut Conn) -> Option<Option<Value>> {
+        let (resume, was) = {
+            let session = lock(&self.session);
+            (session.resume(), session.workspace().map(str::to_owned))
+        };
+        let Some(resume) = resume else { return Some(None) };
+        let answer = conn.call("hub-reinit", "initialize", Some(resume.initialize), Duration::from_secs(30))?;
+        answer.get("result")?;
+        conn.send_line(&protocol::initialized().to_string());
+        let mut place = None;
+        for wanted in resume.places {
+            // As long as a private engine may take to start.
+            let answer = conn.call("hub-rejoin", HubMethod::Workspace.as_str(), Some(wanted), Duration::from_secs(60));
+            place = answer.and_then(|mut answer| answer.get_mut("result").map(Value::take));
+        }
+        if let Some(was) = was {
+            match place.as_ref().and_then(|place| place.get("workspace")).and_then(Value::as_str) {
+                Some(now) => self.log.write(&format!("Back in workspace {now} (was in {was})")),
+                None => self.log.write(&format!("Could not put the session back in workspace {was}: it is on the shared engine")),
+            }
+        }
+        Some(place)
+    }
+
+    /// Waits for the server to come back. When it doesn't (it crashed, or exited as nothing used
+    /// it while this session was arriving), it is started again, but only while the app is on: an
+    /// app turned off is taken out of the AI clients first, and an open session must not turn it
+    /// on again. Returns the connection, a way to write to it, and where the session is on it.
+    fn reconnect(&self) -> Option<(Conn, ToServer, Option<Value>)> {
+        let began = Instant::now();
+        let deadline = began + Duration::from_secs(20);
+        let mut started = false;
+        while Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(500));
+            // The server may have come back on another port: the user can move it at any time.
+            let port = Config::load().port_of(&self.app).unwrap_or(self.port);
+            if !control::port_in_use(port) {
+                if !started && began.elapsed() > Duration::from_secs(2) && clients::registered_anywhere(&self.app) {
+                    started = true;
+                    self.log.write("The server has not come back, and the app is on: starting it");
+                    if let Err(why) = control::ensure_server(&self.app, port, Duration::from_secs(15)) {
+                        self.log.write(&format!("Could not start the server: {why}"));
+                    }
+                }
+                continue;
+            }
+            let Some(mut conn) = Conn::open(port, Duration::from_millis(500)) else { continue };
+            let Some(place) = self.resume(&mut conn) else { continue };
+            let Some(server) = to_server(&conn) else { continue };
+            return Some((conn, server, place));
+        }
+        None
+    }
+}

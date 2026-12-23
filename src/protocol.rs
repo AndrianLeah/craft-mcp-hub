@@ -17,7 +17,8 @@ pub enum HubMethod {
     /// Closes the library the engine has open.
     CloseLibrary,
     /// From the bridge: puts its session back in a private workspace after a restart. From the
-    /// server: the workspace a session is in now.
+    /// server: the workspace a session is in now. Both name the server's `instance`, for the bridge
+    /// to say, after a restart, which one had the session.
     Workspace,
 }
 
@@ -82,6 +83,14 @@ pub fn initialized() -> Value {
     json!({ "jsonrpc": "2.0", "method": INITIALIZED })
 }
 
+/// What whoever made a request says once it no longer wants the answer.
+pub const CANCELLED: &str = "notifications/cancelled";
+
+/// The [`CANCELLED`] notification for a request.
+pub fn cancelled(request: &Value, reason: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "method": CANCELLED, "params": { "requestId": request, "reason": reason } })
+}
+
 /// The id of the server's `initialize` to its engine. The sessions' requests get numbers.
 pub const ENGINE_INIT_ID: &str = "hub-init";
 
@@ -124,6 +133,10 @@ mod tests {
         assert_eq!(hello("abc").to_string(), r#"{"hub":"hello","token":"abc","v":1}"#);
         assert_eq!(DENIED, r#"{"hub":"denied"}"#);
         assert_eq!(initialized().to_string(), r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+        assert_eq!(
+            cancelled(&json!(7), "gone").to_string(),
+            r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7,"reason":"gone"}}"#
+        );
         assert_eq!((ENGINE_INIT_ID, list_id("tools/list").as_str(), ask_id(3).as_str()), ("hub-init", "hub-list:tools/list", "hub-ask-3"));
     }
 
