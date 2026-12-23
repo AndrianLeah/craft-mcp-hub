@@ -16,6 +16,7 @@
 - **An assistant whose settings can't be read no longer stops the panel.** With one assistant enabled and its settings file broken (a comma too many after an edit by hand), the panel looked for the apps for ever, or kept showing how they were before, and said nothing. After a few seconds it shows the apps now, and says which file to look at.
 - **A fork added from the panel no longer takes the official app's place.** A fork's tool often keeps the file name of the app it comes from, and *Add a custom app…* then gave the fork that app's name: every assistant's PhotoCraft became the fork. The window proposes a free name now (`photocraft-2`), and doesn't take one another app has.
 - **A form that is refused comes back as you filled it in.** *Save* and *Add and turn on* closed their window at once: when the hub then refused (a folder that isn't there, a tool it can't run) you had to start again from an empty one. The window comes back now with everything you typed, and says why.
+- **A language with a region stays chosen.** With a file such as `pt-br.toml` in the hub's `lang` folder, the panel took the language when you picked it and was back in English the next time it was opened. It is kept now, and your system's language finds such a file too.
 
 ## 1.2.2
 
