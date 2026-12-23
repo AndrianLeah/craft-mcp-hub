@@ -26,8 +26,8 @@ use crate::text::{from_home, home_as_tilde};
 use crate::windows::Window;
 use crate::{lang, model};
 use crafthub::config::{AppConfig, Config, LiveConfig};
-use crafthub::control::Status;
-use crafthub::doctor::{Check, Fix, Mark, Topic};
+use crafthub::control::{Status, Stranger};
+use crafthub::doctor::{Check, Fix, Found, Mark, Topic};
 use crafthub::hub::{self, AppState, Hub, StateKind};
 use crafthub::profiles::Start;
 use crafthub::sync::lock;
@@ -536,12 +536,17 @@ pub fn shared(scene: &str) -> Shared {
     }
 }
 
+/// The files of an app kept to these folders; to none, for any file.
+fn kept_to(folders: &[&str]) -> hub::Files {
+    hub::Files { folders: folders.iter().map(|folder| folder.to_string()).collect(), every_drive: false, drive: None, save: None }
+}
+
 /// The diagnosis a scene shows: under way, with a problem, or with all well.
 fn diagnosis(scene: &str) -> Option<DiagnosisView> {
-    let check = |topic, name: &str, mark, found: &str, fix| Check { topic, name: name.to_string(), mark, found: found.to_string(), fix };
-    let program = |version: &str| check(Topic::Program, "Program", Mark::Ok, version, None);
-    let files = |folder: &str| check(Topic::Files, "Files", Mark::Ok, &format!("only {folder}"), None);
-    let clients = || [check(Topic::Client, "Claude Code", Mark::Ok, "has it", None), check(Topic::Client, "Codex", Mark::Ok, "has it", None)];
+    let check = |topic, name: &str, mark, found, fix| Check { topic, name: name.to_string(), mark, found, fix };
+    let program = |version: &str| check(Topic::Program, "Program", Mark::Ok, Found::Tool(version.to_string()), None);
+    let files = |folder: &str| check(Topic::Files, "Files", Mark::Ok, Found::Files(kept_to(&[folder])), None);
+    let clients = || [check(Topic::Client, "Claude Code", Mark::Ok, Found::Added, None), check(Topic::Client, "Codex", Mark::Ok, Found::Added, None)];
     let topics = [Topic::Program, Topic::Files, Topic::Server, Topic::Engine, Topic::Client, Topic::Client];
     let names = ["Program", "Files", "Server", "Engine", "Claude Code", "Codex"];
     let planned: Vec<(Topic, String)> = topics.into_iter().zip(names.map(str::to_string)).collect();
@@ -560,8 +565,8 @@ fn diagnosis(scene: &str) -> Option<DiagnosisView> {
             let mut checks = vec![
                 program("vectorcraft-cli 0.24.1"),
                 files("C:\\Users\\Public\\Documents"),
-                check(Topic::Port, "Port 7802", Mark::Fail, "used by another program", Some(Fix::Port(7812))),
-                check(Topic::Server, "Server", Mark::Off, "not running: it can't start on a busy port", None),
+                check(Topic::Port, "Port 7802", Mark::Fail, Found::PortUsed(Stranger::Program("another program".to_string())), Some(Fix::Port(7812))),
+                check(Topic::Server, "Server", Mark::Off, Found::NoPort, None),
             ];
             checks.extend(clients());
             Some(view("vectorcraft", "VectorCraft", checks, report("VectorCraft")))
@@ -569,10 +574,10 @@ fn diagnosis(scene: &str) -> Option<DiagnosisView> {
         "diagnose-live" => {
             let mut checks = vec![
                 program("figcraft-cli 0.18.1"),
-                check(Topic::App, "App", Mark::Ok, "open, on control port 7705", None),
+                check(Topic::App, "App", Mark::Ok, Found::Open { port: 7705 }, None),
                 files(DESKTOP.unwrap_or_default()[0]),
-                check(Topic::Server, "Server", Mark::Ok, "running on port 7905, for 5 minutes", None),
-                check(Topic::Engine, "Engine", Mark::Ok, "ready, with 20 tools", None),
+                check(Topic::Server, "Server", Mark::Ok, Found::Running { port: 7905, for_secs: 5 * 60 }, None),
+                check(Topic::Engine, "Engine", Mark::Ok, Found::Ready { tools: 20, in_app: false }, None),
             ];
             checks.extend(clients());
             let mut view = view("figcraft-live", "FigCraft Live", checks, report("FigCraft Live"));
@@ -583,19 +588,19 @@ fn diagnosis(scene: &str) -> Option<DiagnosisView> {
             let mut checks = vec![
                 program("wordcraft-cli 0.20.1"),
                 files(r"C:\Users\Public\Documents"),
-                check(Topic::Server, "Server", Mark::Ok, "running on port 7806, for 2 hours", None),
-                check(Topic::Engine, "Engine", Mark::Ok, "ready, with 31 tools", None),
-                check(Topic::Client, "Claude Code", Mark::Ok, "has it", None),
+                check(Topic::Server, "Server", Mark::Ok, Found::Running { port: 7806, for_secs: 2 * 3600 }, None),
+                check(Topic::Engine, "Engine", Mark::Ok, Found::Ready { tools: 31, in_app: false }, None),
+                check(Topic::Client, "Claude Code", Mark::Ok, Found::Added, None),
             ];
-            checks.push(check(Topic::Client, "Codex", Mark::Warn, "doesn't have it", Some(Fix::TurnOn)));
+            checks.push(check(Topic::Client, "Codex", Mark::Warn, Found::NotAdded, Some(Fix::TurnOn)));
             Some(view("wordcraft", "WordCraft", checks, report("WordCraft")))
         }
         "diagnose-off" => {
             let checks = vec![
                 program("lightcraft-cli 0.12.0"),
-                check(Topic::Files, "Files", Mark::Ok, "any file you can open", None),
-                check(Topic::Server, "Server", Mark::Off, "not running", None),
-                check(Topic::Client, "Claude Code", Mark::Off, "doesn't have it", Some(Fix::TurnOn)),
+                check(Topic::Files, "Files", Mark::Ok, Found::Files(kept_to(&[])), None),
+                check(Topic::Server, "Server", Mark::Off, Found::NotRunning { starts_with_session: false }, None),
+                check(Topic::Client, "Claude Code", Mark::Off, Found::NotAdded, Some(Fix::TurnOn)),
             ];
             let mut view = view("lightcraft", "LightCraft", checks, report("LightCraft"));
             view.on = false;
@@ -605,8 +610,8 @@ fn diagnosis(scene: &str) -> Option<DiagnosisView> {
             let mut checks = vec![
                 program("photocraft-cli 0.23.1"),
                 files("C:\\Users\\Public\\Pictures"),
-                check(Topic::Server, "Server", Mark::Ok, "running on port 7801, for 2 hours", None),
-                check(Topic::Engine, "Engine", Mark::Ok, "ready, with 24 tools", None),
+                check(Topic::Server, "Server", Mark::Ok, Found::Running { port: 7801, for_secs: 2 * 3600 }, None),
+                check(Topic::Engine, "Engine", Mark::Ok, Found::Ready { tools: 24, in_app: false }, None),
             ];
             checks.extend(clients());
             Some(view("photocraft", "PhotoCraft", checks, report("PhotoCraft")))

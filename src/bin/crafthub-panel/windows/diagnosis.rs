@@ -45,10 +45,9 @@ impl Panel {
                         Mark::Fail => LineMark::Failed,
                         Mark::Warn | Mark::Unknown => LineMark::Warned,
                         Mark::Off => LineMark::Skipped,
-                        Mark::Pending => LineMark::Current,
                     };
                     // What the doctor found comes from the hub, in English: translated as shown.
-                    let (name, found) = (lang::any(&check.name), lang::any(&check.found));
+                    let (name, found) = (lang::any(&check.name), lang::any(&check.found.to_string()));
                     if check_line(ui, mark, &name, &found, fix.as_ref().map(|(label, _)| label.as_str()), busy) {
                         fix_clicked = fix.map(|(_, job)| job);
                     }

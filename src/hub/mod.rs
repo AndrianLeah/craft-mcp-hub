@@ -33,6 +33,9 @@ pub use servers::*;
 pub use state::*;
 pub use tools::*;
 
+#[cfg(test)]
+pub(crate) use app::tests::{app_with, figcraft_live};
+
 /// A stable colour for an app the catalog gives none.
 fn color_for(id: &str) -> [u8; 3] {
     const PALETTE: [[u8; 3]; 6] = [[195, 139, 255], [91, 209, 230], [245, 185, 53], [61, 214, 140], [255, 107, 74], [140, 155, 255]];

@@ -1,0 +1,257 @@
+=== no client is enabled
+DIAGNOSIS  fake  ·  <time>
+
+[OK]  Catalog   the snapshot built into the hub, and 1 app(s) the launcher doesn't list yet
+[OK]  Program   <engine>  (fake-engine: started with --version)
+[!!]  Files     any file on this computer's drives: an AI client can have it open or save any file you can (crafthub root fake <folder> restricts it)
+[--]  Client    no AI client is enabled
+[--]  Server    nothing is running on port <port>
+
+Claude Code logged no errors for this server in the last 24 hours.
+
+What to do:
+   • No AI client is enabled, so there is nowhere to register the app. Enable one with `crafthub clients on <client>` (none of the clients the hub knows was found on this computer).
+   • A client session that was open while a server was not working must be restarted to reconnect.
+
+Server log: <hub>/logs/fake.log
+=== the client doesn't have it
+DIAGNOSIS  fake  ·  <time>
+
+[OK]  Catalog   the snapshot built into the hub, and 1 app(s) the launcher doesn't list yet
+[OK]  Program   <engine>  (fake-engine: started with --version)
+[!!]  Files     any file on this computer's drives: an AI client can have it open or save any file you can (crafthub root fake <folder> restricts it)
+[--]  Client    e2e: not registered
+[--]  Server    nothing is running on port <port>
+
+Claude Code logged no errors for this server in the last 24 hours.
+
+What to do:
+   • Turn it on to register it in every enabled client: crafthub on fake.
+   • A client session that was open while a server was not working must be restarted to reconnect.
+
+Server log: <hub>/logs/fake.log
+=== it runs, with chats
+DIAGNOSIS  fake  ·  <time>
+
+[OK]  Catalog   the snapshot built into the hub, and 1 app(s) the launcher doesn't list yet
+[OK]  Program   <engine>  (fake-engine: started with --version)
+[OK]  Files     only <user>/Work
+[OK]  Client    e2e: registered, sessions connect to port <port>
+[OK]  Server    running on port <port> (pid #, version <version>, up #)
+[OK]  Engine    ready: fake-engine 1.0 (pid #, restarts: 0)
+      Sessions  2 connected (client-a 1.0, client-b 1.0) · # requests so far
+      Private   w1: ready (pid #), 1 session
+[OK]  MCP test  # tools in # ms
+
+Last lines from the engine:
+   fake-engine: started with mcp --automation-read-root <user>/Work --automation-write-root <user>/Work
+
+Claude Code logged no errors for this server in the last 24 hours.
+
+What to do:
+   • Nothing: all is well. Client sessions opened from now on connect to this server.
+   • A client session that was open while a server was not working must be restarted to reconnect.
+
+Server log: <hub>/logs/fake.log
+=== a setting has changed since it started
+DIAGNOSIS  fake  ·  <time>
+
+[OK]  Catalog   the snapshot built into the hub, and 1 app(s) the launcher doesn't list yet
+[OK]  Program   <engine>  (fake-engine: started with --version)
+[OK]  Files     only <user>/Work
+[OK]  Client    e2e: registered, sessions connect to port <port>
+[OK]  Server    running on port <port> (pid #, version <version>, up #)
+[OK]  Engine    ready: fake-engine 1.0 (pid #, restarts: 0)
+[!!]  Settings  the server was started with other settings or by another version of the hub
+      Sessions  2 connected (client-a 1.0, client-b 1.0) · # requests so far
+      Private   w1: ready (pid #), 1 session
+[OK]  MCP test  # tools in # ms
+
+Last lines from the engine:
+   fake-engine: started with mcp --automation-read-root <user>/Work --automation-write-root <user>/Work
+
+Claude Code logged no errors for this server in the last 24 hours.
+
+What to do:
+   • Restart it to apply the current settings: crafthub restart fake.
+   • A client session that was open while a server was not working must be restarted to reconnect.
+
+Server log: <hub>/logs/fake.log
+=== a live server that is off, its app closed
+DIAGNOSIS  fake Live  ·  <time>
+
+[OK]  Catalog   the snapshot built into the hub, and 1 app(s) the launcher doesn't list yet
+[OK]  Program   <engine>  (fake-engine: started with --version)
+[--]  App       not open: the first command that needs it opens it as <engine> --control <control port> --automation-read-root <user>/Work --automation-write-root <user>/Work
+      Opened by hand, it must be given `--control <control port>`, and the folders it may use.
+[OK]  Files     only <user>/Work
+[--]  Client    e2e: not registered
+[--]  Server    nothing is running on port <live port>
+
+Claude Code logged no errors for this server in the last 24 hours.
+
+What to do:
+   • Turn it on to register it in every enabled client: crafthub on fake-live.
+   • A client session that was open while a server was not working must be restarted to reconnect.
+
+Server log: <hub>/logs/fake-live.log
+=== a live server that waits for its app
+DIAGNOSIS  fake Live  ·  <time>
+
+[OK]  Catalog   the snapshot built into the hub, and 1 app(s) the launcher doesn't list yet
+[OK]  Program   <engine>  (fake-engine: started with --version)
+[--]  App       not open: the first command that needs it opens it as <engine> --control <control port> --automation-read-root <user>/Work --automation-write-root <user>/Work
+      Opened by hand, it must be given `--control <control port>`, and the folders it may use.
+[OK]  Files     only <user>/Work
+[OK]  Client    e2e: registered, sessions connect to port <live port>
+[OK]  Server    running on port <live port> (pid #, version <version>, up #)
+[OK]  Engine    waiting: it starts, attached to the app, with the first command that needs the app
+      Sessions  0 connected · # requests so far
+[OK]  MCP test  # tools in # ms
+
+Claude Code logged no errors for this server in the last 24 hours.
+
+What to do:
+   • Nothing: all is well. Client sessions opened from now on connect to this server.
+   • A client session that was open while a server was not working must be restarted to reconnect.
+
+Server log: <hub>/logs/fake-live.log
+=== a live server in its open app
+DIAGNOSIS  fake Live  ·  <time>
+
+[OK]  Catalog   the snapshot built into the hub, and 1 app(s) the launcher doesn't list yet
+[OK]  Program   <engine>  (fake-engine: started with --version)
+[OK]  App       open: something listens on its control port <control port>
+      Opened by hand, it must be given `--control <control port>`, and the folders it may use.
+[OK]  Files     only <user>/Work
+[OK]  Client    e2e: registered, sessions connect to port <live port>
+[OK]  Server    running on port <live port> (pid #, version <version>, up #)
+[OK]  Engine    ready: fake-engine 1.0 (pid #, restarts: 0)
+      Sessions  1 connected (client-c 1.0) · # requests so far
+[OK]  MCP test  # tools in # ms
+
+Last lines from the engine:
+   fake-engine: started with mcp --attach <control port>
+
+Claude Code logged no errors for this server in the last 24 hours.
+
+What to do:
+   • Nothing: all is well. Client sessions opened from now on connect to this server.
+   • A client session that was open while a server was not working must be restarted to reconnect.
+
+Server log: <hub>/logs/fake-live.log
+=== a live server whose app's window isn't open
+DIAGNOSIS  fake Live  ·  <time>
+
+[OK]  Catalog   the snapshot built into the hub, and 1 app(s) the launcher doesn't list yet
+[OK]  Program   <engine>  (fake-engine: started with --version)
+[--]  App       not open: the first command that needs it opens it as <window>
+      Its window must let agents use it: fake › Preferences › AI agents › Let AI agents use this window.
+[OK]  Files     only <user>/Work
+[OK]  Client    e2e: registered, sessions connect to port <live port>
+[OK]  Server    running on port <live port> (pid #, version <version>, up #)
+[OK]  Engine    waiting: it starts, attached to the app, with the first command that needs the app
+      Sessions  0 connected · # requests so far
+[OK]  MCP test  # tools in # ms
+
+Claude Code logged no errors for this server in the last 24 hours.
+
+What to do:
+   • Nothing: all is well. Client sessions opened from now on connect to this server.
+   • A client session that was open while a server was not working must be restarted to reconnect.
+
+Server log: <hub>/logs/fake-live.log
+=== a live server in a window that lets agents in
+DIAGNOSIS  fake Live  ·  <time>
+
+[OK]  Catalog   the snapshot built into the hub, and 1 app(s) the launcher doesn't list yet
+[OK]  Program   <engine>  (fake-engine: started with --version)
+[OK]  App       open, and its window lets agents use it (port #)
+[OK]  Files     only <user>/Work
+[OK]  Client    e2e: registered, sessions connect to port <live port>
+[OK]  Server    running on port <live port> (pid #, version <version>, up #)
+[OK]  Engine    ready: fake-engine 1.0 (pid #, restarts: 1)
+[OK]  App call  agent_folders reached the open app
+      Sessions  1 connected (client-a 1.0) · # requests so far
+[OK]  MCP test  # tools in # ms
+
+Last lines from the engine:
+   fake-engine: started with mcp --when-closed error --automation-read-root <user>/Work --automation-write-root <user>/Work
+
+Claude Code logged no errors for this server in the last 24 hours.
+
+What to do:
+   • Nothing: all is well. Client sessions opened from now on connect to this server.
+   • A client session that was open while a server was not working must be restarted to reconnect.
+
+Server log: <hub>/logs/fake-live.log
+=== a live server in a window that keeps agents out
+DIAGNOSIS  fake Live  ·  <time>
+
+[OK]  Catalog   the snapshot built into the hub, and 1 app(s) the launcher doesn't list yet
+[OK]  Program   <engine>  (fake-engine: started with --version)
+[!!]  App       open, but its window doesn't let agents use it: the server's commands are refused until it does
+[OK]  Files     only <user>/Work
+[OK]  Client    e2e: registered, sessions connect to port <live port>
+[OK]  Server    running on port <live port> (pid #, version <version>, up #)
+[OK]  Engine    ready: fake-engine 1.0 (pid #, restarts: 1)
+      Sessions  1 connected (client-a 1.0) · # requests so far
+[OK]  MCP test  # tools in # ms
+
+Last lines from the engine:
+   fake-engine: started with mcp --when-closed error --automation-read-root <user>/Work --automation-write-root <user>/Work
+
+Claude Code logged no errors for this server in the last 24 hours.
+
+What to do:
+   • fake is open but doesn't let AI agents use its window, and only the person using it can allow that. Ask them to turn on fake › Preferences › AI agents › Let AI agents use this window (with the ArtCraft Launcher's AI-MCP flag on: the launcher's Settings › AI agents switch instead), then call again.
+   • A client session that was open while a server was not working must be restarted to reconnect.
+
+Server log: <hub>/logs/fake-live.log
+=== an app with libraries that is only another's name in the client
+DIAGNOSIS  fake  ·  <time>
+
+[OK]  Catalog   the snapshot built into the hub, and 1 app(s) the launcher doesn't list yet
+[OK]  Program   <engine>  (fake-engine: started with --version)
+[--]  Files     this engine can't be restricted to a folder: an AI client can have it use any file you can
+[!!]  Client    e2e: `fake` is registered by something else (npx)
+[OK]  Server    running on port <port> (pid #, version <version>, up #)
+[OK]  Engine    ready: fake-engine 1.0 (pid #, restarts: 0)
+      Library   none open (the AI client opens one with library_open)
+      Sessions  0 connected · # requests so far
+[OK]  MCP test  # tools in # ms
+
+Last lines from the engine:
+   fake-engine: started with mcp --compact
+
+Claude Code logged no errors for this server in the last 24 hours.
+
+What to do:
+   • Turn it on to register it in every enabled client: crafthub on fake.
+   • A client session that was open while a server was not working must be restarted to reconnect.
+
+Server log: <hub>/logs/fake.log
+=== an engine that doesn't start
+DIAGNOSIS  fake  ·  <time>
+
+[OK]  Catalog   the snapshot built into the hub, and 1 app(s) the launcher doesn't list yet
+[OK]  Program   <engine>  (fake-engine: told not to start)
+[--]  Files     this engine can't be restricted to a folder: an AI client can have it use any file you can
+[!!]  Client    e2e: `fake` is registered by something else (npx)
+[OK]  Server    running on port <port> (pid #, version <version>, up #)
+[XX]  Engine    does not start: The engine exited (code 3): fake-engine: told not to start
+      Library   none open (the AI client opens one with library_open)
+      Sessions  0 connected · # requests so far
+[XX]  MCP test  The fake engine is not ready: The engine exited (code 3): fake-engine: told not to start
+
+Last lines from the engine:
+   fake-engine: told not to start
+
+Claude Code logged no errors for this server in the last 24 hours.
+
+What to do:
+   • Turn it on to register it in every enabled client: crafthub on fake.
+   • The fake engine exits at once: see its last lines below. The server retries every 30 seconds.
+   • A client session that was open while a server was not working must be restarted to reconnect.
+
+Server log: <hub>/logs/fake.log

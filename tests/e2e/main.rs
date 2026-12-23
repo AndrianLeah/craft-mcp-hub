@@ -12,6 +12,7 @@
 
 #[path = "../common/mod.rs"]
 mod common;
+mod doctor_cases;
 mod engine;
 mod scenarios;
 mod session_cases;
@@ -31,7 +32,7 @@ fn main() -> ExitCode {
     if let Some(record) = std::env::var_os(engine::RECORD_VAR) {
         return engine::run(record.into());
     }
-    let all: Vec<scenarios::Test> = [scenarios::ALL, settings_cases::ALL, session_cases::ALL].concat();
+    let all: Vec<scenarios::Test> = [scenarios::ALL, settings_cases::ALL, session_cases::ALL, doctor_cases::ALL].concat();
     let outcome = run_tests(&all);
     support::clean_up();
     outcome

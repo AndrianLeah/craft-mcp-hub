@@ -5,7 +5,7 @@ use crate::widgets::choice;
 use crate::worker::short_failure;
 use crate::{demo, model, theme};
 use crafthub::catalog;
-use crafthub::doctor::{Check, Fix, Mark, Topic};
+use crafthub::doctor::{Check, Fix, Found, Mark, Topic};
 use crafthub::hub::Hub;
 use eframe::egui::{self, vec2, Pos2, Rect};
 use std::time::Duration;
@@ -335,7 +335,7 @@ fn a_diagnosis_says_what_is_wrong_and_what_puts_it_right() {
 
     // Older settings are amber too, until something fails with them.
     let older = |view: &mut DiagnosisView| {
-        view.checks.push(Check { topic: Topic::Settings, name: "Settings".into(), mark: Mark::Warn, found: "changed since".into(), fix: Some(Fix::Restart) })
+        view.checks.push(Check { topic: Topic::Settings, name: "Settings".into(), mark: Mark::Warn, found: Found::OldSettings, fix: Some(Fix::Restart) })
     };
     let said = verdict("diagnose-good", older);
     assert_eq!((said.badge, said.title.as_str()), (Badge::Notice, "PhotoCraft runs with old settings"));

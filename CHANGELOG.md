@@ -52,6 +52,9 @@
 - **Closing the panel no longer stops uninstalling half-way.** Closed while it was at it, the panel could leave the hub's settings, token and logs behind with nothing left to delete them. The window stays open until it is done.
 - ***Uninstall…* and *Diagnose* open at once.** The window stood still while the panel looked for every app on the disk, twice for *Uninstall…*, which took long with apps on a network drive or a sleeping disk.
 - **A port that is too high is refused in words.** Typing 78201 as an app's port and pressing Enter put the old one back without a word.
+- **The diagnosis never says "all is well" over something that isn't.** `crafthub doctor` said so under its own failed test of the engine, and under an assistant whose settings can't be read. It says what to do about both now: restart the server, put the file right.
+- **The diagnosis of an app that is still starting says how it ended.** It called the app working, over a mark that turned until the window was closed, also when the engine then failed. It waits for the engine's answer now, and says ready or not.
+- **The diagnosis lists only the errors of the last day.** Claude Code writes to one file for as long as a chat is open, and errors of days before in it were listed as recent.
 
 ## 1.2.2
 

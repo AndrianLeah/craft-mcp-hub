@@ -331,7 +331,7 @@ pub(super) mod tests {
     use super::*;
 
     /// An app with its built-in profile, kept to these folders (`None`: none chosen).
-    pub(in crate::hub) fn app_with(id: &str, roots: Option<Vec<String>>) -> App {
+    pub(crate) fn app_with(id: &str, roots: Option<Vec<String>>) -> App {
         App {
             id: id.into(),
             name: id.into(),
@@ -461,7 +461,7 @@ pub(super) mod tests {
     }
 
     /// FigCraft's live server, as the hub resolves it, with its desktop app at `/apps/figcraft`.
-    pub(in crate::hub) fn figcraft_live(roots: Option<Vec<String>>) -> App {
+    pub(crate) fn figcraft_live(roots: Option<Vec<String>>) -> App {
         let base = app_with("figcraft", roots);
         App {
             id: "figcraft-live".into(),
