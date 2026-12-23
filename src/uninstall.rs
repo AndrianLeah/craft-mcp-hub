@@ -278,7 +278,10 @@ impl Step {
                 vec![(what, hub::turn_off(id).map_err(Undone::TurnOff))]
             }
             Step::DeleteApp(path) | Step::DeleteProgram(path) => vec![(format!("{} deleted", path.display()), remove(path))],
-            Step::DeleteMenuEntry => vec![("App menu entry and its icons deleted".to_string(), linuxapp::uninstall())],
+            Step::DeleteMenuEntry => {
+                let deleted = linuxapp::uninstall().map_err(|(path, why)| Undone::Delete { path, why });
+                vec![("App menu entry and its icons deleted".to_string(), deleted)]
+            }
             Step::DeleteShortcut(path) => vec![("Start menu shortcut deleted".to_string(), remove(path))],
             Step::LeavePrograms(_) => Vec::new(),
             Step::DeleteHubFiles { home, keep_settings } => {

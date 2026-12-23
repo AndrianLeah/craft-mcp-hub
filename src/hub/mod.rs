@@ -3,7 +3,7 @@
 
 use crate::catalog::{self, Catalog, CatalogApp, UpdateError};
 use crate::clients::{self, ClientError, Format, Snapshot};
-use crate::config::{self, AppConfig, Config, CustomClient, LiveConfig, PortOwner, ServerId, SettingsError, Theme, LIVE_SUFFIX};
+use crate::config::{self, valid_id, AppConfig, Config, CustomClient, LiveConfig, PortOwner, ServerId, SettingsError, Theme, LIVE_SUFFIX};
 use crate::control::{self, CheckError, CheckOk, CloseError, EngineState, NoWord, Occupant, StartError, Status, Stranger};
 use crate::fetch::FetchError;
 use crate::profiles::{self, LiveProfile, Profile, Start};

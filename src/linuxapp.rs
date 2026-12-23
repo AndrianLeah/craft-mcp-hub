@@ -7,7 +7,6 @@
 //! takes the same name as its app id (Wayland) and class (X11): that is how the desktop knows the
 //! window belongs to the entry, and shows the entry's icon for it.
 
-use crate::uninstall::Undone;
 use crate::{files, paths, proc, APP_NAME};
 use std::ffi::OsStr;
 use std::fs;
@@ -161,12 +160,12 @@ pub fn installed_files() -> Vec<PathBuf> {
 }
 
 /// Takes the entry out of the app menu, with its icons. It carries on past a file that can't be
-/// deleted, and says which (the last one, if there are several).
-pub fn uninstall() -> Result<(), Undone> {
+/// deleted, and says which and why (the last one, if there are several).
+pub fn uninstall() -> Result<(), (PathBuf, String)> {
     let mut outcome = Ok(());
     for file in installed_files() {
         if let Err(e) = fs::remove_file(&file) {
-            outcome = Err(Undone::Delete { path: file, why: e.to_string() });
+            outcome = Err((file, e.to_string()));
         }
     }
     refresh_icons(&paths::local_data_dir());

@@ -2,8 +2,8 @@
 
 use crate::shared::Row;
 use crate::text::sentence;
-use crafthub::config::LIVE_SUFFIX;
-use crafthub::hub::{valid_id, Origin};
+use crafthub::config::{valid_id, LIVE_SUFFIX};
+use crafthub::hub::Origin;
 use crafthub::profiles;
 use crafthub::sync::lock;
 use std::path::Path;

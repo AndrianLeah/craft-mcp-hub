@@ -23,6 +23,11 @@ pub const QUIET_STOP_MINUTES: f64 = 30.0;
 /// What an app's live server is called, after the app's id: `figcraft-live`.
 pub const LIVE_SUFFIX: &str = "-live";
 
+/// Whether `id` can be an app's id: lowercase letters, digits and dashes, not starting with a dash.
+pub fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 40 && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') && !id.starts_with('-')
+}
+
 /// Whose server it is, by the name it is registered under in the AI clients: an app's own
 /// (`figcraft`), or its live server (`figcraft-live`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -462,6 +467,15 @@ fn minutes(minutes: f64) -> Option<Duration> {
 mod tests {
     use super::*;
     use crate::testing::Folder;
+
+    #[test]
+    fn app_ids_are_plain() {
+        assert!(valid_id("chromaforge"));
+        assert!(valid_id("craft-anything"));
+        assert!(!valid_id("Chroma Forge"));
+        assert!(!valid_id("-x"));
+        assert!(!valid_id(""));
+    }
 
     #[test]
     fn idle_stop_is_the_apps_own_then_the_hubs_then_ten_minutes() {

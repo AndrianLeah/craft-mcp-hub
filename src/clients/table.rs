@@ -205,7 +205,7 @@ mod tests {
     fn built_in_clients_have_distinct_ids_and_files() {
         let ids: HashSet<&str> = BUILT_IN.iter().map(|client| client.id).collect();
         assert_eq!(ids.len(), BUILT_IN.len());
-        assert!(BUILT_IN.iter().all(|client| crate::hub::valid_id(client.id)));
+        assert!(BUILT_IN.iter().all(|client| crate::config::valid_id(client.id)));
         let files: HashSet<PathBuf> = BUILT_IN.iter().map(Client::settings_file).collect();
         assert_eq!(files.len(), BUILT_IN.len());
     }

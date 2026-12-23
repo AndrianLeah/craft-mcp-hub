@@ -33,11 +33,6 @@ pub struct AddOptions {
     pub settings: Vec<String>,
 }
 
-/// Whether `id` can be an app's id: lowercase letters, digits and dashes, not starting with a dash.
-pub fn valid_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 40 && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') && !id.starts_with('-')
-}
-
 /// Adds an app to the hub: gives it a port and works out how to start it. It is not turned on; one
 /// that was added already and is running goes on, on the port asked for.
 pub fn add(id: &str, options: AddOptions) -> Result<App, ActionError> {
@@ -391,18 +386,4 @@ pub fn setup() -> Vec<(App, Result<(), ActionError>)> {
             (app, outcome)
         })
         .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn app_ids_are_plain() {
-        assert!(valid_id("chromaforge"));
-        assert!(valid_id("craft-anything"));
-        assert!(!valid_id("Chroma Forge"));
-        assert!(!valid_id("-x"));
-        assert!(!valid_id(""));
-    }
 }

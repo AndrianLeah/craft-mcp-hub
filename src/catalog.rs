@@ -10,10 +10,9 @@
 //! passed over for the next one. The snapshot ships with the hub and the extra apps are the hub's
 //! own, so neither has a signature.
 
-use crate::config::LIVE_SUFFIX;
+use crate::config::{valid_id, LIVE_SUFFIX};
 use crate::download::{self, DownloadError};
 use crate::files::{self, WriteError};
-use crate::hub::valid_id;
 use crate::{paths, sync};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
