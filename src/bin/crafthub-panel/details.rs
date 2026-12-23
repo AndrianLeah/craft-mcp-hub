@@ -66,20 +66,6 @@ pub(super) fn chat_names(ui: &mut Ui, chats: &[crafthub::control::ChatStatus], w
     }
 }
 
-/// How long a process has run, the memory it holds and its number, in words on one line:
-/// "running 2 h · 412 MB · process 1234".
-pub(super) fn figures_in_words(started: u64, memory: u64, pid: u32) -> String {
-    let mut parts = Vec::new();
-    if started != 0 {
-        parts.push(tr!("running {time}", time = since(started)));
-    }
-    if memory > 0 {
-        parts.push(bytes(memory));
-    }
-    parts.push(tr!("process {pid}", pid = pid));
-    parts.join(" · ")
-}
-
 /// The widest a filter's button gets: longer words are cut short.
 pub(super) const FILTER_BUTTON_MAX: f32 = 180.0;
 
@@ -153,28 +139,6 @@ pub(super) fn toggle<T: PartialEq>(picked: &mut Vec<T>, item: T) {
     match picked.iter().position(|other| *other == item) {
         Some(at) => drop(picked.remove(at)),
         None => picked.push(item),
-    }
-}
-
-/// "412 MB", "1.2 GB"; a dash for none.
-pub(super) fn bytes(count: u64) -> String {
-    const MB: f64 = 1024.0 * 1024.0;
-    match count as f64 / MB {
-        0.0 => "—".to_string(),
-        mb if mb < 1.0 => "1 MB".to_string(),
-        mb if mb < 1024.0 => format!("{} MB", mb.round()),
-        mb => format!("{:.1} GB", mb / 1024.0),
-    }
-}
-
-/// "52 min", "2 h 10 min", since a time in seconds since the epoch.
-pub(super) fn since(started: u64) -> String {
-    let now = crafthub::timefmt::now_secs();
-    let minutes = now.saturating_sub(started) / 60;
-    match minutes {
-        0 => tr!("under a minute"),
-        m if m < 60 => tr!("{m} min", m = m),
-        m => tr!("{h} h {m} min", h = m / 60, m = m % 60),
     }
 }
 

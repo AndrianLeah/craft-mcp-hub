@@ -3,24 +3,6 @@
 
 use super::*;
 
-/// Names in a sentence: "Codex", "Codex and Cursor", "Codex, Cursor and VS Code".
-pub(super) fn and_list(names: &[&str]) -> String {
-    match names {
-        [] => String::new(),
-        [one] => one.to_string(),
-        [rest @ .., last] => tr!("{rest} and {last}", rest = rest.join(", "), last = last),
-    }
-}
-
-/// "1 app", "2 apps".
-pub(super) fn apps(n: usize) -> String {
-    if n == 1 {
-        tr!("1 app")
-    } else {
-        tr!("{n} apps", n = n)
-    }
-}
-
 /// A failed check in a few words, for the row. The whole answer goes in its tooltip.
 pub(super) fn short_failure(why: &str, took: Duration) -> String {
     if why.contains("no answer") || why.contains("does not answer") {
@@ -31,6 +13,21 @@ pub(super) fn short_failure(why: &str, took: Duration) -> String {
         tr!("refused the hub's token")
     } else {
         why.to_string()
+    }
+}
+
+impl Failure {
+    /// For an app that couldn't turn on because something has its port: says so, and offers a
+    /// free one.
+    fn offer_free_port(&mut self, id: &str) {
+        let config = Config::load();
+        let Some(app) = Hub::load().app(id) else { return };
+        if let Some(conflict) = hub::port_conflict(&config, id, app.port).filter(|conflict| conflict.contains("already")) {
+            let free = hub::free_port(&config, None);
+            let why = lang::any(conflict.trim_end_matches('.'));
+            self.text = tr!("{why}, so its server can't start there. Port {free} is free.", why = why, free = free);
+            self.fix = Some((tr!("Use port {port} and turn on", port = free), free));
+        }
     }
 }
 

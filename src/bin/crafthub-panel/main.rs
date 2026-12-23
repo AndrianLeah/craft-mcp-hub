@@ -14,7 +14,7 @@ use crafthub::config::Config;
 use crafthub::doctor::{self, Check, Fix, Mark, Topic};
 use crafthub::hub::{self, valid_id, AddOptions, App, AppState, Hub, Origin, StateKind};
 use crafthub::update_check::{self, Newer};
-use crafthub::{catalog, clients, paths, profiles, uninstall};
+use crafthub::{catalog, clients, paths, uninstall};
 use eframe::egui::{self, pos2, vec2, Align, Color32, CornerRadius, FontId, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, UiBuilder};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -29,15 +29,21 @@ mod lang;
 /// with the words in braces filled in from the names given after it.
 macro_rules! tr {
     ($text:literal) => {
-        lang::text($text)
+        $crate::lang::text($text)
     };
     ($text:literal, $($name:ident = $value:expr),+ $(,)?) => {
-        lang::fill(&lang::text($text), &[$((stringify!($name), &$value as &dyn std::fmt::Display)),+])
+        $crate::lang::fill(&$crate::lang::text($text), &[$((stringify!($name), &$value as &dyn std::fmt::Display)),+])
     };
 }
 
+mod forms;
+use forms::*;
 mod jobs;
 use jobs::Job;
+mod shared;
+use shared::*;
+mod text;
+use text::*;
 mod theme;
 use theme::th;
 
@@ -55,261 +61,7 @@ use worker::*;
 
 const LAUNCHER_URL: &str = "https://getartcraft.com";
 
-// ---------------------------------------------------------------- what the worker shares
-
-#[derive(Clone)]
-struct Row {
-    app: App,
-    state: AppState,
-    /// For an app whose port another program has: a free one to move it to, as the hub picks them.
-    free_port: Option<u16>,
-    /// The app's live server has been set up: it has a row of its own.
-    live_set_up: bool,
-    /// The app's tool can drive its open window. Kept here because finding out may run the tool,
-    /// which the worker does.
-    can_go_live: bool,
-}
-
-/// What a check found: a few words for the row, and the whole answer for its tooltip.
-#[derive(Clone)]
-struct CheckResult {
-    ok: bool,
-    short: String,
-    text: String,
-    at: Instant,
-}
-
-/// An app's diagnosis in its window: the checks as they come in, and the full report once done.
-#[derive(Clone)]
-struct DiagnosisView {
-    id: String,
-    name: String,
-    /// Whether the app is on: one that is off is expected to be in no client.
-    on: bool,
-    /// The checks to come, by topic and name, shown as waiting.
-    planned: Vec<(Topic, String)>,
-    checks: Vec<Check>,
-    /// `None` while the checks run.
-    report: Option<String>,
-}
-
-/// What went wrong, for its window.
-#[derive(Clone)]
-struct Failure {
-    /// "PhotoCraft couldn't turn on".
-    title: String,
-    /// Why, and what is free when the fix is another port.
-    text: String,
-    /// The app it is about, for Diagnose.
-    app: Option<String>,
-    /// The fix, as the window's main button: its words, and the port it moves the app to.
-    fix: Option<(String, u16)>,
-}
-
-impl Failure {
-    /// For an app that couldn't turn on because something has its port: says so, and offers a
-    /// free one.
-    fn offer_free_port(&mut self, id: &str) {
-        let config = Config::load();
-        let Some(app) = Hub::load().app(id) else { return };
-        if let Some(conflict) = hub::port_conflict(&config, id, app.port).filter(|conflict| conflict.contains("already")) {
-            let free = hub::free_port(&config, None);
-            let why = lang::any(conflict.trim_end_matches('.'));
-            self.text = tr!("{why}, so its server can't start there. Port {free} is free.", why = why, free = free);
-            self.fix = Some((tr!("Use port {port} and turn on", port = free), free));
-        }
-    }
-}
-
-/// Uninstalling, as its window shows it.
-#[derive(Clone)]
-struct Uninstalling {
-    /// How many apps it turns off.
-    apps: usize,
-    /// The parts it has to do, and the one under way.
-    stages: Vec<uninstall::Stage>,
-    stage: Option<uninstall::Stage>,
-    /// What was done, step by step, once it is over.
-    done: Vec<(uninstall::Stage, String, Result<(), String>)>,
-    /// What is left to do by hand.
-    left_over: Option<String>,
-    finished: bool,
-}
-
-/// An AI client the hub can register apps with, for the chips at the top.
-#[derive(Clone)]
-struct ClientRow {
-    id: &'static str,
-    name: &'static str,
-    found: bool,
-    enabled: bool,
-    needs_restart: bool,
-    /// Its settings file, with the home folder as `~`: where turning it on writes.
-    file: String,
-}
-
-/// How the status line starts: a tick for what is done, a dot for a problem, or for news that is
-/// neither.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Tone {
-    Done,
-    Problem,
-    Plain,
-}
-
-/// Where the status line's link leads.
-#[derive(Clone)]
-enum Link {
-    /// An app's diagnosis.
-    Diagnose(String),
-    /// Back to the window that said what went wrong.
-    Error,
-}
-
-/// What the last action did, in the status line until the next one: a sentence for what happened,
-/// one for what to do next, and a link when there is a problem.
-#[derive(Clone)]
-struct Note {
-    tone: Tone,
-    text: String,
-    next: String,
-    link: Option<(String, Link)>,
-}
-
-impl Note {
-    fn done(text: impl Into<String>, next: impl Into<String>) -> Note {
-        Note { tone: Tone::Done, text: text.into(), next: next.into(), link: None }
-    }
-
-    fn plain(text: impl Into<String>, next: impl Into<String>) -> Note {
-        Note { tone: Tone::Plain, ..Note::done(text, next) }
-    }
-
-    fn problem(text: impl Into<String>, link: &str, to: Link) -> Note {
-        Note { tone: Tone::Problem, text: text.into(), next: String::new(), link: Some((link.to_string(), to)) }
-    }
-}
-
-/// What the worker is doing.
-#[derive(Clone)]
-struct Busy {
-    /// For the status line: "Turning on PhotoCraft…".
-    text: String,
-    /// For the app's row, next to a spinner: "Turning on…".
-    doing: String,
-    /// The app it works on, whose row waits meanwhile.
-    app: Option<String>,
-    /// How far along an action on several apps is: this one of so many.
-    step: Option<(usize, usize)>,
-}
-
-#[derive(Default)]
-struct Shared {
-    rows: Vec<Row>,
-    /// Whether the apps have been looked for: until then the panel says it is looking.
-    loaded: bool,
-    clients: Vec<ClientRow>,
-    /// What the last action did.
-    note: Option<Note>,
-    /// What the worker is doing right now. The row it works on waits, and so do the buttons that
-    /// act on every app.
-    busy: Option<Busy>,
-    checks: HashMap<String, CheckResult>,
-    diagnosis: Option<DiagnosisView>,
-    /// What went wrong, for its window. The last such stays, for the status line's link back to it.
-    failure: Option<Failure>,
-    last_failure: Option<Failure>,
-    /// Uninstalling, once it has begun: the panel then only says how far along it is, and closes.
-    uninstalling: Option<Uninstalling>,
-    /// A newer Craft MCP Hub on GitHub, once the check has found one.
-    newer: Option<Newer>,
-    /// The folders the hub also looks in for apps, as the settings have them.
-    app_folders: Vec<String>,
-}
-
-// ---------------------------------------------------------------- worker
-
 // ---------------------------------------------------------------- window
-
-/// The custom-app window: the tool, and the names filled in from it.
-#[derive(Default)]
-struct CustomForm {
-    cli: String,
-    id: String,
-    name: String,
-    like: String,
-    settings: String,
-    /// More options are unfolded.
-    more: bool,
-    /// Whether the tool has an `mcp` command; `None` while that is being found out.
-    recognized: Arc<Mutex<Option<bool>>>,
-}
-
-impl CustomForm {
-    /// Takes the tool at `path`, names the app after it, and finds out in the background whether
-    /// the hub can run it.
-    fn choose(&mut self, path: &std::path::Path) {
-        self.cli = path.to_string_lossy().into_owned();
-        let stem = path.file_stem().map(|stem| stem.to_string_lossy().to_lowercase()).unwrap_or_default();
-        self.id = stem.trim_end_matches("-cli").replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "-");
-        self.name = self.id.split('-').filter(|word| !word.is_empty()).map(sentence).collect::<Vec<_>>().join(" ");
-        let recognized = Arc::new(Mutex::new(None));
-        self.recognized = recognized.clone();
-        let cli = vec![self.cli.clone()];
-        thread::spawn(move || *lock(&recognized) = Some(profiles::has_mcp(&cli)));
-    }
-
-    /// Asks for the tool with the system's own file dialog.
-    fn pick(&mut self) {
-        if let Some(file) = rfd::FileDialog::new().set_title(tr!("The app's command-line tool")).pick_file() {
-            self.choose(&file);
-        }
-    }
-}
-
-/// The window for choosing the files an app's engine may use.
-struct RootEdit {
-    id: String,
-    name: String,
-    folders: Vec<String>,
-    /// Any file, rather than only the folders.
-    any: bool,
-    /// Whether the engine takes more than one folder.
-    several: bool,
-    /// Whether the engine saves into one folder only.
-    single_save: bool,
-    /// Whether any file is every drive: the engine has no file access at all without folders.
-    every_drive: bool,
-    /// For an engine that saves into one folder only: that folder. With folders, the first of them
-    /// unless it is one of them.
-    save: String,
-    /// Whether the app is on, so it restarts to apply the change.
-    running: bool,
-}
-
-impl RootEdit {
-    /// Adds a folder, or puts it in place of the one folder an engine can have.
-    fn add(&mut self, folder: String) {
-        if !self.several {
-            self.folders.clear();
-        }
-        if !self.folders.contains(&folder) {
-            self.folders.push(folder);
-        }
-        self.any = false;
-    }
-
-    /// The folder it saves into, for an engine that saves into one folder only and is given one.
-    fn saving(&self) -> Option<&str> {
-        if !self.single_save {
-            return None;
-        }
-        if self.any {
-            return self.every_drive.then_some(self.save.as_str());
-        }
-        self.folders.iter().find(|folder| **folder == self.save).or(self.folders.first()).map(String::as_str)
-    }
-}
 
 struct Panel {
     shared: Arc<Mutex<Shared>>,

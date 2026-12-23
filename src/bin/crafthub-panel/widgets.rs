@@ -175,23 +175,6 @@ pub(super) fn dot(ui: &mut Ui, color: Color32, ring: bool) {
     }
 }
 
-/// A path with the home folder written `~`, and cut at the front, where it matters least, when it
-/// is longer than `max` characters.
-pub(super) fn home_as_tilde(path: &std::path::Path) -> String {
-    let home = paths::home_dir();
-    let text = match path.strip_prefix(&home) {
-        Ok(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
-        Err(_) => path.display().to_string(),
-    };
-    const MAX: usize = 54;
-    let count = text.chars().count();
-    if count <= MAX {
-        return text;
-    }
-    let tail: String = text.chars().skip(count - (MAX - 1)).collect();
-    format!("…{tail}")
-}
-
 /// A label that takes what its text needs, up to `max_width`, and is cut with an ellipsis beyond.
 pub(super) fn label_up_to(ui: &mut Ui, max_width: f32, text: RichText) -> egui::Response {
     ui.scope(|ui| {
@@ -698,12 +681,6 @@ pub(super) fn window_field(ui: &mut Ui, label: &str, value: &mut String, mono: b
         field
     })
     .inner
-}
-
-/// A sentence from a message that may start in lower case.
-pub(super) fn sentence(text: &str) -> String {
-    let mut chars = text.chars();
-    chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
 }
 
 /// The outline of a rounded box in dashes.
