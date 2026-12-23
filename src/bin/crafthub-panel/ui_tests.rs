@@ -28,6 +28,8 @@ struct Driver {
     cursor: egui::CursorIcon,
     /// The web pages it opened.
     opened: Vec<String>,
+    /// How long it can wait to be drawn again, when nothing happens.
+    waits: std::time::Duration,
 }
 
 impl Driver {
@@ -42,8 +44,17 @@ impl Driver {
         style_panel(&ctx, Some("light"));
         let (mut panel, jobs) = Panel::with(&ctx, Some(scene));
         change(&mut panel);
-        let mut driver =
-            Driver { ctx, panel, jobs, size: vec2(width, height), nodes: Vec::new(), copied: None, cursor: egui::CursorIcon::Default, opened: Vec::new() };
+        let mut driver = Driver {
+            ctx,
+            panel,
+            jobs,
+            size: vec2(width, height),
+            nodes: Vec::new(),
+            copied: None,
+            cursor: egui::CursorIcon::Default,
+            opened: Vec::new(),
+            waits: std::time::Duration::MAX,
+        };
         driver.settle();
         driver
     }
@@ -77,6 +88,7 @@ impl Driver {
         let panel = &mut self.panel;
         let output = self.ctx.run(input, |ctx| panel.draw(ctx));
         self.cursor = output.platform_output.cursor_icon;
+        self.waits = output.viewport_output.values().map(|viewport| viewport.repaint_delay).min().unwrap_or(std::time::Duration::MAX);
         for command in output.platform_output.commands {
             match command {
                 egui::OutputCommand::CopyText(text) => self.copied = Some(text),
@@ -1049,6 +1061,27 @@ fn where_to_look_for_apps_saves_the_folders_left_in_it() {
 
 /// Everything that can be clicked looks like it: over each enabled button, link and clickable
 /// text in sight, the pointer is a hand. In the panel, and in each window and menu.
+/// What turns while something is under way is drawn again about twenty times a second: at the
+/// screen's full rate it would keep the processor busy for nothing.
+#[test]
+fn what_turns_leaves_the_processor_alone() {
+    let mut scenes = Vec::new();
+    for scene in ["first-run-looking", "feedback-working", "diagnose-checking", "uninstall-working"] {
+        scenes.push((scene, Driver::new(scene, 1000.0, 800.0)));
+    }
+    let looking = |panel: &mut Panel| {
+        if let Some(Window::Custom(form)) = &mut panel.window {
+            form.recognized = Default::default();
+        }
+    };
+    scenes.push(("custom-chosen, looking at the file", Driver::with("custom-chosen", 1000.0, 800.0, looking)));
+    for (scene, mut panel) in scenes {
+        panel.frames(20);
+        let millis = panel.waits.as_millis();
+        assert!((25..=60).contains(&millis), "{scene} waits {millis} ms");
+    }
+}
+
 /// Folders can be dropped on the two windows that list them; a file isn't one, and a folder already
 /// there isn't added twice.
 #[test]

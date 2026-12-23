@@ -169,14 +169,6 @@ pub fn paint_check(painter: &egui::Painter, center: Pos2, width: f32, color: Col
     painter.add(egui::Shape::line(points, Stroke::new(1.4_f32, color)));
 }
 
-pub fn paint_spinner(ui: &Ui, center: Pos2, radius: f32, width: f32) {
-    ui.ctx().request_repaint();
-    ui.painter().circle_stroke(center, radius, Stroke::new(width, th().line_hover));
-    let start = ui.input(|input| input.time) as f32 * std::f32::consts::TAU * 0.8;
-    let arc = (0..=16).map(|step| start + step as f32 / 16.0 * 1.7).map(|angle| center + radius * vec2(angle.cos(), angle.sin())).collect();
-    ui.painter().add(egui::Shape::line(arc, Stroke::new(width, th().jade_text)));
-}
-
 /// A status dot: filled, or a ring for what is off.
 pub fn dot(ui: &mut Ui, color: Color32, ring: bool) {
     let (rect, _) = ui.allocate_exact_size(vec2(10.0, 14.0), Sense::hover());
@@ -301,7 +293,7 @@ pub fn modal_head(ui: &mut Ui, badge: Option<Badge>, title: &str, about: &str, c
             match badge {
                 Badge::Working => {
                     ui.painter().circle_filled(center, 20.0, th().raised);
-                    paint_spinner(ui, center, 9.0, 2.0);
+                    paint_turning(ui, center, 9.0, th().jade_text);
                 }
                 Badge::Good => {
                     ui.painter().circle_filled(center, 20.0, th().wash);
@@ -386,7 +378,7 @@ pub fn paint_mark(ui: &Ui, center: Pos2, mark: LineMark) {
         LineMark::Skipped => {
             painter.line_segment([center - vec2(4.5, 0.0), center + vec2(4.5, 0.0)], Stroke::new(1.6_f32, th().caption));
         }
-        LineMark::Current => paint_spinner(ui, center, 5.5, 1.6),
+        LineMark::Current => paint_turning(ui, center, 5.5, th().jade_text),
         LineMark::Waiting => {
             painter.circle_stroke(center, 3.5, Stroke::new(1.3_f32, th().caption));
         }
@@ -680,7 +672,7 @@ pub fn chosen_file(ui: &mut Ui, cli: &str, recognized: Option<bool>) -> bool {
                     }
                     None => {
                         ui.painter().circle_filled(center, 15.0, th().raised);
-                        paint_spinner(ui, center, 6.5, 1.6);
+                        paint_turning(ui, center, 6.5, th().jade_text);
                     }
                 }
                 let change = Flat::new(tr!("Change…"), Look::Raised).compact();
@@ -838,7 +830,8 @@ pub fn paint_text(ui: &Ui, at: Pos2, text: &str, size: f32, color: Color32, widt
     rect
 }
 
-/// A small arc that turns: something under way.
+/// A small arc that turns: something under way. Drawn again twenty times a second, which looks
+/// smooth and costs little.
 pub fn paint_turning(ui: &Ui, center: Pos2, radius: f32, color: Color32) {
     let time = ui.input(|input| input.time);
     let start = (time * 4.0) as f32;
