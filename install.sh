@@ -70,8 +70,8 @@ if [ -x "$BIN_DIR/crafthub" ]; then
   updating=yes
 fi
 mkdir -p "$BIN_DIR"
-# In full: it may have been given from this folder.
-BIN_DIR=$(cd "$BIN_DIR" >/dev/null && pwd)
+# In full: it may have been given from this folder (not from one in CDPATH, where cd looks first).
+BIN_DIR=$(CDPATH='' cd -- "$BIN_DIR" >/dev/null && pwd)
 # Copied beside the ones there first: a full disk stops it here, with those still in place.
 for bin in crafthub crafthub-panel; do
   if [ -f "$tmp/$bin" ]; then
