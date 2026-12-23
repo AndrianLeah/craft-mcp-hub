@@ -5,8 +5,7 @@ use crafthub::clients::Snapshot;
 use crafthub::config::{self, Config};
 use crafthub::control::{self, Occupant};
 use crafthub::hub::{self, AddOptions, App, Hub, Origin, StateKind};
-use crafthub::server::{self, ServerSpec};
-use crafthub::{catalog, clients, doctor, guide, linuxapp, logger, macapp, paths, shim, uninstall, update_check};
+use crafthub::{catalog, clients, doctor, guide, linuxapp, macapp, paths, shim, uninstall, update_check};
 use serde_json::json;
 use std::process::ExitCode;
 
@@ -239,7 +238,7 @@ fn main() -> ExitCode {
         Command::UpdateCheck => update_check_now(),
         Command::InstallApp { link } => install_app(link.as_deref()),
         Command::Connect { id } => return ExitCode::from(shim::run(&id) as u8),
-        Command::Serve { id } => return ExitCode::from(serve(&id) as u8),
+        Command::Serve { id } => return ExitCode::from(hub::serve(&id) as u8),
     };
     if ok {
         ExitCode::SUCCESS
@@ -790,59 +789,4 @@ fn panel() -> bool {
             false
         }
     }
-}
-
-fn serve(id: &str) -> i32 {
-    let log = logger::Logger::new(id);
-    // The tool is the app's, for its live server too.
-    let base = hub::live_base(id).unwrap_or_else(|| id.to_string());
-    // A tool the hub fetched that has gone missing is fetched again before anything starts. One that
-    // is only out of date is updated by the server in the background (`update` below).
-    if Hub::load().app(&base).is_some_and(|app| !app.installed() && app.fetchable) {
-        match hub::update_tool(&base) {
-            Ok(_) => log.write("Fetched the engine's program"),
-            Err(why) => log.write(&format!("Could not fetch the engine's program: {why}")),
-        }
-    }
-    let hub = Hub::load();
-    let Some(app) = hub.app(id) else {
-        log.write(&format!("`{id}` is not an app the hub knows"));
-        return 2;
-    };
-    let Some(engine) = app.engine_command() else {
-        log.write(&format!("{} is not installed: its command-line tool was not found", app.name));
-        return 2;
-    };
-    let live = app.live.as_ref().map(|live| server::LiveSpec {
-        base: live.base.clone(),
-        name: hub.app(&live.base).map_or_else(|| app.name.clone(), |base| base.name),
-        control: live.control,
-        open: app.desktop_command().unwrap_or_default(),
-        cache: hub::live_cache_file(&live.base),
-        open_timeout: std::time::Duration::from_secs(60),
-        window: live.window.clone(),
-    });
-    // The windowless server tells sessions how to bring the work into the open app, once the app's
-    // live server is set up.
-    let note: Option<server::Note> = app.can_go_live().then(|| {
-        let (id, name) = (app.id.clone(), app.name.clone());
-        let note: server::Note = std::sync::Arc::new(move || hub::live_note(&id, &name));
-        note
-    });
-    let update: server::ToolUpdate = std::sync::Arc::new(move || hub::update_tool(&base));
-    server::run(ServerSpec {
-        app: app.id.clone(),
-        port: app.port,
-        engine,
-        roots: app.given_roots(),
-        library_tools: app.profile.library && app.live.is_none(),
-        recent: app.recent_files(),
-        update: Some(update),
-        update_timing: Default::default(),
-        idle_stop: app.idle_stop,
-        quiet_stop: app.quiet_stop,
-        live,
-        env: app.control_env(),
-        note,
-    })
 }

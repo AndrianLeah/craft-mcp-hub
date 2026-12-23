@@ -16,11 +16,13 @@ mod actions;
 mod folders;
 mod live;
 mod ports;
+mod serve;
 mod state;
 pub use actions::*;
 pub use folders::*;
 pub use live::*;
 pub use ports::*;
+pub use serve::serve;
 pub use state::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -533,7 +535,7 @@ mod tests {
     }
 
     /// An app with its built-in profile, kept to these folders (`None`: none chosen).
-    fn app_with(id: &str, roots: Option<Vec<String>>) -> App {
+    pub(super) fn app_with(id: &str, roots: Option<Vec<String>>) -> App {
         App {
             id: id.into(),
             name: id.into(),
@@ -710,7 +712,7 @@ custom = true
     }
 
     /// FigCraft's live server, as the hub resolves it, with its desktop app at `/apps/figcraft`.
-    fn figcraft_live(roots: Option<Vec<String>>) -> App {
+    pub(super) fn figcraft_live(roots: Option<Vec<String>>) -> App {
         let base = app_with("figcraft", roots);
         App {
             id: "figcraft-live".into(),
