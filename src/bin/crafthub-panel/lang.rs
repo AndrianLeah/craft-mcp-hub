@@ -334,15 +334,23 @@ mod tests {
     /// The panel's own text, `tr!` by `tr!`, from every file of the panel as it is on disk, so a
     /// file split off later is in too.
     fn panel_texts() -> Vec<String> {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let folder = root.join("src/bin/crafthub-panel");
-        let files: Vec<_> = fs::read_dir(folder).expect("the panel's folder").flatten().map(|entry| entry.path()).collect();
+        let mut folders = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bin/crafthub-panel")];
+        let mut files = Vec::new();
+        while let Some(folder) = folders.pop() {
+            for path in fs::read_dir(&folder).expect("a folder of the panel's").flatten().map(|entry| entry.path()) {
+                if path.is_dir() {
+                    folders.push(path);
+                } else {
+                    files.push(path);
+                }
+            }
+        }
         let sources: Vec<String> = files
             .iter()
             .filter(|path| path.extension().is_some_and(|ext| ext == "rs") && !path.ends_with("ui_tests.rs") && !path.ends_with("tests.rs"))
             .map(|path| fs::read_to_string(path).expect("a source file"))
             .collect();
-        assert!(sources.len() >= 10, "the panel's files: {files:?}");
+        assert!(sources.len() >= 20, "the panel's files: {files:?}");
         let mut texts = Vec::new();
         // Each `tr!` as a whole word, not the end of `include_str!`.
         let pieces = sources.iter().flat_map(|source| {

@@ -10,6 +10,7 @@ use crate::shared::{Busy, ClientRow};
 use crate::text::{apps, home_as_tilde};
 use crate::theme::{self, th};
 use crate::widgets::{galley, menu_heading, menu_item, paint_more, paint_turning, popup, words, Flat, Look};
+use crate::windows::Window;
 use crafthub::sync::lock;
 use crafthub::uninstall;
 use eframe::egui::{self, pos2, vec2, Align, Color32, CornerRadius, FontId, Layout, Margin, Rect, Sense, Ui, UiBuilder};
@@ -246,7 +247,7 @@ impl Panel {
             ui.separator();
             let note = tr!("a fork or your own build");
             if menu_item(ui, &tr!("Add a custom app…"), th().text, Some(&note), !working && loaded).clicked() {
-                self.custom = Some(CustomForm::default());
+                self.window = Some(Window::Custom(CustomForm::default()));
             }
             let note = tr!("for portable apps, or apps installed somewhere else");
             if menu_item(ui, &tr!("Where to look for apps…"), th().text, Some(&note), !working && loaded).clicked() {
@@ -284,7 +285,7 @@ impl Panel {
             ui.separator();
             let note = tr!("shows what it will do and asks first");
             if menu_item(ui, &tr!("Uninstall…"), th().red_text, Some(&note), !working).clicked() {
-                self.uninstall = Some((uninstall::summary(), uninstall::plan()));
+                self.window = Some(Window::Uninstall(uninstall::summary(), uninstall::plan()));
             }
             ui.separator();
             ui.horizontal(|ui| {

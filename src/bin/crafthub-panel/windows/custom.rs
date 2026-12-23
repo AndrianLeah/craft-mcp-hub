@@ -1,0 +1,100 @@
+//! Adding a custom app: a fork or a build of one's own.
+
+use crate::app::Panel;
+use crate::forms::CustomForm;
+use crate::jobs::Job;
+use crate::theme::th;
+use crate::widgets::{chosen_file, drop_zone, fold, modal, modal_head, window_button, window_field, Look, WINDOW_WIDTH};
+use crafthub::hub::{valid_id, AddOptions};
+use crafthub::sync::lock;
+use eframe::egui::{self, Align, Layout, Margin, RichText};
+
+impl Panel {
+    /// Add a custom app: its command-line tool, dropped or chosen, then its names, filled in from
+    /// the file. How to start it is folded away under More options.
+    pub fn custom_window(&self, ctx: &egui::Context, form: &mut CustomForm, busy: bool) -> bool {
+        // A file dropped on the window is the app's command-line tool.
+        if let Some(dropped) = ctx.input(|input| input.raw.dropped_files.first().and_then(|file| file.path.clone())) {
+            form.choose(&dropped);
+        }
+        let hovering = ctx.input(|input| !input.raw.hovered_files.is_empty());
+        let recognized = *lock(&form.recognized);
+        let (mut close, mut add) = (false, false);
+        let shown = modal(ctx, "custom", WINDOW_WIDTH, |ui| {
+            close |= modal_head(ui, None, &tr!("Add a custom app"), &tr!("A fork or your own build of an ArtCraft app."), true);
+            if form.cli.is_empty() {
+                if drop_zone(ui, hovering) {
+                    form.pick();
+                }
+                ui.add(
+                    egui::Label::new(RichText::new(tr!("It's the file whose name ends in -cli, next to the app's main program.")).size(12.5).color(th().muted))
+                        .wrap(),
+                );
+            } else {
+                if chosen_file(ui, &form.cli, recognized) {
+                    form.pick();
+                }
+                // Its names: side by side, or one over the other in a narrow window.
+                let hint = tr!("lowercase letters, numbers and dashes");
+                let hint_color = if form.id.is_empty() || valid_id(&form.id) { th().caption } else { th().red_text };
+                if ui.available_width() < 440.0 {
+                    window_field(ui, &tr!("Name"), &mut form.name, false, None);
+                    window_field(ui, &tr!("Name the assistants see"), &mut form.id, true, Some((&hint, hint_color)));
+                } else {
+                    ui.columns(2, |columns| {
+                        window_field(&mut columns[0], &tr!("Name"), &mut form.name, false, None);
+                        window_field(&mut columns[1], &tr!("Name the assistants see"), &mut form.id, true, Some((&hint, hint_color)));
+                    });
+                }
+                if fold(ui, form.more, &tr!("More options"), &tr!("how to start it, where it lists recent libraries")) {
+                    form.more = !form.more;
+                }
+                if form.more {
+                    egui::Grid::new("more-options").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                        ui.label(RichText::new(tr!("Start it like")).color(th().text));
+                        egui::ComboBox::from_id_salt("like")
+                            .width(260.0)
+                            .selected_text(if form.like.is_empty() { tr!("work it out from its --help") } else { form.like.clone() })
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut form.like, String::new(), tr!("work it out from its --help"));
+                                for (known, _) in crafthub::profiles::verified() {
+                                    ui.selectable_value(&mut form.like, known.to_string(), known);
+                                }
+                            });
+                        ui.end_row();
+                        ui.label(RichText::new(tr!("Settings folder")).color(th().text));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut form.settings)
+                                .hint_text(tr!("where a photo app lists its recent libraries"))
+                                .background_color(th().surface)
+                                .margin(Margin::symmetric(12, 9))
+                                .desired_width(260.0),
+                        );
+                        ui.end_row();
+                    });
+                }
+            }
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let ready = !form.cli.is_empty() && valid_id(&form.id) && recognized != Some(false);
+                    add = ui.add_enabled(!busy && ready, window_button(tr!("Add and turn on"), Look::Primary)).clicked();
+                    close |= ui.add(window_button(tr!("Cancel"), Look::Raised)).clicked();
+                });
+            });
+        });
+        if add {
+            let text = |s: &str| (!s.trim().is_empty()).then(|| s.trim().to_string());
+            let options = AddOptions {
+                cli: text(&form.cli.replace('"', "")),
+                desktop: None,
+                name: text(&form.name),
+                like: text(&form.like),
+                port: None,
+                settings: text(&form.settings).into_iter().collect(),
+            };
+            self.send(Job::AddCustom { id: form.id.trim().to_string(), options });
+        }
+        !(add || close || shown.should_close())
+    }
+}

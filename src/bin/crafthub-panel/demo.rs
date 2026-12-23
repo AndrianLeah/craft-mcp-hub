@@ -21,6 +21,7 @@ use crate::app::{Panel, Tab};
 use crate::forms::{CustomForm, RootEdit};
 use crate::shared::{Busy, CheckResult, ClientRow, DiagnosisView, Failure, Link, Note, Row, Shared, Uninstalling};
 use crate::text::home_as_tilde;
+use crate::windows::Window;
 use crate::{lang, model};
 use crafthub::config::{AppConfig, Config, LiveConfig};
 use crafthub::control::Status;
@@ -28,8 +29,9 @@ use crafthub::doctor::{Check, Fix, Mark, Topic};
 use crafthub::hub::{self, AppState, Hub, StateKind};
 use crafthub::profiles::Start;
 use crafthub::sync::lock;
+use crafthub::uninstall;
 use crafthub::update_check::{self, Newer};
-use crafthub::{catalog, clients, uninstall};
+use crafthub::{catalog, clients};
 use eframe::egui;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -688,7 +690,7 @@ pub fn arrange(panel: &mut Panel, ctx: &egui::Context, scene: &str) {
         }
         "clients-more" | "clients-none" | "clients-hidden" => ctx.memory_mut(|memory| memory.open_popup(egui::Id::new("add an assistant"))),
         "files" => {
-            panel.root_edit = Some(RootEdit {
+            panel.window = Some(Window::Files(RootEdit {
                 id: "photocraft".to_string(),
                 name: "PhotoCraft".to_string(),
                 folders: vec!["C:\\Users\\Public\\Pictures".to_string(), "D:\\Photos\\Edits".to_string()],
@@ -698,10 +700,10 @@ pub fn arrange(panel: &mut Panel, ctx: &egui::Context, scene: &str) {
                 every_drive: true,
                 save: "D:\\Photos\\Edits".to_string(),
                 running: true,
-            })
+            }))
         }
         "files-any" => {
-            panel.root_edit = Some(RootEdit {
+            panel.window = Some(Window::Files(RootEdit {
                 id: "photocraft".to_string(),
                 name: "PhotoCraft".to_string(),
                 folders: Vec::new(),
@@ -711,7 +713,7 @@ pub fn arrange(panel: &mut Panel, ctx: &egui::Context, scene: &str) {
                 every_drive: true,
                 save: "C:\\".to_string(),
                 running: true,
-            })
+            }))
         }
         "app-folders" => {
             let folders = vec!["D:\\Portable\\ArtCraft".to_string(), "E:\\Apps".to_string()];
@@ -719,23 +721,23 @@ pub fn arrange(panel: &mut Panel, ctx: &egui::Context, scene: &str) {
             panel.open_app_folders();
         }
         "app-folders-none" => panel.open_app_folders(),
-        "custom-start" => panel.custom = Some(CustomForm::default()),
+        "custom-start" => panel.window = Some(Window::Custom(CustomForm::default())),
         "custom-chosen" => {
-            panel.custom = Some(CustomForm {
+            panel.window = Some(Window::Custom(CustomForm {
                 cli: "C:\\Tools\\Chromaforge\\chromaforge-cli.exe".to_string(),
                 id: "chromaforge".to_string(),
                 name: "Chromaforge".to_string(),
                 recognized: Arc::new(Mutex::new(Some(true))),
                 ..CustomForm::default()
-            })
+            }))
         }
         "uninstall-confirm" => {
             let summary = uninstall::Summary { apps: 4, clients: vec!["Claude Code", "Claude Desktop", "Codex"], programs: true, data: true };
-            panel.uninstall = Some((summary, Vec::new()));
+            panel.window = Some(Window::Uninstall(summary, Vec::new()));
         }
         "uninstall-nothing" => {
             let summary = uninstall::Summary { apps: 0, clients: Vec::new(), programs: false, data: false };
-            panel.uninstall = Some((summary, Vec::new()));
+            panel.window = Some(Window::Uninstall(summary, Vec::new()));
         }
         _ => {}
     }

@@ -13,6 +13,7 @@ use crate::widgets::{
     caption, cell, checklist, galley, label_up_to, link, menu_item, more_menu, paint_check, paint_fold, paint_more, paint_text, paint_turning, words, Flat,
     Look, BODY_SIZE, SMALL_SIZE,
 };
+use crate::windows::Window;
 use crafthub::hub::{self, App, AppState, Origin, StateKind};
 use crafthub::paths;
 use eframe::egui::{self, pos2, vec2, Align, Color32, CornerRadius, FontId, Layout, Margin, Rect, RichText, Sense, Stroke, StrokeKind, Ui};
@@ -513,7 +514,7 @@ impl Panel {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.add_enabled(!busy, Flat::new(tr!("Change…"), Look::Plain).small()).clicked() {
-                    self.root_edit = Some(RootEdit {
+                    self.window = Some(Window::Files(RootEdit {
                         id: app.id.clone(),
                         name: app.name.clone(),
                         any: files.any(),
@@ -523,7 +524,7 @@ impl Panel {
                         save: files.save.clone().unwrap_or_else(paths::home_drive),
                         folders: files.folders,
                         running: state.is_on(),
-                    });
+                    }));
                 }
             });
         } else {

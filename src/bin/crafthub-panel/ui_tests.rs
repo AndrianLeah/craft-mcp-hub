@@ -6,6 +6,7 @@
 use crate::app::{Panel, Tab};
 use crate::jobs::Job;
 use crate::widgets::style_panel;
+use crate::windows::Window;
 use crate::{lang, model};
 use crafthub::sync::lock;
 use crafthub::update_check;
@@ -916,7 +917,7 @@ fn change_opens_the_folders_window_for_its_app() {
         panel.click_after(Role::Button, "Change…", "PhotoCraft");
         assert_eq!(panel.dialog().as_deref(), Some("files"), "at {width}");
         assert!(panel.has(Role::Label, "Files PhotoCraft may use"));
-        assert_eq!(panel.panel.root_edit.as_ref().map(|edit| edit.id.as_str()), Some("photocraft"));
+        assert!(matches!(&panel.panel.window, Some(Window::Files(edit)) if edit.id == "photocraft"), "at {width}");
     }
 }
 

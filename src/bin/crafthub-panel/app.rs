@@ -1,17 +1,17 @@
 //! The panel itself: what it keeps from one frame to the next, and how a frame is put together.
 
-use crate::forms::{CustomForm, RootEdit};
 use crate::jobs::Job;
 use crate::model;
 use crate::shared::Shared;
 use crate::theme::{self, th};
 use crate::widgets::style_panel;
+use crate::windows::Window;
 use crate::worker::worker;
 use crate::{demo, lang};
 use crafthub::config::Config;
 use crafthub::hub::StateKind;
 use crafthub::sync::lock;
-use crafthub::{uninstall, update_check};
+use crafthub::update_check;
 use eframe::egui::{self, Margin};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -50,14 +50,8 @@ pub struct Panel {
     pub theme: Option<String>,
     /// Port fields being edited, by app: what is typed so far.
     pub ports: HashMap<String, String>,
-    pub custom: Option<CustomForm>,
-    /// The file-folder window: app id, app name, the folder being typed.
-    pub root_edit: Option<RootEdit>,
-    /// The window of the folders the hub also looks in for apps: the folders as they are being
-    /// edited.
-    pub app_folders_edit: Option<Vec<String>>,
-    /// The uninstall confirmation: what uninstalling would do, in short and in full.
-    pub uninstall: Option<(uninstall::Summary, Vec<String>)>,
+    /// The window opened over the panel.
+    pub window: Option<Window>,
     /// The diagnosis shows its full report.
     pub show_report: bool,
     /// The languages there are, as the language menu last found them.
@@ -137,10 +131,7 @@ impl Panel {
             note_seen: None,
             theme,
             ports: HashMap::new(),
-            custom: None,
-            root_edit: None,
-            app_folders_edit: None,
-            uninstall: None,
+            window: None,
             show_report: false,
             languages: lang::available(),
             newer_dismissed: false,
