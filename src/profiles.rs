@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::OnceLock;
+use std::thread;
 use std::time::Duration;
 
 const BUILTIN: &str = include_str!("../assets/profiles.toml");
@@ -179,24 +180,32 @@ pub fn reserved_ports() -> Vec<u16> {
 /// one that hangs): it couldn't run as an engine, and a profile made from nothing would be kept.
 pub fn probe(cli: &[String]) -> Result<Profile, String> {
     let program = cli.first().ok_or("no program to start")?;
-    let general = help(cli, &["--help"]).text;
+    let general = help(cli, &["--help"], HELP_WITHIN).text;
     if !lists_mcp(&general) {
         let name = Path::new(program).file_name().map_or_else(|| program.clone(), |name| name.to_string_lossy().into_owned());
         return Err(format!("{name}'s help lists no `mcp` command, so it can't run as an MCP engine. Is it the app's command-line tool?"));
     }
-    Ok(from_help(&format!("{general}\n{}", help(cli, &["mcp", "--help"]).text)))
+    Ok(from_help(&format!("{general}\n{}", help(cli, &["mcp", "--help"], HELP_WITHIN).text)))
 }
 
-/// Asks a tool for its help. It is only asked what it can do, so it isn't waited for as an engine is.
-fn help(cli: &[String], ask: &[&str]) -> proc::Output {
+/// How long a tool has to say its help when a person asked for it. It is only asked what it can do,
+/// so it isn't waited for as an engine is.
+const HELP_WITHIN: Duration = Duration::from_secs(20);
+
+/// How long it has when it is asked for [`agent_link`]. An app's server asks before it listens on
+/// its port, and a chat waits 20 seconds for that.
+const AGENT_LINK_WITHIN: Duration = Duration::from_secs(12);
+
+/// Asks a tool for its help.
+fn help(cli: &[String], ask: &[&str], within: Duration) -> proc::Output {
     let Some((program, prefix)) = cli.split_first() else { return proc::Output::default() };
     let args: Vec<&str> = prefix.iter().map(String::as_str).chain(ask.iter().copied()).collect();
-    proc::run_for(Path::new(program), &args, Duration::from_secs(20))
+    proc::run_for(Path::new(program), &args, within)
 }
 
 /// Whether a tool has an `mcp` command, which the hub needs to run it: its help lists one.
 pub fn has_mcp(cli: &[String]) -> bool {
-    lists_mcp(&help(cli, &["--help"]).text)
+    lists_mcp(&help(cli, &["--help"], HELP_WITHIN).text)
 }
 
 fn lists_mcp(help: &str) -> bool {
@@ -223,14 +232,13 @@ pub fn agent_link(cli: &[String]) -> bool {
         return known;
     }
     // Some tools (LightCraft, MaterialCraft) refuse `mcp --help` and describe `mcp` in their help.
-    let mcp = help(cli, &["mcp", "--help"]);
-    let answer = if names_agent_link(&mcp.text) {
-        Some(true)
-    } else {
-        let general = help(cli, &["--help"]);
-        let linked = names_agent_link(&general.text);
-        (linked || mcp.ok || general.ok).then_some(linked)
-    };
+    // Both are asked at once, so that one that hangs is waited for once.
+    let (mcp, general) = thread::scope(|scope| {
+        let general = scope.spawn(|| help(cli, &["--help"], AGENT_LINK_WITHIN));
+        (help(cli, &["mcp", "--help"], AGENT_LINK_WITHIN), general.join().expect("a tool is asked without panicking"))
+    });
+    let linked = names_agent_link(&mcp.text) || names_agent_link(&general.text);
+    let answer = (linked || mcp.ok || general.ok).then_some(linked);
     match stamp_of(program) {
         Some(stamp) => help_cache::put(&crate::paths::tool_help_file(), &cli.join(" "), stamp, answer),
         None => answer.unwrap_or(false),

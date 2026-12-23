@@ -22,6 +22,7 @@ pub const ALL: &[Test] = &[
     ("library_open_restarts_the_engine_on_the_library", library_open_restarts_the_engine_on_the_library),
     ("the_engine_gets_the_folders_it_may_use", the_engine_gets_the_folders_it_may_use),
     ("a_tool_with_the_agent_link_stays_windowless", a_tool_with_the_agent_link_stays_windowless),
+    ("a_tool_that_hangs_on_its_help_is_started_as_before", a_tool_that_hangs_on_its_help_is_started_as_before),
     ("a_live_server_with_the_agent_link_works_in_the_window", a_live_server_with_the_agent_link_works_in_the_window),
     ("a_live_server_opens_the_app_only_for_work", a_live_server_opens_the_app_only_for_work),
     ("a_live_engine_started_without_a_window_starts_again_in_it", a_live_engine_started_without_a_window_starts_again_in_it),
@@ -709,6 +710,21 @@ fn a_tool_with_the_agent_link_stays_windowless() {
     hub.add_app_like("fake", "gridcraft");
     let checked = hub.run(&["check", "fake"]);
     assert!(checked.contains("OK"), "{checked}");
+    assert_eq!(hub.engine_args(), ["mcp", "--headless"]);
+}
+
+/// The server asks the tool for its help before it listens on its port: it must stop waiting, and go
+/// by what the tool said before, well before those who started it give up on it.
+fn a_tool_that_hangs_on_its_help_is_started_as_before() {
+    let hub = TestHub::new("a_tool_that_hangs_on_its_help_is_started_as_before");
+    use_test_client(&hub);
+    hub.tools_have_the_agent_link();
+    hub.add_app_like("fake", "gridcraft");
+    hub.run(&["on", "fake"]);
+    hub.run(&["off", "fake"]);
+    hub.tools_hang_on_their_help();
+    hub.run(&["on", "fake"]);
+    assert_eq!(hub.engine_starts().len(), 2);
     assert_eq!(hub.engine_args(), ["mcp", "--headless"]);
 }
 

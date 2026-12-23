@@ -286,6 +286,18 @@ impl TestHub {
         fs::write(self.record.with_extension("agent-link"), "").expect("the stand-in engine can be given the agent link");
     }
 
+    /// Has the stand-in tool hang when it is asked for its help from now on, and what the hub knows
+    /// of its help be a day old, so that it is asked again.
+    pub fn tools_hang_on_their_help(&self) {
+        fs::write(self.record.with_extension("silent-help"), "").expect("the stand-in engine can be told not to answer");
+        let file = self.home.join("tool-help.json");
+        let mut known: Value = serde_json::from_str(&fs::read_to_string(&file).expect("its help was read before")).expect("the hub keeps JSON");
+        for answer in known.as_object_mut().expect("an answer for each tool").values_mut() {
+            answer["checked"] = json!(answer["checked"].as_u64().expect("when it was read") - 25 * 60 * 60);
+        }
+        fs::write(&file, known.to_string()).expect("what the hub knows can be made older");
+    }
+
     /// Adds the stand-in engine as an app started like FigCraft whose tool has the agent link, with
     /// a copy of the stand-in under a short name of its own as its desktop app (the hub tells
     /// whether the app runs by its program's name), and gives its live server a free port. The
