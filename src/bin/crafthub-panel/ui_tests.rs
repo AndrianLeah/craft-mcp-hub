@@ -1099,15 +1099,20 @@ fn what_waits_is_no_place_for_the_keyboard() {
 /// done. Anything else can be asked for again.
 #[test]
 fn the_window_stays_open_until_the_hub_is_uninstalled() {
-    let closing = |scene: Scene| {
+    let closing = |scene: Scene, job: Option<Job>| {
         let mut panel = Driver::new(scene, 1000.0, 900.0);
+        if let Some(job) = job {
+            lock(&panel.panel.shared).ask(job);
+        }
         let mut input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, panel.size)), ..Default::default() };
         input.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
         let asked = panel.ctx.clone().run(input, |ctx| panel.panel.draw(ctx)).viewport_output.remove(&egui::ViewportId::ROOT).expect("the window").commands;
         !asked.contains(&egui::ViewportCommand::CancelClose)
     };
-    assert!(!closing(Scene::UninstallWorking));
-    assert!(closing(Scene::UninstallDone) && closing(Scene::UninstallConfirm) && closing(Scene::FeedbackWorking));
+    assert!(!closing(Scene::UninstallWorking, Some(Job::Uninstall)));
+    assert!(closing(Scene::UninstallDone, None) && closing(Scene::UninstallConfirm, None) && closing(Scene::Main, Some(Job::CheckAll)));
+    // A picture of it, or a worker that isn't there: nothing is at it, and waiting would be for ever.
+    assert!(closing(Scene::UninstallWorking, None));
 }
 
 /// The language menu follows the folder people put languages in, and says which file has a mistake

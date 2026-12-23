@@ -288,7 +288,7 @@ impl Panel {
         self.windows(ctx, &now);
         focus_ring(ctx);
         // Uninstalling can't be taken up again where it stopped: the window waits for its end.
-        let uninstalling = lock(&self.shared).uninstalling.as_ref().is_some_and(|uninstalling| !uninstalling.finished);
+        let uninstalling = lock(&self.shared).asked.contains(&Job::Uninstall);
         if uninstalling && ctx.input(|input| input.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
