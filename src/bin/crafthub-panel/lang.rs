@@ -565,44 +565,13 @@ mod tests {
 
     /// What the hub says that isn't one string in its code: put together from parts, or changed by
     /// the panel before it is shown.
-    const PUT_TOGETHER: &[&str] = &[
-        "the hub server of {app}",
-        "used by the server of {app}",
-        "the desktop app of {live} (its control port)",
-        "Server pid {pid} · engine {engine}",
-        "1 minute",
-        "1 second",
-        "{n} seconds",
-        "{n} minutes",
-        "{n} hours",
-        "{n} days",
-        "Delete {folder} once this window is closed, and take it out of your PATH (Settings, then \"Edit environment variables for your account\").",
-        "Delete {programs} once this window is closed, and take {folder} out of your PATH if nothing else there needs it (Settings, then \"Edit environment variables for your account\").",
-    ];
+    const PUT_TOGETHER: &[&str] = &["the hub server of {app}", "the desktop app of {live} (its control port)"];
 
     /// The strings of a source file, every one, and what is between two of them. Not its tests'.
     fn strings(source: &str) -> Vec<String> {
         let source = source.replace("\r\n", "\n");
         let source = source.split("\n#[cfg(test)]\nmod tests {").next().unwrap_or_default();
         source.match_indices('"').filter_map(|(at, _)| string_at(&source[at..])).map(|(text, _)| text).collect()
-    }
-
-    /// What the panel shows of an app's state is its tip: a sentence, or what its server is. The
-    /// rest of a state is for the command line, which speaks English.
-    fn tips() -> Vec<String> {
-        let states = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/hub/state.rs")).expect("the apps' states");
-        let is_tip = |text: &String| (text.ends_with('.') || text.starts_with("Server pid")) && text.contains(' ') && !text.contains('\n');
-        strings(&states).into_iter().filter(is_tip).collect()
-    }
-
-    /// The checks of a diagnosis, by name and by what they find.
-    fn checks() -> Vec<String> {
-        let doctor = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/doctor.rs")).expect("the diagnosis");
-        let doctor = doctor.replace("\r\n", "\n");
-        let (_, found) = doctor.split_once("impl fmt::Display for Found {").expect("what the checks find");
-        let names = doctor.split(".listed(").skip(1).flat_map(|call| strings(call.split(')').next().unwrap_or_default()));
-        let found = strings(found.split("\n}\n").next().unwrap_or_default());
-        found.into_iter().chain(names).filter(|text| text.starts_with(|c: char| c.is_alphabetic())).collect()
     }
 
     /// A text with its words to fill in left without a name: the file names them, the code may not.
@@ -614,7 +583,7 @@ mod tests {
     /// nothing, and a sentence reworded in the hub would turn English without a word.
     #[test]
     fn italian_has_no_text_that_nothing_says() {
-        let hub = sources("src", &["bin", "tests.rs", "state.rs"]).iter().flat_map(|source| strings(source)).chain(tips()).collect::<Vec<_>>();
+        let hub = sources("src", &["bin", "tests.rs", "state.rs"]).iter().flat_map(|source| strings(source)).collect::<Vec<_>>();
         // The panel translates each line by itself.
         let hub = hub.iter().flat_map(|text| text.split('\n')).map(str::to_string);
         let put_together = PUT_TOGETHER.iter().map(|text| text.to_string());
@@ -625,17 +594,6 @@ mod tests {
         let mut dead: Vec<&String> = file.text.keys().filter(|english| !said.contains(&unnamed(english))).collect();
         dead.sort();
         assert!(dead.is_empty(), "nothing says these texts of assets/lang/it.toml:\n{}", dead.iter().map(|text| text.as_str()).collect::<Vec<_>>().join("\n"));
-    }
-
-    /// The hub's texts are matched by their words: these are the ones a person meets every day.
-    #[test]
-    fn italian_has_the_states_and_the_checks_of_the_hub() {
-        let known: Vec<String> = italian().text.keys().map(|english| unnamed(english)).chain(PUT_TOGETHER.iter().map(|text| unnamed(text))).collect();
-        let hub: Vec<String> = tips().into_iter().chain(checks()).map(|text| unnamed(&text)).collect();
-        assert!(hub.len() > 40, "{}", hub.len());
-        // The tip put together with its engines, which `PUT_TOGETHER` has.
-        let missing: Vec<&String> = hub.iter().filter(|text| !known.contains(text) && !text.starts_with("Server pid {} · engine")).collect();
-        assert!(missing.is_empty(), "assets/lang/it.toml doesn't have:\n{}", missing.iter().map(|text| text.as_str()).collect::<Vec<_>>().join("\n"));
     }
 
     /// A language's own forms: the one a number takes, whichever text; the many's where it has none.

@@ -8,13 +8,13 @@ use crafthub::control::{CheckError, CheckOk};
 use crafthub::doctor::{self, Check, Diagnosis};
 use crafthub::hub::{self, AddOptions, App, Hub};
 use crafthub::sync::lock;
-use crafthub::uninstall::{self, Stage};
+use crafthub::uninstall::{self, LeftOver, Stage, Undone};
 use crafthub::{catalog, discover};
 use std::process::Command;
 use std::sync::Mutex;
 
 /// What was done of a part of uninstalling: the step, and why it couldn't be done.
-pub type Removed = (Stage, String, Result<(), String>);
+pub type Removed = (Stage, String, Result<(), Undone>);
 
 pub trait Actions {
     /// Finds out how the apps and the assistants are now.
@@ -45,7 +45,7 @@ pub trait Actions {
     /// Finds out what uninstalling would do.
     fn removal(&self) -> Removal;
     /// Returns what was done, and what is left to do by hand.
-    fn uninstall(&self, progress: &mut dyn FnMut(Stage)) -> (Vec<Removed>, Option<String>);
+    fn uninstall(&self, progress: &mut dyn FnMut(Stage)) -> (Vec<Removed>, Option<LeftOver>);
 }
 
 /// The hub on this computer.
@@ -139,10 +139,10 @@ impl Actions for ThisHub {
 
     fn removal(&self) -> Removal {
         let apps = Hub::load().apps();
-        Removal { summary: uninstall::summary(&apps), steps: uninstall::plan(&apps) }
+        Removal { summary: uninstall::summary(&apps), steps: uninstall::steps(&apps) }
     }
 
-    fn uninstall(&self, progress: &mut dyn FnMut(Stage)) -> (Vec<Removed>, Option<String>) {
+    fn uninstall(&self, progress: &mut dyn FnMut(Stage)) -> (Vec<Removed>, Option<LeftOver>) {
         let uninstalled = uninstall::run(progress);
         (uninstalled.done, uninstalled.left_over)
     }

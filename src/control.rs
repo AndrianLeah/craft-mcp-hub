@@ -41,8 +41,10 @@ pub enum Stranger {
     Silent,
     /// The system, which lets no program use it.
     System,
-    /// Something that isn't a hub server we can talk to; the text says what.
-    Program(String),
+    /// A hub server started from another hub folder, which doesn't take this one's token.
+    OtherHub,
+    /// Something that isn't a hub server.
+    Program,
 }
 
 impl fmt::Display for Stranger {
@@ -51,7 +53,8 @@ impl fmt::Display for Stranger {
             Stranger::App(app) => write!(f, "the hub server of {app}"),
             Stranger::Silent => f.write_str("a program that does not answer"),
             Stranger::System => f.write_str("the system, which keeps it for itself"),
-            Stranger::Program(what) => f.write_str(what),
+            Stranger::OtherHub => f.write_str("a hub server started from another hub folder (its token differs)"),
+            Stranger::Program => f.write_str("another program"),
         }
     }
 }
@@ -241,7 +244,6 @@ fn occupant_within(app: &str, port: u16, wait: Duration) -> Occupant {
 /// What is on the port, if anything: a hub server's status, or what else it is, as far as it says
 /// within `wait`.
 fn on_port(port: u16, wait: Duration) -> Option<Result<Box<Status>, Stranger>> {
-    let program = |what: &str| Some(Err(Stranger::Program(what.to_string())));
     // Another status check may have been holding the port for an instant, or a server may just be
     // stopping: look twice before deciding that something else owns it.
     for look in 0..2 {
@@ -257,15 +259,15 @@ fn on_port(port: u16, wait: Duration) -> Option<Result<Box<Status>, Stranger>> {
         }
         let Some(mut conn) = Conn::open(port, Duration::from_millis(700)) else { continue };
         let answer = match conn.exchange("hub-status", HubMethod::Status.as_str(), None, wait) {
-            Ok(answer) if protocol::is_denied(&answer) => return program("a hub server started from another hub folder (its token differs)"),
+            Ok(answer) if protocol::is_denied(&answer) => return Some(Err(Stranger::OtherHub)),
             Ok(answer) => answer,
             Err(Unanswered::Closed) => continue,
             Err(Unanswered::Silence) => break,
-            Err(Unanswered::Gibberish) => return program("another program"),
+            Err(Unanswered::Gibberish) => return Some(Err(Stranger::Program)),
         };
         return match answer.get("result").cloned().and_then(|result| serde_json::from_value::<Status>(result).ok()) {
             Some(status) if !status.app.is_empty() => Some(Ok(Box::new(status))),
-            _ => program("another program"),
+            _ => Some(Err(Stranger::Program)),
         };
     }
     Some(Err(Stranger::Silent))
@@ -526,7 +528,7 @@ mod tests {
         let used = |by: Stranger| CheckError::PortUsed { port: 7802, by }.to_string();
         assert_eq!(CheckError::NotRunning { port: 7801 }.to_string(), "no server is running on port 7801");
         assert_eq!(used(Stranger::App("wordcraft".into())), "port 7802 is used by the hub server of wordcraft");
-        assert_eq!(used(Stranger::Program("another program".into())), "port 7802 is used by another program");
+        assert_eq!(used(Stranger::Program), "port 7802 is used by another program");
         assert_eq!(Stranger::Silent.to_string(), "a program that does not answer");
         assert_eq!(CheckError::Unreachable { port: 7802 }.to_string(), "the program on port 7802 does not answer");
         assert_eq!(CheckError::NoAnswer { to: "tools/list".into() }.to_string(), "no answer to tools/list");

@@ -41,8 +41,8 @@ pub struct DiagnosisView {
     pub name: String,
     /// Whether the app is on: one that is off is expected to be in no client.
     pub on: bool,
-    /// The checks to come, by topic and name, shown as waiting.
-    pub planned: Vec<(Topic, String)>,
+    /// What the checks to come are about, shown as waiting.
+    pub planned: Vec<Topic>,
     pub checks: Vec<Check>,
     /// `None` while the checks run.
     pub report: Option<String>,
@@ -67,7 +67,7 @@ pub struct Failure {
 #[derive(Clone)]
 pub struct Removal {
     pub summary: uninstall::Summary,
-    pub steps: Vec<String>,
+    pub steps: Vec<uninstall::Step>,
 }
 
 /// Uninstalling, as its window shows it.
@@ -81,7 +81,7 @@ pub struct Uninstalling {
     /// What was done, step by step, once it is over.
     pub done: Vec<Removed>,
     /// What is left to do by hand.
-    pub left_over: Option<String>,
+    pub left_over: Option<uninstall::LeftOver>,
     pub finished: bool,
 }
 

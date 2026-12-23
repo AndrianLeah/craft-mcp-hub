@@ -5,29 +5,17 @@ use crate::actions::Actions;
 use crate::jobs::{Doing, Job};
 use crate::shared::{Busy, CheckResult, ClientRow, Failure, Link, Note, Row, Shared, PATIENCE};
 use crate::text::{and_list, apps, from_home, home_as_tilde};
-use crate::{lang, model};
+use crate::{model, words};
 use crafthub::clients::{self, Snapshot};
 use crafthub::config::Config;
-use crafthub::control::CheckError;
 use crafthub::hub::{self, AddOptions, App, Hub, PortConflict, StateKind};
 use crafthub::sync::lock;
-use crafthub::uninstall::Stage;
+use crafthub::uninstall::{Stage, Undone};
 use eframe::egui;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-
-/// A failed check in a few words, for the row. The whole answer goes in its tooltip.
-pub fn short_failure(why: &CheckError, took: Duration) -> String {
-    match why {
-        CheckError::NoAnswer { .. } | CheckError::Unreachable { .. } => tr!("no answer in {seconds} s", seconds = took.as_secs().max(1)),
-        CheckError::NotRunning { .. } => tr!("not running"),
-        CheckError::PortUsed { port, .. } => tr!("port {port} is taken", port = port),
-        CheckError::TokenRefused => tr!("refused the hub's token"),
-        CheckError::Failed(why) => why.clone(),
-    }
-}
 
 impl Failure {
     /// What went wrong with a job: what is said of it, and why.
@@ -43,7 +31,8 @@ impl Failure {
         let Some(app) = Hub::load().app(id) else { return };
         if let Some(conflict) = hub::port_conflict(&config, id, app.port).filter(|conflict| !matches!(conflict, PortConflict::Reserved(_))) {
             let free = hub::free_port(&config, None);
-            let why = lang::any(conflict.to_string().trim_end_matches('.'));
+            let why = words::port_conflict(&conflict);
+            let why = why.trim_end_matches('.');
             self.text = tr!("{why}, so its server can't start there. Port {free} is free.", why = why, free = free);
             self.fix = Some((tr!("Use port {port} and turn on", port = free), free));
         }
@@ -142,7 +131,7 @@ fn broke(job: &Job, shared: &Mutex<Shared>, panic: &(dyn std::any::Any + Send)) 
     if let Some(uninstalling) = state.uninstalling.as_mut().filter(|_| *job == Job::Uninstall) {
         // Its window says it.
         let stage = uninstalling.stage.take().unwrap_or(Stage::Apps);
-        uninstalling.done.push((stage, String::new(), Err(why)));
+        uninstalling.done.push((stage, String::new(), Err(Undone::Other(why))));
         uninstalling.finished = true;
         return;
     }
@@ -355,7 +344,7 @@ impl Work<'_> {
                 }
                 Err(why) => {
                     failing.push(id.clone());
-                    CheckResult { ok: false, short: short_failure(&why, started.elapsed()), text: why.to_string(), at: Instant::now() }
+                    CheckResult { ok: false, short: words::check_in_short(&why, started.elapsed()), text: words::check_error(&why), at: Instant::now() }
                 }
             };
             lock(self.shared).checks.insert(id.clone(), result);
@@ -484,9 +473,10 @@ mod tests {
     use crate::shared::{DiagnosisView, Removal, Tone};
     use crate::testing::Folder;
     use crafthub::config::Theme;
-    use crafthub::control::CheckOk;
+    use crafthub::control::{CheckError, CheckOk};
     use crafthub::doctor::{Check, Diagnosis};
     use crafthub::paths;
+    use crafthub::uninstall::LeftOver;
     use std::sync::mpsc;
 
     /// Runs `check` in a test program of its own on a hub of its own, where no AI client is enabled:
@@ -599,7 +589,7 @@ mod tests {
             let _ = self.does("removal".into());
             demo::shared(Scene::UninstallConfirm).removal.unwrap()
         }
-        fn uninstall(&self, progress: &mut dyn FnMut(Stage)) -> (Vec<Removed>, Option<String>) {
+        fn uninstall(&self, progress: &mut dyn FnMut(Stage)) -> (Vec<Removed>, Option<LeftOver>) {
             progress(Stage::Programs);
             let _ = self.does("uninstall".into());
             (Vec::new(), None)
@@ -842,7 +832,7 @@ mod tests {
         let hub = PretendHub { breaks: vec!["uninstall"], ..Default::default() };
         let left = worked(&hub, uninstalling(), &jobs).uninstalling.expect("its window");
         assert!(left.finished && left.stage.is_none());
-        assert_eq!(left.done, [(Stage::Programs, String::new(), Err("a fault in uninstall".to_string()))]);
+        assert_eq!(left.done, [(Stage::Programs, String::new(), Err(Undone::Other("a fault in uninstall".to_string())))]);
     }
 
     #[test]

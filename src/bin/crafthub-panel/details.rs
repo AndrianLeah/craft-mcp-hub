@@ -4,7 +4,6 @@
 use crate::app::{Now, Panel, Tab};
 use crate::forms::RootEdit;
 use crate::jobs::Job;
-use crate::lang;
 use crate::model::{self, chat_groups, ChatGroup, Overview};
 use crate::shared::{ClientRow, Note, Row};
 use crate::text::{bytes, figures_in_words, since};
@@ -14,6 +13,7 @@ use crate::widgets::{
     Look, Menu, Popup, BODY_SIZE, SMALL_SIZE,
 };
 use crate::windows::Window;
+use crate::{lang, words};
 use crafthub::control::EngineState;
 use crafthub::hub::{self, App, AppState, Origin, StateKind};
 use crafthub::paths;
@@ -606,7 +606,7 @@ impl Panel {
             paint_turning(ui, rect.center(), 5.5, th().on);
         } else {
             let (word, color) = state_in_details(row);
-            ui.label(words(word, 13.0, color)).on_hover_text(lang::any(&row.state.tip()));
+            ui.label(words(word, 13.0, color)).on_hover_text(words::tip(&row.state));
         }
     }
 

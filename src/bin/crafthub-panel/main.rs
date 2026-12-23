@@ -47,6 +47,7 @@ mod text;
 mod theme;
 mod widgets;
 mod windows;
+mod words;
 mod worker;
 
 #[cfg(test)]

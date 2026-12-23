@@ -92,6 +92,6 @@ mod tests {
     fn a_port_something_uses_says_what_uses_it() {
         let used = |by: Stranger| PortConflict::Used { port: 7802, by }.to_string();
         assert_eq!(used(Stranger::App("wordcraft".into())), "Port 7802 is already used by the hub server of wordcraft.");
-        assert_eq!(used(Stranger::Program("another program".into())), "Port 7802 is already used by another program.");
+        assert_eq!(used(Stranger::Program), "Port 7802 is already used by another program.");
     }
 }
