@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **The way back to your settings from before the hub.** The copies kept before an AI client's settings file is changed were named by the second, so turning several apps on in a client left only a copy that already had some of them in it, and after a few more changes the file as it was before the hub was gone. Each copy now has a name of its own, several apps make one change, and the newest copy from before the hub is always kept. A file that can't be copied isn't changed.
+
 ## 1.2.2
 
 - **Windows keep their size.** *Add a custom app*, and the uninstall window when there is nothing to remove or once it is done, grew a little taller every moment after they opened, until they filled the panel's height, with their buttons adrift in the middle. They now stay as tall as what they show.

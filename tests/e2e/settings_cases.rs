@@ -23,6 +23,7 @@ pub const ALL: &[Test] = &[
     ("someone_elses_entry_is_replaced_once_with_a_copy_kept", someone_elses_entry_is_replaced_once_with_a_copy_kept),
     ("turning_off_leaves_someone_elses_entry_alone", turning_off_leaves_someone_elses_entry_alone),
     ("a_client_keeps_its_five_newest_copies", a_client_keeps_its_five_newest_copies),
+    ("enabling_a_client_keeps_its_file_from_before_the_hub", enabling_a_client_keeps_its_file_from_before_the_hub),
     ("a_toml_client_gets_a_table_of_its_own", a_toml_client_gets_a_table_of_its_own),
     ("removing_an_app_finishes_when_a_clients_file_cant_be_read", removing_an_app_finishes_when_a_clients_file_cant_be_read),
     ("ports_already_given_or_taken_are_refused", ports_already_given_or_taken_are_refused),
@@ -317,8 +318,7 @@ fn someone_elses_entry_is_replaced_once_with_a_copy_kept() {
     assert_eq!(fs::read_to_string(hub.home.join("backup").join(&copies[0])).unwrap(), original);
     hub.wait_for_server(port, "the server", |status| status["engine"]["state"] == "ready");
 
-    // A second later, so that a second copy would have a name of its own (they are named by the
-    // second), and a rewrite a new time.
+    // A moment later, so that a rewrite would have a new time.
     thread::sleep(Duration::from_millis(1100));
     let registered = fs::read(&client).unwrap();
     let written = fs::metadata(&client).and_then(|meta| meta.modified()).unwrap();
@@ -384,6 +384,34 @@ fn a_client_keeps_its_five_newest_copies() {
     for name in others {
         assert!(backup.join(name).exists(), "{name} was deleted");
     }
+}
+
+/// Enabling a client registers every app that is on with one change to its file: the one copy kept
+/// is the file from before the hub. Disabling it takes them all out again.
+fn enabling_a_client_keeps_its_file_from_before_the_hub() {
+    let hub = TestHub::new("enabling_a_client_keeps_its_file_from_before_the_hub");
+    let first = use_test_client(&hub);
+    let apps = ["one", "two", "three"];
+    for app in apps {
+        hub.add_app(app);
+    }
+    // On, as far as the clients go: registered in one, without starting their servers.
+    let entries: serde_json::Map<String, Value> =
+        apps.iter().map(|app| (app.to_string(), json!({ "command": arg(hub.program()), "args": ["connect", app] }))).collect();
+    fs::write(&first, json!({ "mcpServers": entries }).to_string()).unwrap();
+    let second = hub.user.join("second-client").join("mcp.json");
+    fs::create_dir_all(second.parent().unwrap()).unwrap();
+    let original = "{\n  \"mcpServers\": {\n    \"keep\": {\n      \"command\": \"npx\"\n    }\n  }\n}\n";
+    fs::write(&second, original).unwrap();
+
+    add_client(&hub, "second", &second, true);
+    assert_eq!(servers_in(&second).as_object().map(|servers| servers.len()), Some(4), "{}", servers_in(&second));
+    let copies = backups(&hub, "second");
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    assert_eq!(fs::read_to_string(hub.home.join("backup").join(&copies[0])).unwrap(), original);
+
+    hub.run(&["clients", "off", "second"]);
+    assert_eq!(fs::read_to_string(&second).unwrap(), original);
 }
 
 /// A client described as TOML, with its servers under a key of its own, gets one table per app,

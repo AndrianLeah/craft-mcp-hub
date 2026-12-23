@@ -23,6 +23,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+mod backup;
 mod formats;
 mod locations;
 use formats::*;
@@ -386,57 +387,80 @@ impl Client {
             }
         }
         let text = fs::read_to_string(&file).ok()?;
-        let servers = match self.kind {
-            Kind::ClaudeCode => json_servers(&text, "mcpServers")?,
-            Kind::Json { key, comments: false, .. } => json_servers(&text, key)?,
-            Kind::Json { key, comments: true, .. } => jsonc_servers(&text, key)?,
-            Kind::Toml { key } => toml_servers(&text, key)?,
-        };
+        let servers = self.servers_in(&text)?;
         cache.insert(file, (stamp, servers.clone()));
         Some(servers)
+    }
+
+    /// The servers in the text of its settings; `None` when it can't be parsed.
+    fn servers_in(&self, text: &str) -> Option<Map<String, Value>> {
+        match self.kind {
+            Kind::ClaudeCode => json_servers(text, "mcpServers"),
+            Kind::Json { key, comments: false, .. } => json_servers(text, key),
+            Kind::Json { key, comments: true, .. } => jsonc_servers(text, key),
+            Kind::Toml { key } => toml_servers(text, key),
+        }
     }
 
     fn registration(&self, app: &str) -> Option<Registration> {
         self.registered().map(|servers| registration(&servers, app))
     }
 
-    /// Registers the app's bridge in the client, replacing whatever was registered under its name.
-    pub fn register(&self, app: &str) -> Result<(), String> {
-        if self.registration(app) == Some(Registration::Ours) {
+    /// Registers the apps' bridges in the client, replacing whatever was registered under their
+    /// names: one change to its settings, whatever the number of apps.
+    pub fn register(&self, apps: &[&str]) -> Result<(), String> {
+        let servers = self.registered().unwrap_or_default();
+        let missing: Vec<&str> = apps.iter().copied().filter(|app| registration(&servers, app) != Registration::Ours).collect();
+        if missing.is_empty() {
             return Ok(());
         }
         let command = paths::hub_exe().to_string_lossy().into_owned();
-        match self.kind {
-            Kind::ClaudeCode => register_in_claude_code(app),
-            Kind::Json { key, entry, comments: false } => self.edit(|text| add_to_json(text, key, app, &command, entry)),
-            Kind::Json { key, entry, comments: true } => self.edit(|text| add_to_jsonc(text, key, app, &command, entry)),
-            Kind::Toml { key } => self.edit(|text| add_to_toml(text, key, app, &command)),
-        }
+        self.edit_each(&missing, register_in_claude_code, |text, app| match self.kind {
+            Kind::ClaudeCode => Ok(text.to_string()),
+            Kind::Json { key, entry, comments: false } => add_to_json(text, key, app, &command, entry),
+            Kind::Json { key, entry, comments: true } => add_to_jsonc(text, key, app, &command, entry),
+            Kind::Toml { key } => add_to_toml(text, key, app, &command),
+        })
     }
 
-    /// Removes the app from the client, if this hub registered it there. Someone else's server
-    /// under the same name is left alone.
-    pub fn unregister(&self, app: &str) -> Result<(), String> {
+    /// Removes the apps from the client, those this hub registered there, in one change to its
+    /// settings. Someone else's server under the same name is left alone.
+    pub fn unregister(&self, apps: &[&str]) -> Result<(), String> {
         let Some(servers) = self.registered() else {
-            return Err(format!("could not read {}: the {app} entry may still be in it", self.settings_file().display()));
+            let entries = if let [app] = apps { format!("the {app} entry") } else { "the hub's entries".to_string() };
+            return Err(format!("could not read {}: {entries} may still be in it", self.settings_file().display()));
         };
         // The hub's own entry, also when it names the hub where it was before it moved.
-        let ours = registration(&servers, app) == Registration::Ours || servers.get(app).is_some_and(|server| hub_entry_elsewhere(server, app));
-        if !ours {
+        let ours = |app: &str| registration(&servers, app) == Registration::Ours || servers.get(app).is_some_and(|server| hub_entry_elsewhere(server, app));
+        let ours: Vec<&str> = apps.iter().copied().filter(|app| ours(app)).collect();
+        if ours.is_empty() {
             return Ok(());
         }
-        match self.kind {
-            Kind::ClaudeCode => {
-                let removed = claude(&["mcp", "remove", "-s", "user", app])?;
-                if removed.ok {
-                    Ok(())
-                } else {
-                    Err(format!("Claude Code could not remove the server: {}", removed.text))
-                }
-            }
-            Kind::Json { key, comments: false, .. } => self.edit(|text| remove_from_json(text, key, app)),
-            Kind::Json { key, comments: true, .. } => self.edit(|text| remove_from_jsonc(text, key, app)),
-            Kind::Toml { key } => self.edit(|text| remove_from_toml(text, key, app)),
+        self.edit_each(&ours, remove_from_claude_code, |text, app| match self.kind {
+            Kind::ClaudeCode => Ok(text.to_string()),
+            Kind::Json { key, comments: false, .. } => remove_from_json(text, key, app),
+            Kind::Json { key, comments: true, .. } => remove_from_jsonc(text, key, app),
+            Kind::Toml { key } => remove_from_toml(text, key, app),
+        })
+    }
+
+    /// Makes the same change for each app: through its own program for Claude Code (`by_program`,
+    /// app by app), in one edit of the settings file for the others.
+    fn edit_each(
+        &self,
+        apps: &[&str],
+        by_program: impl Fn(&str) -> Result<(), String>,
+        change: impl Fn(&str, &str) -> Result<String, String>,
+    ) -> Result<(), String> {
+        if !matches!(self.kind, Kind::ClaudeCode) {
+            return self.edit(|text| apps.iter().try_fold(text.to_string(), |text, app| change(&text, app)));
+        }
+        let failures: Vec<String> =
+            apps.iter().filter_map(|app| by_program(app).err().map(|why| if apps.len() == 1 { why } else { format!("{app}: {why}") })).collect();
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(failures.join("\n"))
         }
     }
 
@@ -454,39 +478,21 @@ impl Client {
         if existing.as_deref() == Some(changed.as_str()) {
             return Ok(());
         }
-        if existing.is_some() {
-            self.backup(&file);
+        if let Some(text) = &existing {
+            self.back_up(&file, text)
+                .map_err(|e| format!("could not keep a copy of {} in {} ({e}), so it was left as it is.", file.display(), paths::backup_dir().display()))?;
         }
         files::write_atomic(&file, changed.as_bytes()).map_err(|e| format!("could not write {}: {e}", file.display()))
     }
 
-    /// Keeps a copy of the settings file as it was, and only the five newest copies.
-    fn backup(&self, file: &Path) {
+    /// Keeps a copy of the settings as they are, before they are changed.
+    fn back_up(&self, file: &Path, text: &str) -> std::io::Result<()> {
         let dir = paths::backup_dir();
-        if files::create_private_dir(&dir).is_err() {
-            return;
-        }
-        let prefix = format!("{}-", self.id);
         let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let _ = fs::copy(file, dir.join(format!("{prefix}{}-{name}", timefmt::file_stamp())));
-        let mut copies: Vec<PathBuf> = fs::read_dir(&dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.file_name().is_some_and(|n| backup_of(&n.to_string_lossy(), &prefix)))
-            .collect();
-        copies.sort();
-        for old in copies.iter().rev().skip(5) {
-            let _ = fs::remove_file(old);
-        }
+        backup::keep(&dir, self.id, &timefmt::file_stamp(), &name, text)?;
+        backup::prune(&dir, self.id, |copy| self.servers_in(copy).is_some_and(|servers| !servers.iter().any(|(app, server)| hub_entry_elsewhere(server, app))));
+        Ok(())
     }
-}
-
-/// Whether a file in the backup folder is one of a client's copies: its id, a dash, then the
-/// time it was made.
-fn backup_of(file: &str, prefix: &str) -> bool {
-    file.strip_prefix(prefix).is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
 }
 
 // ---------------------------------------------------------------- Claude Code
@@ -512,9 +518,9 @@ fn register_in_claude_code(app: &str) -> Result<(), String> {
         Some(Some(existing)) => {
             // Someone else's server under this name: kept in the backup folder, then replaced.
             let dir = paths::backup_dir();
-            let _ = files::create_private_dir(&dir);
             let copy = serde_json::to_string_pretty(&json!({ app: existing })).unwrap_or_default();
-            let _ = fs::write(dir.join(format!("{CLAUDE_CODE}-{}-{app}.json", timefmt::file_stamp())), copy);
+            backup::keep(&dir, CLAUDE_CODE, &timefmt::file_stamp(), &format!("{app}.json"), &copy)
+                .map_err(|e| format!("could not keep a copy of Claude Code's {app} server in {} ({e}), so it was left as it is.", dir.display()))?;
             claude(&["mcp", "remove", "-s", "user", app])?;
         }
         // The settings couldn't be read: remove blindly, a failure just means there was nothing.
@@ -527,6 +533,15 @@ fn register_in_claude_code(app: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!("Claude Code did not accept the server: {}", added.text))
+    }
+}
+
+fn remove_from_claude_code(app: &str) -> Result<(), String> {
+    let removed = claude(&["mcp", "remove", "-s", "user", app])?;
+    if removed.ok {
+        Ok(())
+    } else {
+        Err(format!("Claude Code could not remove the server: {}", removed.text))
     }
 }
 
@@ -740,15 +755,6 @@ mod tests {
         assert!(!hub_entry_elsewhere(&moved, "vectorcraft"));
         assert!(!hub_entry_elsewhere(&json!({ "command": "/usr/local/bin/figcraft-cli", "args": ["connect", "figcraft"] }), "figcraft"));
         assert!(!hub_entry_elsewhere(&json!({ "command": "/opt/old/crafthub", "args": ["serve", "figcraft"] }), "figcraft"));
-    }
-
-    #[test]
-    fn a_clients_backups_are_its_own_only() {
-        assert!(backup_of("claude-code-20261206-101500-figcraft.json", "claude-code-"));
-        assert!(backup_of("claude-20261206-101500-settings.json", "claude-"));
-        // A custom client called `claude` doesn't prune Claude Code's or Claude Desktop's copies.
-        assert!(!backup_of("claude-code-20261206-101500-figcraft.json", "claude-"));
-        assert!(!backup_of("claude-desktop-20261206-101500-claude_desktop_config.json", "claude-"));
     }
 
     #[test]

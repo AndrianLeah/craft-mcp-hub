@@ -293,7 +293,7 @@ pub fn turn_on(id: &str) -> Result<(), String> {
     if enabled.is_empty() {
         return Err(no_client_hint());
     }
-    let failures: Vec<String> = enabled.iter().filter_map(|client| client.register(id).err().map(|why| format!("{}: {why}", client.name))).collect();
+    let failures: Vec<String> = enabled.iter().filter_map(|client| client.register(&[id]).err().map(|why| format!("{}: {why}", client.name))).collect();
     if failures.len() == enabled.len() {
         return Err(failures.join("\n"));
     }
@@ -340,7 +340,8 @@ pub fn no_client_hint() -> String {
 pub fn turn_off(id: &str) -> Result<(), String> {
     let app = Hub::load().app(id).ok_or_else(|| unknown(id))?;
     // Every client the hub knows, not only the enabled ones: nothing of ours is left behind.
-    let failures: Vec<String> = clients::all().iter().filter_map(|client| client.unregister(id).err().map(|why| format!("{}: {why}", client.name))).collect();
+    let failures: Vec<String> =
+        clients::all().iter().filter_map(|client| client.unregister(&[id]).err().map(|why| format!("{}: {why}", client.name))).collect();
     if app.port != 0 {
         control::shutdown(app.port, id);
     }
@@ -366,12 +367,8 @@ pub fn enable_client(id: &str) -> Result<Vec<String>, String> {
         config.clients = Some(ids);
         config.save()?;
     }
-    let failures: Vec<String> = on.iter().filter_map(|app| client.register(app).err().map(|why| format!("{app}: {why}"))).collect();
-    if failures.is_empty() {
-        Ok(on)
-    } else {
-        Err(failures.join("\n"))
-    }
+    client.register(&on.iter().map(String::as_str).collect::<Vec<_>>())?;
+    Ok(on)
 }
 
 /// Stops registering apps with a client and takes ours out of it. Servers of apps that are then
@@ -381,7 +378,7 @@ pub fn disable_client(id: &str) -> Result<(), String> {
     let client = clients::get(id).ok_or_else(|| unknown_client(id))?;
     let hub = Hub::load();
     let apps = hub.apps();
-    let failures: Vec<String> = apps.iter().filter_map(|app| client.unregister(&app.id).err().map(|why| format!("{}: {why}", app.id))).collect();
+    let removed = client.unregister(&apps.iter().map(|app| app.id.as_str()).collect::<Vec<_>>());
     {
         let _lock = config::lock()?;
         let mut config = Config::load();
@@ -391,11 +388,7 @@ pub fn disable_client(id: &str) -> Result<(), String> {
     for app in apps.iter().filter(|app| app.port != 0 && !clients::registered_anywhere(&app.id)) {
         control::shutdown(app.port, &app.id);
     }
-    if failures.is_empty() {
-        Ok(())
-    } else {
-        Err(failures.join("\n"))
-    }
+    removed
 }
 
 /// How an AI client the hub doesn't know keeps its MCP servers.
