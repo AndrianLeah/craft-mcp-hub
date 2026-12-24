@@ -159,7 +159,9 @@ fn a_quiet_session_does_not_keep_the_engine_running() {
 fn requests_wake_a_quiet_engine_on_its_library() {
     let hub = TestHub::new("requests_wake_a_quiet_engine_on_its_library");
     let port = hub.add_app("fake");
-    hub.stop_quiet_engines_after(0.02);
+    // 3 seconds: the library must be opened, and the three requests below made, before the engine
+    // counts as quiet, also on a slow machine running every test at once.
+    hub.stop_quiet_engines_after(0.05);
     let library = library_at(hub.user.join("Photos").join("Spain"));
     let library = arg(&library).to_string();
 
