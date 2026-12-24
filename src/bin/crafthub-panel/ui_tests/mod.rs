@@ -5,6 +5,7 @@
 
 mod details;
 mod looks;
+mod octopus;
 mod overview;
 mod windows;
 
@@ -44,6 +45,8 @@ struct Driver {
     opened: Vec<String>,
     /// How long it can wait to be drawn again, when nothing happens.
     waits: std::time::Duration,
+    /// What was drawn in the last frame.
+    shapes: Vec<egui::epaint::ClippedShape>,
 }
 
 impl Driver {
@@ -68,6 +71,7 @@ impl Driver {
             cursor: egui::CursorIcon::Default,
             opened: Vec::new(),
             waits: std::time::Duration::MAX,
+            shapes: Vec::new(),
         };
         driver.settle();
         driver
@@ -102,6 +106,7 @@ impl Driver {
         let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)), ..input };
         let panel = &mut self.panel;
         let output = self.ctx.run(input, |ctx| panel.draw(ctx));
+        self.shapes = output.shapes;
         self.cursor = output.platform_output.cursor_icon;
         self.waits = output.viewport_output.values().map(|viewport| viewport.repaint_delay).min().unwrap_or(std::time::Duration::MAX);
         for command in output.platform_output.commands {

@@ -1,7 +1,7 @@
 //! The panel's colours, taken from the icon: jade, ivory and ink. Two themes: light (ivory print,
-//! ivory paper with ink type) and dark (ink print, the other way round). Either way the band at the
-//! top is the icon's jade, with ink type on it. The panel follows the system's theme until one is
-//! chosen in its ⋯ menu.
+//! ivory paper with ink type) and dark (ink print, the other way round). The band at the top is the
+//! sky over the octopus's sea: the icon's jade by day, with ink type on it, and a deep green by night,
+//! with ivory. The panel follows the system's theme until one is chosen in its ⋯ menu.
 //!
 //! Green means on, working or the thing to do; amber, that something needs the person; red, that
 //! something failed. The AI clients each have a colour of their own, kept away from those three.
@@ -15,13 +15,25 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub const JADE: Color32 = Color32::from_rgb(0x1B, 0xA5, 0x72);
 pub const IVORY: Color32 = Color32::from_rgb(0xEF, 0xE9, 0xDC);
 pub const INK: Color32 = Color32::from_rgb(0x0B, 0x0B, 0x0C);
-/// Softer ink, and a jade a shade deeper, for what sits on the band.
-pub const BAND_TEXT: Color32 = Color32::from_rgb(0x0A, 0x30, 0x22);
-pub const BAND_SOFT: Color32 = Color32::from_rgb(0x17, 0x94, 0x63);
-pub const BAND_SOFT_HOVER: Color32 = Color32::from_rgb(0x14, 0x86, 0x5A);
 
 /// The colours of one theme, by what they are for.
 pub struct Palette {
+    /// The band at the top, and what sits on it: the tabs and the quiet buttons, a shade apart.
+    pub sky: Color32,
+    pub sky_soft: Color32,
+    pub sky_soft_hover: Color32,
+    /// Words on the band, and its second lines.
+    pub on_sky: Color32,
+    pub on_sky_soft: Color32,
+    /// The dot of what needs the person, on the band.
+    pub sky_alert: Color32,
+    /// The band's main button, and the words on it.
+    pub go: Color32,
+    pub go_hover: Color32,
+    pub on_go: Color32,
+    /// The moon behind the octopus, and the strokes on the water.
+    pub moon: Color32,
+    pub foam: Color32,
     /// The window's paper.
     pub window: Color32,
     /// Cards, rows and fields: a shade from the paper.
@@ -71,6 +83,17 @@ pub struct Palette {
 }
 
 pub static LIGHT: Palette = Palette {
+    sky: JADE,
+    sky_soft: Color32::from_rgb(0x17, 0x94, 0x63),
+    sky_soft_hover: Color32::from_rgb(0x15, 0x8C, 0x5E),
+    on_sky: INK,
+    on_sky_soft: Color32::from_rgb(0x0A, 0x30, 0x22),
+    sky_alert: Color32::from_rgb(0xA3, 0x2F, 0x2A),
+    go: INK,
+    go_hover: Color32::from_rgb(0x22, 0x22, 0x24),
+    on_go: IVORY,
+    moon: Color32::from_rgb(0xCF, 0xE6, 0xD9),
+    foam: Color32::from_rgb(0xCD, 0xC4, 0xAF),
     window: IVORY,
     surface: Color32::from_rgb(0xE6, 0xDF, 0xD0),
     deep: Color32::from_rgb(0xF7, 0xF4, 0xEC),
@@ -105,6 +128,17 @@ pub static LIGHT: Palette = Palette {
 };
 
 pub static DARK: Palette = Palette {
+    sky: Color32::from_rgb(0x0C, 0x33, 0x25),
+    sky_soft: Color32::from_rgb(0x14, 0x46, 0x34),
+    sky_soft_hover: Color32::from_rgb(0x1A, 0x55, 0x40),
+    on_sky: IVORY,
+    on_sky_soft: Color32::from_rgb(0xA9, 0xC2, 0xB2),
+    sky_alert: Color32::from_rgb(0xE0, 0x7A, 0x73),
+    go: JADE,
+    go_hover: Color32::from_rgb(0x22, 0xB5, 0x7E),
+    on_go: INK,
+    moon: JADE,
+    foam: Color32::from_rgb(0x34, 0x32, 0x2D),
     window: Color32::from_rgb(0x12, 0x12, 0x11),
     surface: Color32::from_rgb(0x1C, 0x1B, 0x19),
     deep: Color32::from_rgb(0x0B, 0x0B, 0x0C),
@@ -264,11 +298,19 @@ mod tests {
             for (button, fill) in [("button", p.button), ("raised", p.raised)] {
                 assert!(contrast(p.text, fill) >= 4.5, "{theme}: words on a {button}");
             }
-        }
-        // The band is the same in both themes: ink and softer ink on jade, ink on the deeper jade.
-        for (word, colour, fill) in [("ink", INK, JADE), ("band text", BAND_TEXT, JADE), ("ink on a band button", INK, BAND_SOFT)] {
-            let ratio = contrast(colour, fill);
-            assert!(ratio >= 4.5, "{word} is {ratio:.2}:1");
+            for (word, colour, fill) in [
+                ("words on the band", p.on_sky, p.sky),
+                ("its second lines", p.on_sky_soft, p.sky),
+                ("words on its tabs and buttons", p.on_sky, p.sky_soft),
+                ("the same under the pointer", p.on_sky, p.sky_soft_hover),
+                ("words on its main button", p.on_go, p.go),
+                ("those under the pointer", p.on_go, p.go_hover),
+                ("the open tab", INK, IVORY),
+            ] {
+                let ratio = contrast(colour, fill);
+                assert!(ratio >= 4.5, "{theme}: {word} are {ratio:.2}:1");
+            }
+            assert!(contrast(p.moon, p.sky) >= 2.0, "{theme}: the moon shows on the sky");
         }
     }
 }

@@ -6,6 +6,9 @@
 //! It is drawn in the icon's colours, Ink & Jade: solid fills, no shadows or gradients, and egui's
 //! own fonts in their one weight, so strong text is ivory rather than heavier. Green means turning
 //! something on and nothing else; ivory confirms in a window; red is only for uninstalling.
+//!
+//! The icon's octopus is the hub: it comes out of the water under the band, and every chat is one of
+//! its arms, from the assistant that opened it to the app it uses.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
@@ -34,6 +37,7 @@ macro_rules! trn {
 
 mod actions;
 mod app;
+mod arms;
 mod band;
 mod demo;
 mod details;
@@ -41,11 +45,14 @@ mod forms;
 mod jobs;
 mod lang;
 mod model;
+mod motion;
 mod note;
+mod octopus;
 mod overview;
 mod shared;
 mod text;
 mod theme;
+mod water;
 mod widgets;
 mod windows;
 mod words;

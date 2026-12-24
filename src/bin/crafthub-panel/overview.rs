@@ -2,9 +2,11 @@
 //! apps nobody is using and those the computer doesn't have.
 
 use crate::app::{Now, Panel};
+use crate::arms::{self, Hold, Line, Sea};
 use crate::jobs::Job;
 use crate::lang;
 use crate::model::{self, Card, CardLine, CardState, Problem, Tint};
+use crate::octopus::{Fit, SCROLL_BAR};
 use crate::shared::{ClientRow, Note};
 use crate::theme::{self, th};
 use crate::widgets::{
@@ -13,12 +15,11 @@ use crate::widgets::{
 };
 use crafthub::sync::lock;
 use crafthub::update_check::{self, Newer};
-use eframe::egui::epaint::CubicBezierShape;
 use eframe::egui::{self, pos2, vec2, Align, Color32, CornerRadius, FontId, Layout, Margin, Pos2, Rect, Sense, Stroke, Ui, UiBuilder};
 
 /// How much room there is: the map needs some, below it the apps are a list.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Room {
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Room {
     Wide,
     Normal,
     Narrow,
@@ -26,7 +27,7 @@ enum Room {
 }
 
 impl Room {
-    fn of(width: f32) -> Room {
+    pub fn of(width: f32) -> Room {
         match width {
             w if w >= 1150.0 => Room::Wide,
             w if w >= 850.0 => Room::Normal,
@@ -36,10 +37,18 @@ impl Room {
     }
 }
 
+/// How wide the assistants and the apps are, on a map this wide.
+pub fn columns(room: Room, width: f32) -> (f32, f32) {
+    match room {
+        Room::Wide => (236.0, (width * 0.45).min(620.0)),
+        Room::Normal => (196.0, (width * 0.46).min(470.0)),
+        _ => (156.0, (width * 0.47).max(300.0)),
+    }
+}
+
 const CARD_HEIGHT: f32 = 60.0;
 const CARD_GAP: f32 = 8.0;
 const ASSISTANT_HEIGHT: f32 = 62.0;
-const HUB_SIZE: f32 = 60.0;
 
 /// The minutes of the last hour, two to a bar, as small bars in the app's colour.
 fn paint_activity(ui: &Ui, rect: Rect, minutes: &[u32], color: Color32) {
@@ -73,7 +82,7 @@ fn paint_line(ui: &Ui, at: Pos2, line: &CardLine, size: f32, room: f32) -> Rect 
 }
 
 impl Panel {
-    pub fn overview_tab(&mut self, ui: &mut Ui, now: &Now) {
+    pub fn overview_tab(&mut self, ui: &mut Ui, now: &Now, fit: &Fit) {
         let overview = &now.overview;
         if !now.loaded {
             in_the_middle(ui, 90.0, |ui| {
@@ -84,8 +93,8 @@ impl Panel {
             });
             return;
         }
-        let room = Room::of(ui.available_width());
-        if let Some(newer) = now.newer.as_ref().filter(|_| !self.newer_dismissed) {
+        let room = fit.room;
+        if let Some(newer) = now.newer.as_ref().filter(|_| !fit.map && !self.newer_dismissed) {
             self.update_notice(ui, newer);
             ui.add_space(12.0);
         }
@@ -112,6 +121,9 @@ impl Panel {
                 let width = ui.available_width();
                 let (rect, _) = ui.allocate_exact_size(vec2(width, CARD_HEIGHT), Sense::hover());
                 self.app_card(ui, card, rect, room, now);
+                if card.problem.is_some() && self.octopus.sees.is_none() {
+                    self.octopus.sees = Some(rect.center());
+                }
                 ui.add_space(CARD_GAP);
             }
             if overview.in_use.is_empty() {
@@ -143,15 +155,12 @@ impl Panel {
         }
     }
 
-    /// Who is using what: the assistants, the hub, the apps in use, one line per chat.
+    /// Who is using what: the assistants, the apps in use, and between them the octopus's arms, a pair
+    /// for each chat.
     fn map(&mut self, ui: &mut Ui, now: &Now, room: Room) {
         let overview = &now.overview;
         let width = ui.available_width();
-        let (assistant_width, app_width) = match room {
-            Room::Wide => (236.0, (width * 0.45).min(620.0)),
-            Room::Normal => (196.0, (width * 0.46).min(470.0)),
-            _ => (156.0, (width * 0.47).max(300.0)),
-        };
+        let (assistant_width, app_width) = columns(room, width);
         // The headings over the two sides.
         let (heads, _) = ui.allocate_exact_size(vec2(width, 16.0), Sense::hover());
         paint_caption(ui, heads.left_top(), &tr!("ASSISTANTS"));
@@ -166,73 +175,12 @@ impl Panel {
         let height = apps_height.max(assistants_height).max(3.0 * ASSISTANT_HEIGHT + 2.0 * 18.0 + 40.0);
         let (area, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
         let app_x = area.right() - app_width;
-        let hub_center = pos2(area.left() + assistant_width + (app_x - area.left() - assistant_width) / 2.0, area.top() + height / 2.0);
-        let assistants_top = area.top() + (height - (assistants_height - 40.0)) / 2.0 - 14.0;
-        let apps_top = area.top() + (height - apps_height) / 2.0;
+        // Both from the top, near the octopus: with many apps in use, the assistants stay in sight.
         let assistant_rect = |i: usize| {
-            Rect::from_min_size(pos2(area.left(), assistants_top + i as f32 * (ASSISTANT_HEIGHT + assistant_gap)), vec2(assistant_width, ASSISTANT_HEIGHT))
+            Rect::from_min_size(pos2(area.left(), area.top() + i as f32 * (ASSISTANT_HEIGHT + assistant_gap)), vec2(assistant_width, ASSISTANT_HEIGHT))
         };
-        let card_rect = |i: usize| Rect::from_min_size(pos2(app_x, apps_top + i as f32 * (CARD_HEIGHT + CARD_GAP)), vec2(app_width, CARD_HEIGHT));
-
-        // One line per chat, from its assistant into the hub and out to its app. Thick while it
-        // works, thin when idle, dashed when the app failed; those of the assistant under
-        // the pointer, or whose menu is open, stand out.
+        let card_rect = |i: usize| Rect::from_min_size(pos2(app_x, area.top() + i as f32 * (CARD_HEIGHT + CARD_GAP)), vec2(app_width, CARD_HEIGHT));
         let focus = self.focus.clone();
-        let strands: Vec<(usize, usize, &model::Chat)> = cards
-            .iter()
-            .enumerate()
-            .flat_map(|(c, card)| card.chats.iter().map(move |chat| (c, chat)))
-            .filter_map(|(c, chat)| shown.iter().position(|assistant| assistant.key() == chat.key()).map(|a| (a, c, chat)))
-            .collect();
-        let total = strands.len();
-        // How far apart lines run where they meet: closer when there are many, so they stay on
-        // the card they leave or reach, and behind the hub.
-        let spread = |count: usize, room: f32, most: f32| if count > 1 { (room / (count - 1) as f32).min(most) } else { 0.0 };
-        let at_hub = spread(total, HUB_SIZE - 20.0, 3.5);
-        for (k, (a, c, chat)) in strands.iter().enumerate() {
-            let mine: Vec<_> = strands.iter().filter(|(other, _, _)| other == a).collect();
-            let i = mine.iter().position(|(_, oc, och)| oc == c && std::ptr::eq(*och, *chat)).unwrap_or(0);
-            let from = assistant_rect(*a);
-            let start = pos2(from.right(), from.center().y + (i as f32 - (mine.len() as f32 - 1.0) / 2.0) * spread(mine.len(), ASSISTANT_HEIGHT - 24.0, 7.0));
-            let card = &cards[*c];
-            let j = card.chats.iter().position(|other| std::ptr::eq(other, *chat)).unwrap_or(0);
-            let to = card_rect(*c);
-            let end = pos2(to.left(), to.center().y + (j as f32 - (card.chats.len() as f32 - 1.0) / 2.0) * spread(card.chats.len(), CARD_HEIGHT - 24.0, 7.0));
-            let hub_y = hub_center.y + (k as f32 - (total as f32 - 1.0) / 2.0) * at_hub;
-            let (h1, h2) = (hub_center.x - HUB_SIZE / 2.0 + 6.0, hub_center.x + HUB_SIZE / 2.0 - 6.0);
-            let (b1, b2) = ((h1 - start.x) * 0.55, (end.x - h2) * 0.55);
-            let color = theme::client_color(chat.client);
-            let failed = card.state == CardState::Failed;
-            let (weight, alpha): (f32, f32) = if failed {
-                (1.6, 0.8)
-            } else if chat.working {
-                (3.0, 0.95)
-            } else {
-                (1.6, 0.5)
-            };
-            let dimmed = focus.as_ref().is_some_and(|focus| *focus != chat.key());
-            let stroke = Stroke::new(weight, color.gamma_multiply(if dimmed { 0.12 } else { alpha }));
-            for (p0, p1, p2, p3) in [
-                (start, pos2(start.x + b1, start.y), pos2(h1 - b1, hub_y), pos2(h1, hub_y)),
-                (pos2(h2, hub_y), pos2(h2 + b2, hub_y), pos2(end.x - b2, end.y), end),
-            ] {
-                let curve = CubicBezierShape::from_points_stroke([p0, p1, p2, p3], false, Color32::TRANSPARENT, stroke);
-                if failed {
-                    let points = curve.flatten(Some(0.4));
-                    ui.painter().extend(egui::Shape::dashed_line(&points, stroke, 5.0, 5.0));
-                } else {
-                    ui.painter().add(curve);
-                }
-            }
-            ui.painter().line_segment([pos2(h1, hub_y), pos2(h2, hub_y)], stroke);
-        }
-
-        // The hub in the middle: the octopus.
-        let hub = Rect::from_center_size(hub_center, vec2(HUB_SIZE, HUB_SIZE));
-        ui.painter().rect_filled(hub.expand(5.0), CornerRadius::same(21), th().window);
-        if let Some(icon) = &self.icon {
-            egui::Image::new((icon.id(), hub.size())).corner_radius(16).paint_at(ui, hub);
-        }
 
         // The assistants: under the pointer, its lines stand out; clicked, its menu.
         let (mut hovered, mut opened) = (None, None);
@@ -284,7 +232,7 @@ impl Panel {
             self.app_card(ui, card, card_rect(i), room, now);
         }
         if cards.is_empty() {
-            let rect = Rect::from_min_size(pos2(app_x, area.top() + 20.0), vec2(app_width, height - 40.0));
+            let rect = Rect::from_min_size(pos2(app_x, area.top()), vec2(app_width, height - 40.0));
             ui.painter().rect_filled(rect, CornerRadius::same(12), th().surface.gamma_multiply(0.8));
             ui.painter().text(
                 rect.center(),
@@ -294,6 +242,40 @@ impl Panel {
                 th().muted,
             );
         }
+
+        // Over them, the arms: two for each chat, to its assistant and to its app. Thick while it
+        // works, thin when idle, dashed when the app failed; those of the assistant under the
+        // pointer, or whose menu is open, stand out.
+        let mut lines: Vec<Line> = Vec::new();
+        for (c, card) in cards.iter().enumerate() {
+            for chat in &card.chats {
+                let key = chat.key();
+                let Some(assistant) = shown.iter().position(|assistant| assistant.key() == key) else { continue };
+                let hold = match card.state {
+                    CardState::Failed => Hold::Failed,
+                    _ if chat.working => Hold::Working,
+                    _ => Hold::Idle,
+                };
+                let nth = lines.iter().filter(|line| line.app == c && line.assistant == assistant).count();
+                lines.push(Line { key: (key, card.id.clone(), nth), assistant, app: c, hold, color: theme::client_color(chat.client) });
+            }
+        }
+        let left = area.left() + assistant_width;
+        let octopus = &mut self.octopus;
+        let sea = Sea::between(left, app_x, octopus.level);
+        // The band, drawn first, took it to be there with a scroll bar: without one, the map is wider.
+        debug_assert!((sea.hub - octopus.hub).abs() <= SCROLL_BAR / 2.0 + 0.1, "{} is not {}", sea.hub, octopus.hub);
+        octopus.hub = sea.hub;
+        let curves = arms::curves(&lines, &sea, |i| assistant_rect(i).center().y, |i| card_rect(i).center().y);
+        octopus.reaching.step(&lines, &curves, octopus.seconds, octopus.still);
+        let water = arms::under_water(ui.ctx().screen_rect(), octopus.level, ui.clip_rect().bottom());
+        // The cards' own painter ends where they are scrolled out of sight, short of the water line.
+        let painter = ui.ctx().layer_painter(ui.layer_id()).with_clip_rect(water);
+        octopus.reaching.paint(&painter, &sea, focus.as_deref(), th().window, octopus.still);
+        octopus.arms = octopus.reaching.any().then_some(sea.trunk);
+        // What needs the person: the octopus looks there.
+        let unread = shown.iter().position(|assistant| assistant.unread).map(|i| assistant_rect(i).center());
+        octopus.sees = cards.iter().position(|card| card.problem.is_some()).map(|i| card_rect(i).left_center()).or(unread);
     }
 
     /// An assistant's menu, opened from it on the map or in the list: the apps it works in, and
@@ -556,7 +538,7 @@ impl Panel {
     }
 
     /// A newer version is out: what's new, the command that updates, or later.
-    fn update_notice(&mut self, ui: &mut Ui, newer: &Newer) {
+    pub fn update_notice(&mut self, ui: &mut Ui, newer: &Newer) {
         let available = tr!("Craft MCP Hub {version} is available", version = newer.version);
         let have = tr!("you have {version}", version = crafthub::VERSION);
         egui::Frame::new().fill(th().wash).corner_radius(12).inner_margin(Margin { left: 16, right: 12, top: 8, bottom: 8 }).show(ui, |ui| {
@@ -592,7 +574,7 @@ impl Panel {
                 ui.label(words(have, 12.0, th().muted));
                 if !narrow {
                     let row = ui.available_rect_before_wrap();
-                    let place = Rect::from_min_max(pos2(row.right() - links_width, row.top()), pos2(row.right(), row.top() + 20.0));
+                    let place = Rect::from_min_max(pos2(row.right() - links_width, row.top()), row.max);
                     let mut place = ui.new_child(UiBuilder::new().max_rect(place).layout(Layout::left_to_right(Align::Center)));
                     place.spacing_mut().item_spacing.x = 12.0;
                     links(self, &mut place);

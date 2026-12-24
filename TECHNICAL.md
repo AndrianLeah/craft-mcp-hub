@@ -277,7 +277,7 @@ crafthub on figcraft-live    # or, in the panel's Details, the app's ··· → 
 Then say in the chat which one you mean, for example "in FigCraft Live". A good way to work is to
 start windowless, then ask the AI to save the document and open it in the app.
 
-![The panel's Details: FigCraft and WordCraft each with their window, and an app's ··· menu with "Also with the app open"](docs/panel-live.webp)
+![The panel's Details: FigCraft with a server of its own and with its window open, and an app's ··· menu with "Also with the app open"](docs/panel-live.webp)
 
 - **It opens the app when a tool needs it**: only for work (a tool call, a read or a prompt).
   Connecting a session doesn't open it, nor does anything else a session asks: until then,

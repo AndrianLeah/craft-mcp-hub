@@ -5,6 +5,8 @@ use crate::demo::{self, Scene};
 use crate::jobs::Job;
 use crate::lang;
 use crate::model::{self, Card, Overview};
+use crate::motion;
+use crate::octopus::{Fit, Octopus};
 use crate::shared::{Busy, CheckResult, ClientRow, Failure, Note, Row, Shared};
 use crate::theme::{self, th};
 use crate::widgets::{focus_ring, style_panel};
@@ -17,6 +19,7 @@ use crafthub::update_check::{self, Newer};
 use eframe::egui::{self, Margin};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -101,6 +104,10 @@ pub struct Panel {
     pub jobs: Sender<Job>,
     /// The hub's icon, for the header.
     pub icon: Option<egui::TextureHandle>,
+    /// The octopus at the water line, and its arms.
+    pub octopus: Octopus,
+    /// The person asked the system for less movement.
+    pub still: Arc<AtomicBool>,
     /// The tab open under the band.
     pub tab: Tab,
     /// The assistant whose lines stand out on the map: the one under the pointer, or whose menu is
@@ -147,6 +154,11 @@ impl Panel {
         // Made-up apps for the pictures: nothing runs and nothing is saved.
         let scene = std::env::var("CRAFTHUB_PANEL_DEMO").ok().filter(|scene| !scene.is_empty()).map(|scene| Scene::named(&scene));
         let (mut panel, queue) = Panel::with(&cc.egui_ctx, scene);
+        let (still, ctx) = (panel.still.clone(), cc.egui_ctx.clone());
+        thread::spawn(move || {
+            still.store(motion::less_movement(), Ordering::Relaxed);
+            ctx.request_repaint();
+        });
         if scene.is_none() {
             let (for_worker, ctx) = (panel.shared.clone(), cc.egui_ctx.clone());
             thread::spawn(move || worker(for_worker, queue, ctx, &ThisHub));
@@ -172,11 +184,15 @@ impl Panel {
     /// The panel, with the apps of a demo scene or (none) waiting for the hub's, and where the
     /// jobs it asks for go: to the worker, or to a test.
     pub fn with(ctx: &egui::Context, scene: Option<Scene>) -> (Panel, Receiver<Job>) {
-        let icon = decode_png(include_bytes!("../../../assets/icons/linux/hicolor/96x96/apps/craft-mcp-hub.png")).map(|(rgba, width, height)| {
-            let image = egui::ColorImage::from_rgba_unmultiplied([width as usize, height as usize], &rgba);
-            let smooth = egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR };
-            ctx.load_texture("icon", image, smooth)
-        });
+        let picture = |name: &str, png: &[u8]| {
+            decode_png(png).map(|(rgba, width, height)| {
+                let image = egui::ColorImage::from_rgba_unmultiplied([width as usize, height as usize], &rgba);
+                let smooth = egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR };
+                ctx.load_texture(name, image, smooth)
+            })
+        };
+        let icon = picture("icon", include_bytes!("../../../assets/icons/linux/hicolor/96x96/apps/craft-mcp-hub.png"));
+        let head = picture("octopus", include_bytes!("../../../assets/panel/head.png"));
         let shared = Arc::new(Mutex::new(Shared::default()));
         let (jobs, queue) = mpsc::channel();
         if let Some(scene) = scene {
@@ -191,6 +207,8 @@ impl Panel {
             shared,
             jobs,
             icon,
+            octopus: Octopus::new(head),
+            still: Arc::default(),
             tab: Tab::Overview,
             focus: None,
             details_focus: None,
@@ -268,23 +286,38 @@ impl Panel {
     pub fn draw(&mut self, ctx: &egui::Context) {
         theme::follow(ctx);
         let now = Now::of(&self.shared);
-        let small = ctx.screen_rect().width() < 600.0;
-        let (side, top) = if small { (16, 14) } else { (24, 16) };
-        let band = egui::Frame::new().fill(theme::JADE).inner_margin(Margin { left: side, right: side, top, bottom: if small { 18 } else { 24 } });
-        egui::TopBottomPanel::top("band").frame(band).show(ctx, |ui| self.band(ui, &now));
+        let fit = Fit::of(&now, self.tab == Tab::Details, ctx.screen_rect().size());
+        self.octopus.still = self.still.load(Ordering::Relaxed);
+        self.octopus.begin(ctx, &fit);
+        let side = fit.side as i8;
+        let band = egui::Frame::new().fill(th().sky).inner_margin(Margin { left: side, right: side, top: if fit.side < 20.0 { 14 } else { 16 }, bottom: 0 });
+        let band = egui::TopBottomPanel::top("band").show_separator_line(false).frame(band).show(ctx, |ui| self.band(ui, &now, &fit));
+        self.octopus.level = band.response.rect.bottom();
 
-        let body = egui::Frame::new().fill(th().window).inner_margin(Margin { left: side, right: side, top: 20, bottom: 12 });
+        // A newer version: at the window's foot when the arms come down where it would be.
+        let mut foot = 0.0;
+        if let Some(newer) = now.newer.as_ref().filter(|_| fit.map && !self.newer_dismissed) {
+            let frame = egui::Frame::new().fill(th().window).inner_margin(Margin { left: side, right: side, top: 8, bottom: 12 });
+            let news = egui::TopBottomPanel::bottom("news").show_separator_line(false).frame(frame).show(ctx, |ui| self.update_notice(ui, newer));
+            foot = news.response.rect.height();
+        }
+
+        // Under the strokes on the water.
+        let top = if fit.lowest { 20 } else { 26 };
+        let body = egui::Frame::new().fill(th().window).inner_margin(Margin { left: side, right: side, top, bottom: if foot > 0.0 { 0 } else { 12 } });
         egui::CentralPanel::default().frame(body).show(ctx, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                match self.tab {
-                    Tab::Details if now.loaded && now.has_details => self.details_tab(ui, &now),
-                    _ => self.overview_tab(ui, &now),
+                if fit.details {
+                    self.details_tab(ui, &now);
+                } else {
+                    self.overview_tab(ui, &now, &fit);
                 }
                 ui.add_space(30.0);
             });
         });
+        self.octopus.paint(ctx, &fit, &now);
 
-        self.note(ctx, now.note.as_ref());
+        self.note(ctx, now.note.as_ref(), foot);
         self.windows(ctx, &now);
         focus_ring(ctx);
         // Uninstalling can't be taken up again where it stopped: the window waits for its end.

@@ -20,6 +20,7 @@ An engraved octopus on jade green, made by [Roccobot](https://github.com/Roccobo
 | `macos/craft-mcp-hub.icns` | The icon of the Mac app, "Craft MCP Hub" ([`src/macapp.rs`](../../src/macapp.rs)) |
 | `macos/craft-mcp-hub-512.png` | The Dock icon when the panel runs outside the Mac app ([`src/bin/crafthub-panel/main.rs`](../../src/bin/crafthub-panel/main.rs)) |
 | `linux/hicolor/256x256/apps/craft-mcp-hub.png` | The panel's window icon on Windows and Linux |
+| [`../panel/head.png`](../panel/head.png) | The octopus at the water line in the panel ([`src/bin/crafthub-panel/water.rs`](../../src/bin/crafthub-panel/water.rs)): the same engraving, its head alone |
 | `linux/hicolor/scalable/apps/craft-mcp-hub.svg` | The picture at the top of the project's README |
 | `linux/hicolor/` | Laid out as the desktop expects. `crafthub install-app` copies the PNGs up to 512 px into `~/.local/share/icons/hicolor/`, as the icon of the panel's entry in the app menu ([`src/linuxapp.rs`](../../src/linuxapp.rs)) |
 | `source/` | The editable drawings the files above are exported from |

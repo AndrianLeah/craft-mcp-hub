@@ -21,7 +21,7 @@ fn the_scenes_run_and_save_nothing() {
 }
 
 /// What a scene has open over the panel: a window, a menu, or nothing.
-fn open_in(scene: Scene) -> Option<Role> {
+pub(super) fn open_in(scene: Scene) -> Option<Role> {
     match scene {
         Scene::Files | Scene::FilesAny | Scene::AppFolders | Scene::AppFoldersNone => Some(Role::Dialog),
         Scene::CustomStart | Scene::CustomChosen | Scene::CustomRefused | Scene::Error => Some(Role::Dialog),
@@ -45,7 +45,8 @@ fn open_in(scene: Scene) -> Option<Role> {
 fn sweep_screens() {
     for scene in Scene::EVERY.iter().copied().filter(|scene| open_in(*scene) != Some(Role::Dialog)) {
         for width in WIDTHS {
-            let mut panel = Driver::new(scene, width, 1400.0);
+            // High enough for all of it: what is scrolled out of sight lies under the notice at the foot.
+            let mut panel = Driver::new(scene, width, 2000.0);
             // A menu some scenes open lies over what is under it, as it should.
             panel.ctx.memory_mut(|memory| memory.close_popup());
             panel.frames(2);
