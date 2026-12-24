@@ -4,14 +4,14 @@
 
 use crate::scenarios::Test;
 use crate::support::{
-    add_client, app_settings, arg, config_file, engine_name, free_port, free_port_and, install_pdfcraft, is_hub_program, library_at, listed, listen_on,
-    place_engine, same_folder, servers_in, settings, text, use_test_client, wait_for, Program, TestHub,
+    add_client, app_settings, arg, config_file, engine_name, free_port, free_port_and, install_pdfcraft, is_hub_program, library_at, listed, place_engine,
+    same_folder, servers_in, settings, text, use_test_client, wait_for, Program, TestHub,
 };
 use serde_json::{json, Value};
 use std::io::{ErrorKind, Write};
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use std::{fs, thread};
@@ -555,26 +555,37 @@ fn silent() -> (Program, Arc<AtomicBool>) {
     (program, waited_for_good)
 }
 
-/// A program that isn't the hub's has an app's port and never answers: each is waited for 3 seconds.
+/// A program that isn't the hub's has an app's port and never answers: each is waited for 3 seconds,
+/// all at the same time, by what looks at the ports. What only says which apps are on doesn't.
 fn programs_that_never_answer_on_the_apps_ports_are_waited_for_together() {
     let hub = TestHub::new("programs_that_never_answer_on_the_apps_ports_are_waited_for_together");
     let client = use_test_client(&hub);
     let ports: Vec<u16> = ["one", "two", "three", "four"].map(|id| hub.add_app(id)).to_vec();
     // Turned on, without a server started.
     fs::write(&client, hub.run(&["snippet"])).unwrap();
-    let _silent: Vec<TcpListener> = ports.iter().map(|port| listen_on(*port)).collect();
+    // How many wait for an answer now, and the most that ever did at once.
+    let waiting = Arc::new((AtomicUsize::new(0), AtomicUsize::new(0)));
+    let _silent: Vec<Program> = ports
+        .iter()
+        .map(|port| {
+            let waiting = waiting.clone();
+            Program::on(*port, move |mut connection| {
+                let now = waiting.0.fetch_add(1, Ordering::SeqCst) + 1;
+                waiting.1.fetch_max(now, Ordering::SeqCst);
+                let _ = std::io::copy(&mut connection, &mut std::io::sink());
+                waiting.0.fetch_sub(1, Ordering::SeqCst);
+            })
+        })
+        .collect();
+    let most_at_once = || waiting.1.load(Ordering::SeqCst);
 
-    let timed = |args: &[&str]| {
-        let began = Instant::now();
-        let said = hub.run(args);
-        assert!(began.elapsed() < Duration::from_secs(9), "`crafthub {}`: one after the other they take 12 s: {:?}", args.join(" "), began.elapsed());
-        said
-    };
-    assert!(timed(&["guide"]).contains("Apps that are on: four, one, three, two."));
-    assert_eq!(serde_json::from_str::<Value>(&timed(&["snippet"])).unwrap()["mcpServers"], servers_in(&client));
-    let listed: Value = serde_json::from_str(&timed(&["list", "--json"])).unwrap();
+    assert!(hub.run(&["guide"]).contains("Apps that are on: four, one, three, two."));
+    assert_eq!(serde_json::from_str::<Value>(&hub.run(&["snippet"])).unwrap()["mcpServers"], servers_in(&client));
+    assert_eq!(most_at_once(), 0, "they have no need to look at the ports");
+    let listed: Value = serde_json::from_str(&hub.run(&["list", "--json"])).unwrap();
     let taken = listed.as_array().unwrap().iter().filter(|app| app["state"] == "Port in use").count();
     assert_eq!(taken, 4, "{listed}");
+    assert!(most_at_once() > 1, "one is waited for after the other");
 }
 
 /// Folders and a program whose paths have spaces and an accent: each reaches the engine as one

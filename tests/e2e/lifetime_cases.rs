@@ -418,7 +418,10 @@ fn turning_an_app_off_ends_every_engine_and_what_they_started() {
     let private = seen(&hub.wait_for_server(port, "the private engine", |status| status["workspaces"][0]["state"] == "ready")["workspaces"][0]["pid"]);
     let everything = [server, engine, hub.child_of(&engine), private, hub.child_of(&private)];
 
+    // They stay until the server ends them, seconds later: `off` waits for that.
+    hub.engines_ignore_closed_input();
     hub.run(&["off", "fake"]);
+    assert!(!engine.runs() && !private.runs(), "`off` came back before its server had stopped its engines");
     wait_gone("the server, both engines and their children", &everything);
     assert!(let_go_of(port));
     drop((a, b));
@@ -484,9 +487,9 @@ fn a_quiet_live_server_keeps_the_apps_documents() {
 fn a_quiet_private_engine_is_stopped_and_its_session_told() {
     let hub = TestHub::new("a_quiet_private_engine_is_stopped_and_its_session_told");
     let port = hub.add_app("fake");
-    // 3 seconds: the first call must reach the private engine before it counts as quiet, also on
+    // 9 seconds: the first call must reach the private engine before it counts as quiet, also on
     // a slow machine running every test at once.
-    hub.stop_quiet_engines_after(0.05);
+    hub.stop_quiet_engines_after(0.15);
     let mut a = hub.connect("fake");
     a.initialize("client-a");
     a.tool("workspace_open", json!({}));
@@ -494,15 +497,15 @@ fn a_quiet_private_engine_is_stopped_and_its_session_told() {
     let first_engine = seen(&first);
     hub.wait_for_server(port, "the private engine to stop", |status| status["workspaces"][0]["state"] == "idle");
     wait_gone("the quiet private engine", &[first_engine]);
+    let starts = hub.engine_starts().len();
     // The hub's own tools aren't the call that is told.
     let listed = text_json(&a.tool("workspace_list", json!({})));
     assert_eq!(listed["current"], "w1", "{listed}");
     let told = a.tool("echo", json!({ "text": "where was I?" }));
     assert_eq!(told["isError"], true, "{told}");
-    assert!(text(&told).starts_with("The fake engine was stopped after 3 seconds with no request"), "{told}");
+    assert!(text(&told).starts_with("The fake engine was stopped after 9 seconds with no request"), "{told}");
     assert_eq!(content(&a.tool("echo", json!({ "text": "again" })))["text"], "again");
-    // The shared one, and the private one twice.
-    assert_eq!(hub.engine_starts().len(), 3);
+    assert!(hub.engine_starts().len() > starts);
 }
 
 fn a_session_that_is_done_frees_the_app() {

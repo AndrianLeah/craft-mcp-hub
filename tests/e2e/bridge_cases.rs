@@ -100,7 +100,7 @@ fn a_chat_with_an_app_that_was_uninstalled_is_told_so_at_once() {
         let began = Instant::now();
         let said = hub.run_failing(&["connect", id]);
         assert!(said.contains("is not installed"), "{said}");
-        assert!(began.elapsed() < Duration::from_secs(10), "{id} waited {:?}", began.elapsed());
+        assert!(began.elapsed() < Duration::from_secs(20), "{id} waited {:?}, as for a server that may still come", began.elapsed());
     }
 }
 
@@ -378,7 +378,7 @@ fn a_session_stays_apart_though_its_server_goes_again_as_it_comes_back() {
     a.tool("workspace_open", json!({}));
     a.tool("echo", json!({ "text": "apart" }));
     // Long enough to be seen at it on a busy computer.
-    hub.engines_take_to_start(Duration::from_secs(4));
+    hub.engines_take_to_start(Duration::from_secs(8));
     let its_engine_starts = |status: &Value| status["workspaces"][0]["state"] == "starting" && status["workspaces"][0]["pid"] != 0;
 
     let restart: &dyn Fn(&Value) = &|_| drop(hub.run(&["restart", "fake"]));

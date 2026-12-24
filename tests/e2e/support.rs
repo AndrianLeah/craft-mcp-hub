@@ -19,8 +19,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 /// The longest anything may take. A test that is right never comes near it: it is there so that
-/// one that is wrong fails instead of hanging, even on a slow CI machine.
-pub const DEADLINE: Duration = Duration::from_secs(30);
+/// one that is wrong fails instead of hanging, even on a slow CI machine. Longer than the hub itself
+/// waits for a server and then for its engine.
+pub const DEADLINE: Duration = Duration::from_secs(120);
 
 /// The first argument with which this test program is a server that looks for updates.
 pub const SERVE_WITH_UPDATES: &str = "serve-with-updates";

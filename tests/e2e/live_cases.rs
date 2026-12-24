@@ -202,6 +202,7 @@ fn a_live_server_with_the_agent_link_works_in_the_window() {
 
     // And lets them again: the calls go to the window again.
     hub.let_agents_in(true);
+    hub.wait_for_server(live_port, "the window to accept agents again", |status| status["live"]["appOpen"] == true);
     let echoed = a.tool("echo", json!({ "text": "again" }));
     assert_eq!(content(&echoed)["window"], true, "{echoed}");
 }

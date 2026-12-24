@@ -328,7 +328,7 @@ fn a_session_open_when_the_app_is_turned_off_doesnt_turn_it_on_again() {
     assert_eq!(server_starts(&hub, "fake"), 1);
     wait_for("the bridge to see the server go", || log(&hub, "fake-client").contains("reconnecting").then_some(()));
     let gone = Instant::now();
-    // The bridge would start a server 2 seconds in; it looks for 20, then gives up. The port stays
+    // The bridge would start a server 2 seconds in; it looks for 40, then gives up. The port stays
     // free all along, and a call meanwhile is answered rather than left waiting.
     let mut asked = false;
     loop {
@@ -343,7 +343,7 @@ fn a_session_open_when_the_app_is_turned_off_doesnt_turn_it_on_again() {
             assert!(answer.get("error").is_some(), "{answer}");
             asked = true;
         }
-        assert!(gone.elapsed() < Duration::from_secs(60), "the bridge never gave up: {said}");
+        assert!(gone.elapsed() < DEADLINE, "the bridge never gave up: {said}");
         thread::sleep(Duration::from_millis(100));
     }
     assert!(asked, "the bridge gave up within 3 seconds");
@@ -544,7 +544,7 @@ fn a_server_told_to_stop_is_heard_out() {
     asking.send(&initialize_request(json!("start"), "client-a"));
     asking.answer(&json!("start")).expect("the server answers");
     // As above: most of it waits in the server until who asked reads. Not more than a busy computer
-    // reads in the 2 seconds the server gives it.
+    // reads in the 5 seconds the server gives it.
     let ids: Vec<Value> = (0..12).map(|n| json!(format!("{n} {}", "x".repeat(1 << 20)))).collect();
     for id in &ids {
         asking.send(&json!({ "jsonrpc": "2.0", "id": id, "method": "hub/status" }));
@@ -812,7 +812,7 @@ fn the_doctor_checks_a_running_app_end_to_end() {
 }
 
 /// Another program holds the app's port, takes connections and never answers: the doctor gives it
-/// a few seconds, then says so, and which port to move the app to.
+/// the half a minute its own server may need, then says so, and which port to move the app to.
 fn the_doctor_names_another_program_on_the_port_and_a_free_one() {
     let hub = Arc::new(TestHub::new("the_doctor_names_another_program_on_the_port_and_a_free_one"));
     let port = hub.add_app("fake");
@@ -825,13 +825,13 @@ fn the_doctor_names_another_program_on_the_port_and_a_free_one() {
             let _ = reported.send(hub.run(&["doctor", "fake"]));
         })
     };
-    let report = report.recv_timeout(Duration::from_secs(60));
+    let report = report.recv_timeout(DEADLINE);
     // A doctor stuck on the program is let go when it closes.
     drop(squatter);
     let _ = asking.join();
     let report = match report {
         Ok(report) => report,
-        Err(RecvTimeoutError::Timeout) => panic!("`crafthub doctor` was still waiting for the program on port {port} after 60 seconds"),
+        Err(RecvTimeoutError::Timeout) => panic!("`crafthub doctor` was still waiting for the program on port {port} after {DEADLINE:?}"),
         Err(RecvTimeoutError::Disconnected) => panic!("`crafthub doctor` failed"),
     };
     assert!(report.contains(&format!("[XX]  Port {port}  used by a program that does not answer")), "{report}");

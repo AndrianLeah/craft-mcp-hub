@@ -106,8 +106,8 @@ fn system_path() -> std::ffi::OsString {
 /// moment, a long one as a busy computer is slow: except on Windows, a program that is being started
 /// has a copy of all its parent has open until it runs, so of the port too when another test starts
 /// one just then (seen on macOS and Linux, 2026-12-24). On Windows only a session's bridge that looks
-/// for its server has the port, for an instant: a short moment there still tells of a command that
-/// comes back before its server has gone.
+/// for its server has the port, for an instant. So this doesn't tell whether a command came back
+/// before its server had gone: `turning_an_app_off_ends_every_engine_and_what_they_started` does.
 pub fn once_let_go_of(mut free: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + Duration::from_secs(if cfg!(windows) { 1 } else { 10 });
     loop {
