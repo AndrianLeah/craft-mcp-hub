@@ -142,6 +142,8 @@ impl Server {
     /// so. (A bridge from before it named one says so in every case.) On the same one it stands where
     /// it stood, on the engine it worked on. Answers with the workspace the session is in now.
     pub(super) fn rejoin(&self, client: &Arc<Client>, params: Option<&Value>) -> Value {
+        // Or another session, letting go of the engine meanwhile, would take it for nobody's.
+        client.once_welcome();
         let said = |key: &str| params.and_then(|params| params.get(key)).and_then(Value::as_str);
         let name = said("name").unwrap_or(SHARED);
         let known = name.len() <= 32 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
@@ -170,9 +172,10 @@ impl Server {
     /// `start` of its engine.
     fn rejoin_private(&self, client: &Arc<Client>, name: &str, same_server: bool, start: Option<u64>) {
         let app = &self.common.spec.app;
-        match self.start_workspace(Some(name), client) {
-            Ok((workspace, started)) => {
-                let _ = self.move_to(client, &workspace);
+        // (It isn't moved when the workspace ends just then.)
+        let put_back = self.start_workspace(Some(name), client).and_then(|(workspace, started)| self.move_to(client, &workspace).map(|_| started));
+        match put_back {
+            Ok(started) => {
                 let happened = match (same_server, started) {
                     (true, false) => {
                         if let Some(start) = start {

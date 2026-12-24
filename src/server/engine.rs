@@ -598,7 +598,7 @@ impl Workspace {
             if let Some(child) = lock(&self.child).as_mut().filter(|child| child.id() == running) {
                 child.end_tree();
             }
-            still_runs(Duration::from_secs(2));
+            still_runs(ENDED_GRACE);
         }
     }
 

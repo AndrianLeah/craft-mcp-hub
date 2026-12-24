@@ -300,7 +300,7 @@ impl Server {
             Err(_) if self.agents_kept_out() && client.can_ask_person() => {
                 lock(&client.awaiting_consent).push(request);
                 let (server, client) = (self.clone(), client.clone());
-                thread::spawn(move || server.wait_for_consent(&client));
+                thread::spawn(move || or_hang_up(&client, || server.wait_for_consent(&client)));
             }
             Err(why) => {
                 client.answer(id, &rpc::error(id, rpc::FAILED, &why));
@@ -419,8 +419,7 @@ impl Server {
             let instructions = format!("{own}\n\n{}", notes.join("\n\n")).trim().to_string();
             reply.insert("instructions".to_string(), json!(instructions));
         }
-        if client.answer(&id, &rpc::result(&id, Value::Object(reply))) {
-            client.initialized.store(true, Ordering::Relaxed);
+        if client.welcome(&id, &rpc::result(&id, Value::Object(reply))) {
             self.common.log.write(&format!("Session {} connected ({})", client.id, lock(&client.name)));
         }
     }

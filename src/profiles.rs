@@ -192,7 +192,7 @@ pub fn probe(cli: &[String]) -> Option<Profile> {
 const HELP_WITHIN: Duration = Duration::from_secs(20);
 
 /// How long it has when it is asked for [`agent_link`]. An app's server asks before it listens on
-/// its port, and a chat waits 20 seconds for that.
+/// its port, and a chat waits 30 seconds for that.
 const AGENT_LINK_WITHIN: Duration = Duration::from_secs(12);
 
 /// Asks a tool for its help.
@@ -236,8 +236,7 @@ pub fn agent_link(cli: &[String]) -> bool {
         let general = scope.spawn(|| help(cli, &["--help"], AGENT_LINK_WITHIN));
         (help(cli, &["mcp", "--help"], AGENT_LINK_WITHIN), general.join().expect("a tool is asked without panicking"))
     });
-    let linked = names_agent_link(&mcp.text) || names_agent_link(&general.text);
-    let answer = (linked || mcp.ok || general.ok).then_some(linked);
+    let answer = said_of_agent_link(&[mcp, general]);
     match stamp_of(program) {
         Some(stamp) => help_cache::put(&crate::paths::tool_help_file(), &cli.join(" "), stamp, answer),
         None => answer.unwrap_or(false),
@@ -253,6 +252,14 @@ pub fn known_agent_link(cli: &[String]) -> Option<bool> {
 /// The stamp of a tool's program; one given by its name alone (`flatpak`) is the one on PATH.
 fn stamp_of(program: &str) -> Option<crate::paths::FileStamp> {
     crate::paths::file_stamp(Path::new(program)).or_else(|| crate::paths::file_stamp(&crate::paths::find_in_path(program)?))
+}
+
+/// What a tool's helps say of the agent link; `None` when none of them could be read. One that ended
+/// well with nothing said is one of those: on a busy computer its text may come too late.
+fn said_of_agent_link(helps: &[proc::Output]) -> Option<bool> {
+    let linked = helps.iter().any(|help| names_agent_link(&help.text));
+    let read = helps.iter().any(|help| help.ok && !help.text.trim().is_empty());
+    (linked || read).then_some(linked)
 }
 
 fn names_agent_link(help: &str) -> bool {
@@ -551,6 +558,16 @@ Options:
             assert!(!names_agent_link(help), "{help}");
         }
         assert!(!agent_link(&[]));
+    }
+
+    #[test]
+    fn a_help_that_says_nothing_is_not_one_that_was_read() {
+        let said = |ok: bool, text: &str| proc::Output { ok, stdout: String::new(), text: text.into() };
+        let linked = "[--headless] [--when-closed launch|headless|error]";
+        assert_eq!(said_of_agent_link(&[said(true, ""), said(true, "\n")]), None);
+        assert_eq!(said_of_agent_link(&[said(false, "unknown option --help"), said(true, "")]), None);
+        assert_eq!(said_of_agent_link(&[said(true, ""), said(true, "commands: mcp")]), Some(false));
+        assert_eq!(said_of_agent_link(&[said(false, ""), said(false, linked)]), Some(true));
     }
 
     #[test]

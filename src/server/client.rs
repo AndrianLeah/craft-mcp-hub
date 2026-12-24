@@ -197,6 +197,21 @@ impl Client {
         self.pass_on(id, || self.send_value(answer))
     }
 
+    /// Answers its `initialize`, unless it has been given up on: it is a session from then on.
+    /// Returns whether it did.
+    pub(super) fn welcome(&self, id: &Value, answer: &Value) -> bool {
+        self.pass_on(id, || {
+            self.send_value(answer);
+            self.initialized.store(true, Ordering::Relaxed);
+        })
+    }
+
+    /// Waits until it counts as a session, if it has been told that it is one: its bridge may ask for
+    /// more as soon as it hears so, an instant before [`Client::welcome`] is done.
+    pub(super) fn once_welcome(&self) {
+        drop(lock(&self.on_hold));
+    }
+
     /// The session has gone: nothing it asked for and no engine has yet is wanted any more.
     pub(super) fn drop_held(&self) {
         lock(&self.on_hold).clear();
@@ -310,6 +325,26 @@ pub(super) fn gave_up_waiting(error: &std::io::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Its bridge asks to be put back where it was as soon as it hears that it is connected. Not
+    /// counted yet, it left its engine with nobody, for another session to stop.
+    #[test]
+    fn a_session_counts_by_the_time_it_asks_for_more() {
+        for _ in 0..3000 {
+            let (out, told) = mpsc::sync_channel(1);
+            let client = Client::new(1, out, &Arc::default(), Box::new(|| {}));
+            client.hold(&json!(1));
+            thread::scope(|scope| {
+                scope.spawn(|| assert!(client.welcome(&json!(1), &json!({}))));
+                // Asked for without a pause: any would give the other thread its time.
+                while told.try_recv().is_err() {
+                    std::hint::spin_loop();
+                }
+                client.once_welcome();
+                assert!(client.initialized.load(Ordering::Relaxed), "told that it is connected, it doesn't count");
+            });
+        }
+    }
 
     /// A client that stalls longer than a write may wait, with answers bigger than the connection
     /// holds on their way.

@@ -27,6 +27,7 @@
 //! Locks are taken in this order, never the other way round, and none but the gates is held while the
 //! disk or another program is waited for:
 //! - `private`, then `clients`, then a client's `workspace`;
+//! - `private`, then `ended` or `retiring`;
 //! - `private`, or `library_gate` and then `switch_gate`, or `app_gate`, then an `engine`;
 //! - an `engine`, then `clients` or a client's `on_hold`, then the workspace's others (`pending`,
 //!   `asked`, `child`, `engine_in`, `wake`).
@@ -205,8 +206,15 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 /// program it started, and that outlives it, still holds its output.
 const LAST_LINES: Duration = Duration::from_secs(2);
 
+/// How long an engine that didn't exit, and was ended, is waited for.
+const ENDED_GRACE: Duration = Duration::from_secs(2);
+
 /// How long a server that is stopping waits for its sessions to take what they are being sent.
-const LAST_WORDS: Duration = Duration::from_secs(2);
+const LAST_WORDS: Duration = Duration::from_secs(5);
+
+/// Whoever waits for a server to stop ends it after `STOPS_WITHIN`, or takes its port for another
+/// program's.
+const _: () = assert!(SHUTDOWN_GRACE.as_secs() + ENDED_GRACE.as_secs() + LAST_WORDS.as_secs() < control::STOPS_WITHIN.as_secs());
 
 /// How long a private workspace may have no session before it ends, when engines are never stopped
 /// for being idle.
