@@ -23,6 +23,7 @@ SCRIPTS = {"Windows": "install.ps1", "Mac": "install.sh", "Linux": "install.sh"}
 LINKS = {
     "github": REPOSITORY,
     "technical": f"{REPOSITORY}/blob/main/TECHNICAL.md",
+    "fits": f"{REPOSITORY}/blob/main/TECHNICAL.md#how-it-fits-together",
     "ways": f"{REPOSITORY}/blob/main/TECHNICAL.md#install-in-detail",
     "assistants": f"{REPOSITORY}/blob/main/TECHNICAL.md#ai-clients",
     "news": f"{REPOSITORY}/blob/main/CHANGELOG.md",

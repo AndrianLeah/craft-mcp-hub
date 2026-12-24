@@ -138,11 +138,13 @@ def words(site: Path, language: str, languages: dict, assets: Assets, root: str)
     works = ("badge", "photos", "letter", "pdf")
     art = {"head": asset("img/head.webp"), "tools": [asset(f"img/tool-{tool}.svg") for tool in ("nib", "camera", "typewriter", "clip")],
            "sheets": [asset(f"img/sheet-{work}-{language}.webp") for work in works]}
-    data = {"asks": [ask[1:] for ask in said["asks"]], **{key: said[key] for key in ("sleep", "wake", "copy", "copied")}, "art": art}
+    data = {"asks": [ask[1:] for ask in said["asks"]], **{key: said[key] for key in ("you", "sleep", "wake", "copy", "copied")}, "art": art}
+    few = [one for one in assistants if one["id"] in ("claude-code", "codex", "cursor")]  # those in the pictures
+    data["pair"] = [[one["name"], one["colour"]] for one in few if one["id"] != "cursor"]
     alternates = [(code, BASE_URL + folder(code)) for code in languages] + [("x-default", BASE_URL)]
     return {
         **said, "apps": said["apps"].format(**count), "who": said["who"].format(**count),
-        "app_list": apps, "assistant_list": assistants, "system_list": systems, "lang": language, "root": root, "address": BASE_URL + folder(language), "link": facts.LINKS,
+        "app_list": apps, "assistant_list": assistants, "few_apps": apps[:4], "few_assistants": few, "system_list": systems, "lang": language, "root": root, "address": BASE_URL + folder(language), "link": facts.LINKS,
         "question_list": [{"question": question, "answer": answer, "open": Raw(" open") if i == 0 else ""} for i, (question, answer) in enumerate(said["question"])],
         "others": [{"code": code, "name": name, "href": (root + folder(code)) or "./"} for code, name in languages.items() if code != language],
         "alternates": Raw("\n".join(f'<link rel="alternate" hreflang="{code}" href="{url}">' for code, url in alternates)),

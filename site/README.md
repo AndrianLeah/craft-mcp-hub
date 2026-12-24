@@ -27,7 +27,7 @@ The page is in the languages of the control panel. When one is added to [`assets
 
 ## The pictures
 
-The design is [`docs/mockups/landing.figcraft`](../docs/mockups/landing.figcraft), made by [`landing.py`](../docs/mockups/landing.py), which takes the words from here.
+The design is [`docs/mockups/landing.figcraft`](../docs/mockups/landing.figcraft), made by [`landing.py`](../docs/mockups/landing.py), which takes the words from here. Two parts came after it and are only in the page: why a hub, and the three ways to work.
 
 - `sheet-*` are the design's sheets, 720 × 800: `landing.py <work folder> sheets`.
 - `card-*` are its social cards, 1280 × 640, from its page Screens.

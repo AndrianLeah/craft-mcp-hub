@@ -88,6 +88,33 @@ html:not(.js) .needs-js { display: none; }
 .talk small { display: block; font-size: 15px; line-height: 23px; color: var(--on-sea-note); }
 .talk p { font-size: clamp(19px, 1.5vw, 22px); line-height: 1.5; }
 
+/* Why a hub: a tangle made by hand, or one button. The lines stretch with the space between the names. */
+.why { padding: 56px 0 0; background: var(--sea); color: var(--on-sea); }
+.why :is(h2, h3) { color: inherit; }
+.why .head p { color: var(--on-sea-soft); }
+.compare { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; margin-top: 56px; }
+.compare > div { padding: 32px; border-radius: 16px; background: var(--bubble); }
+.compare > div + div { background: var(--answer); }
+.web { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 14px; height: 216px; margin: 28px 0; font-weight: 500; font-size: 17px; line-height: 24px; }
+.web ul { display: grid; grid-auto-rows: 1fr; align-items: center; }
+.web li { display: flex; align-items: center; gap: 10px; white-space: nowrap; }
+.web li::before { content: ""; flex: none; width: 14px; height: 14px; border-radius: 50%; background: var(--c); }
+.web .to li::before { width: 4px; height: 20px; border-radius: 2px; }
+.web div { position: relative; }
+.web svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.web path { fill: none; stroke: var(--jade); stroke-width: 7px; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+.web .flow path { stroke: var(--ivory); stroke-width: 3px; stroke-dasharray: 1 23; animation: flow 1.6s linear infinite; }
+.tangle path { stroke: var(--on-sea-note); stroke-width: 2px; }
+.web img { position: absolute; inset: 0; margin: auto; border-radius: 20px; }
+@keyframes flow { to { stroke-dashoffset: -24px; } }
+.asleep .flow path { animation-play-state: paused; }
+.compare > div > ul { display: grid; gap: 12px; }
+.compare > div > ul li { position: relative; padding-left: 32px; color: var(--on-sea-soft); }
+.compare > div > ul li::before, .more li::after { content: ""; position: absolute; left: 2px; top: 13px; width: 16px; height: 2px; background: var(--on-sea-note); }
+.compare > div > .more li { color: inherit; }
+.compare > div > .more li::before, .more li::after { background: #3CC48F; }
+.more li::after { rotate: 90deg; }
+
 /* The deep: the apps the arms reach for, and the assistants */
 .head { display: flex; gap: 64px; align-items: end; justify-content: space-between; }
 .head p { flex: 0 1 560px; }
@@ -109,6 +136,16 @@ html:not(.js) .needs-js { display: none; }
 .who li { display: flex; align-items: center; gap: 12px; height: 44px; padding-left: 8px; font-weight: 500; }
 .who li::before { content: ""; flex: none; width: 14px; height: 14px; border-radius: 50%; background: var(--c); }
 .who p { max-width: 760px; margin-top: 24px; color: var(--on-sea-note); }
+
+/* The three ways to work */
+.ways { padding-top: 112px; }
+.ways ol { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 32px; margin-top: 56px; }
+.ways li { display: flex; flex-direction: column; }
+.pic { position: relative; height: 300px; margin-bottom: 24px; border-radius: 16px; background: var(--sky); overflow: hidden; }
+.ways h3 + p { margin: 8px 0 20px; }
+.say { margin-top: auto; padding: 14px 20px 16px; border-radius: 16px; background: var(--field); color: var(--strong); }
+.say small { display: block; font-size: 15px; line-height: 23px; color: var(--muted); }
+.aside { max-width: 840px; margin-top: 40px; color: var(--muted); }
 
 /* What happens: the arm crawls along the numbers */
 .steps { position: relative; padding: 112px 0 128px; overflow: clip; }
@@ -140,7 +177,7 @@ html:not(.js) .needs-js { display: none; }
 
 /* What you decide */
 .facts { padding-bottom: 128px; }
-.facts ul { display: grid; grid-template-columns: repeat(3, 1fr); gap: 48px 32px; margin-top: 48px; }
+.facts ul { display: grid; grid-template-columns: repeat(4, 1fr); gap: 48px 32px; margin-top: 48px; }
 .facts li { border-top: 2px solid var(--strong); padding-top: 22px; }
 .facts p { margin-top: 8px; }
 
@@ -220,6 +257,10 @@ footer ul + p { margin-top: 24px; }
   .facts ul { grid-template-columns: 1fr 1fr; }
   .notes { grid-template-columns: repeat(3, 1fr); margin-top: 48px; }
   .apps, .who ul { grid-template-columns: repeat(3, 1fr); }
+  .compare { grid-template-columns: 1fr; gap: 16px; }
+  .ways ol { grid-template-columns: 1fr; gap: 40px; }
+  .js .ways li { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); grid-template-rows: auto 1fr auto; column-gap: 32px; }
+  .js .pic { grid-row: 1 / span 3; margin: 0; }
 }
 
 @media (max-width: 820px) {
@@ -234,6 +275,12 @@ footer ul + p { margin-top: 24px; }
   .head { display: block; }
   .head p { margin-top: 16px; }
   .deep, .steps { padding: 72px 0; }
+  .why { padding-top: 32px; }
+  .compare { margin-top: 32px; }
+  .compare > div { padding: 24px; }
+  .web { height: 200px; }
+  .ways { padding-top: 72px; }
+  .ways ol { margin-top: 32px; }
   .apps { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .who { margin-top: 56px; }
   .who h3 { margin-bottom: 12px; }
@@ -255,6 +302,17 @@ footer ul + p { margin-top: 24px; }
 }
 
 @media (max-width: 600px) {
+  .web { gap: 6px; font-size: 14px; }
+  .web li { gap: 6px; }
+  .web li::before { width: 10px; height: 10px; }
+  .web .to li::before { height: 16px; }
+  .web img { width: 56px; height: 56px; border-radius: 13px; }
+  .web path { stroke-width: 5px; }
+  .web .flow path { stroke-width: 2px; }
+  .tangle path { stroke-width: 1.5px; }
+  .ways ol { gap: 56px; }
+  .js .ways li { display: flex; }
+  .js .pic { margin-bottom: 24px; }
   .apps { gap: 4px 8px; }
   .apps span { position: absolute; clip-path: inset(50%); }
   .picture { max-width: 480px; }
@@ -269,6 +327,8 @@ footer ul + p { margin-top: 24px; }
 }
 
 @media (max-width: 359px) {
+  .compare > div { padding: 24px 16px; }
+  .web img { width: 44px; height: 44px; border-radius: 10px; }
   .top { gap: 4px; }
   .top .brand { gap: 6px; font-size: 16px; }
   .top .brand img { width: 36px; height: 36px; }

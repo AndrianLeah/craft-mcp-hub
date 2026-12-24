@@ -38,10 +38,11 @@
 <header class="top wrap">
   <a class="brand" href="./"><img src="{{@img/mark.svg}}" alt="" aria-hidden="true" width="44" height="44">Craft MCP Hub</a>
   <nav aria-label="{{menu}}">
-    <a href="#apps">{{nav.0}}</a>
-    <a href="#panel">{{nav.1}}</a>
-    <a href="#install">{{nav.2}}</a>
-    <a href="#questions">{{nav.3}}</a>
+    <a href="#why">{{nav.0}}</a>
+    <a href="#apps">{{nav.1}}</a>
+    <a href="#panel">{{nav.2}}</a>
+    <a href="#install">{{nav.3}}</a>
+    <a href="#questions">{{nav.4}}</a>
   </nav>
   <span class="tools">{{each others}}<a href="{{.href}}" hreflang="{{.code}}" lang="{{.code}}">{{.name}}</a>{{end}}<button class="theme needs-js" type="button" aria-label="{{theme}}" title="{{theme}}"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2a10 10 0 0 1 0 20z" fill="currentColor"/></svg></button></span>
 </header>
@@ -59,7 +60,7 @@
     <div class="wrap"><div class="words">
       <h1>{{title}}</h1>
       <p class="lead">{{lead}}</p>
-      <div class="acts"><a class="go" href="#install">{{go}}</a><a class="quiet" href="#how">{{how}}</a></div>
+      <div class="acts"><a class="go" href="#install">{{go}}</a><a class="quiet" href="#why">{{how}}</a></div>
       <p class="note">{{free}}<br>{{unofficial}}</p>
     </div></div>
   </div>
@@ -69,6 +70,18 @@
     <button class="sleep needs-js" type="button">{{sleep}}</button>
   </div></div>
 </section>
+
+<section class="why" id="why"><div class="wrap">
+  <div class="head"><h2>{{why}}</h2><p class="lead">{{why_lead}}</p></div>
+  <div class="compare">
+    <div><h3>{{by_hand.0}}</h3>
+      <div class="web tangle" aria-hidden="true"><ul>{{each few_assistants}}<li style="--c:{{.colour}}">{{.name}}</li>{{end}}</ul><div><svg viewBox="0 0 100 120" preserveAspectRatio="none"><path d="M0 20C58 34 40 33 100 15"/><path d="M0 20C65 6 31 63 100 45"/><path d="M0 20C72 34 22 93 100 75"/><path d="M0 20C58 6 40 123 100 105"/><path d="M0 60C65 46 22 33 100 15"/><path d="M0 60C72 74 40 27 100 45"/><path d="M0 60C58 46 31 93 100 75"/><path d="M0 60C65 74 22 87 100 105"/><path d="M0 100C72 114 31 33 100 15"/><path d="M0 100C58 86 22 63 100 45"/><path d="M0 100C65 114 40 93 100 75"/><path d="M0 100C72 86 31 123 100 105"/></svg></div><ul class="to">{{each few_apps}}<li style="--c:{{.colour}}">{{.name}}</li>{{end}}</ul></div>
+      <ul class="less"><li>{{by_hand.1}}</li><li>{{by_hand.2}}</li><li>{{by_hand.3}}</li></ul></div>
+    <div><h3>{{by_hub.0}}</h3>
+      <div class="web" aria-hidden="true"><ul>{{each few_assistants}}<li style="--c:{{.colour}}">{{.name}}</li>{{end}}</ul><div><svg viewBox="0 0 100 120" preserveAspectRatio="none"><path d="M0 20C28 20 26 60 50 60"/><path d="M0 60C28 60 26 60 50 60"/><path d="M0 100C28 100 26 60 50 60"/><path d="M50 60C74 60 72 15 100 15"/><path d="M50 60C74 60 72 45 100 45"/><path d="M50 60C74 60 72 75 100 75"/><path d="M50 60C74 60 72 105 100 105"/><g class="flow"><path d="M0 20C28 20 26 60 50 60"/><path d="M0 60C28 60 26 60 50 60"/><path d="M0 100C28 100 26 60 50 60"/><path d="M50 60C74 60 72 15 100 15"/><path d="M50 60C74 60 72 45 100 45"/><path d="M50 60C74 60 72 75 100 75"/><path d="M50 60C74 60 72 105 100 105"/></g></svg><img src="{{@img/mark.svg}}" alt="" aria-hidden="true" width="88" height="88"></div><ul class="to">{{each few_apps}}<li style="--c:{{.colour}}">{{.name}}</li>{{end}}</ul></div>
+      <ul class="more"><li>{{by_hub.1}}</li><li>{{by_hub.2}}</li><li>{{by_hub.3}}</li></ul></div>
+  </div>
+</div></section>
 
 <section class="deep" id="apps">
   <canvas aria-hidden="true"></canvas>
@@ -83,6 +96,14 @@
       <p>{{who_note}}</p>
     </div>
   </div>
+</section>
+
+<section class="ways wrap" id="ways">
+  <div class="head"><h2>{{ways}}</h2><p class="lead">{{ways_lead}}</p></div>
+  <ol>{{each way}}
+    <li><div class="pic needs-js" aria-hidden="true"><canvas></canvas></div><h3>{{.0}}</h3><p>{{.1}}</p><p class="say"><small>{{say}}</small> {{.2}}</p></li>{{end}}
+  </ol>
+  <p class="aside">{{ways_note}}</p>
 </section>
 
 <section class="steps" id="how">

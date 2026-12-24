@@ -29,7 +29,7 @@ if (root.dataset.theme) showTheme();
 
 // Movement can be stopped, and stays so on the next visit.
 const sleep = $(".sleep");
-const label = () => { sleep.textContent = data[scenes.asleep ? "wake" : "sleep"]; };
+const label = () => { root.classList.toggle("asleep", scenes.asleep); sleep.textContent = data[scenes.asleep ? "wake" : "sleep"]; };
 sleep.addEventListener("click", () => { scenes.rest(!scenes.asleep); keep("asleep", scenes.asleep ? "yes" : "no"); label(); });
 label();
 

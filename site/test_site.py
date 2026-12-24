@@ -68,6 +68,13 @@ class Built(unittest.TestCase):
                 titles = re.findall(r"^#+ (.+)$", (ROOT / path).read_text(encoding="utf-8"), re.M)
                 self.assertIn(place, [re.sub(r"[^\w -]", "", title.lower()).replace(" ", "-") for title in titles])
 
+    def test_the_tangle_has_as_many_lines_as_it_says(self):
+        for page in self.pages.values():
+            tangle = re.search(r'<h3>([^<]*)</h3>\s*<div class="web tangle".*?</svg>', page, re.S)
+            names = re.findall(r"<li style", tangle[0])  # the assistants' come before the picture, the apps' after
+            self.assertEqual(int(re.search(r"\d+", tangle[1])[0]), tangle[0].count("<path"))
+            self.assertEqual(tangle[0].count("<path"), len(names) * 4)
+
     def test_it_says_it_is_unofficial(self):
         for code, page in self.pages.items():
             said = json.loads((SITE / "i18n" / f"{code}.json").read_text(encoding="utf-8"))
