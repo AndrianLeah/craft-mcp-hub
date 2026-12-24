@@ -32,5 +32,5 @@ The design is [`docs/mockups/landing.figcraft`](../docs/mockups/landing.figcraft
 - `sheet-*` are the design's sheets, 720 × 800: `landing.py <work folder> sheets`.
 - `card-*` are its social cards, 1280 × 640, from its page Screens.
 - `panel-*` are the panel's own pictures of its `readme` scene: `CRAFTHUB_PANEL_DEMO=readme`, with `CRAFTHUB_PANEL_SCREENSHOT`, `CRAFTHUB_PANEL_THEME`, `CRAFTHUB_LANG` and `CRAFTHUB_PANEL_SIZE=480x900` for the narrow ones ([how](../CONTRIBUTING.md#trying-a-change-without-touching-your-own-setup)).
-- `head.webp` is the icon's octopus down to its eye, and `mark.svg` and `touch.png` are the icon ([credits](../assets/icons/README.md)).
+- `head.webp` is the icon's octopus down to its eye, and `icon.webp`, `touch.png` and, for small sizes, `mark.svg` are the icon ([credits](../assets/icons/README.md)).
 - The type is Ubuntu, the panel's own, with only the letters of Western languages ([license](fonts/UFL.txt)).

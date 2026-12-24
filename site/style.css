@@ -105,7 +105,7 @@ html:not(.js) .needs-js { display: none; }
 .web path { fill: none; stroke: var(--jade); stroke-width: 7px; stroke-linecap: round; vector-effect: non-scaling-stroke; }
 .web .flow path { stroke: var(--ivory); stroke-width: 3px; stroke-dasharray: 1 23; animation: flow 1.6s linear infinite; }
 .tangle path { stroke: var(--on-sea-note); stroke-width: 2px; }
-.web img { position: absolute; inset: 0; margin: auto; border-radius: 20px; }
+.web img { position: absolute; inset: 0; width: clamp(56px, 42%, 128px); height: auto; margin: auto; }
 @keyframes flow { to { stroke-dashoffset: -24px; } }
 .asleep .flow path { animation-play-state: paused; }
 .compare > div > ul { display: grid; gap: 12px; }
@@ -306,7 +306,6 @@ footer ul + p { margin-top: 24px; }
   .web li { gap: 6px; }
   .web li::before { width: 10px; height: 10px; }
   .web .to li::before { height: 16px; }
-  .web img { width: 56px; height: 56px; border-radius: 13px; }
   .web path { stroke-width: 5px; }
   .web .flow path { stroke-width: 2px; }
   .tangle path { stroke-width: 1.5px; }
@@ -328,7 +327,7 @@ footer ul + p { margin-top: 24px; }
 
 @media (max-width: 359px) {
   .compare > div { padding: 24px 16px; }
-  .web img { width: 44px; height: 44px; border-radius: 10px; }
+  .web img { width: 48px; }
   .top { gap: 4px; }
   .top .brand { gap: 6px; font-size: 16px; }
   .top .brand img { width: 36px; height: 36px; }
