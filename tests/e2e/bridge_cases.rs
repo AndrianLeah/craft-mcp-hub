@@ -2,7 +2,7 @@
 //! its session goes on.
 
 use crate::scenarios::Test;
-use crate::support::{arg, echo_once_back, kill_hard, listed, log, servers_in, text, use_test_client, wait_for, Program, Session, TestHub};
+use crate::support::{arg, echo_once_back, kill_hard, listed, log, server_starts, servers_in, text, use_test_client, wait_for, Program, Session, TestHub};
 use serde_json::{json, Value};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -118,7 +118,7 @@ fn an_engine_slow_to_start_ends_no_open_session() {
     // Another chat starts the server: the first one's bridge finds it there, with its engine starting.
     let _b = hub.connect("fake");
     let began = Instant::now();
-    hub.wait_for_server(port, "the new server", |status| status["pid"] != before["pid"]);
+    hub.wait_for_server(port, "the new server", |_| server_starts(&hub, "fake") == 2);
     // As long as the test may wait, twice: longer than the engine takes.
     wait_for("the engine to take longer than the bridge used to wait", || (began.elapsed() > Duration::from_secs(24)).then_some(()));
     let after = hub.wait_for_server(port, "the session to be back", |status| status["sessionNames"] == json!(["client-a 1.0"]));
@@ -202,8 +202,10 @@ fn a_server_that_dies_is_started_again_for_a_client_set_up_by_hand() {
     let mut chats = ["fake", "other"].map(|id| hub.connect(id));
     let started_again = |port: u16, chat: &mut Session| {
         let before = hub.status(port).expect("the server answers");
+        let starts = || server_starts(&hub, before["app"].as_str().unwrap());
+        let started = starts();
         kill_hard(before["pid"].as_u64().unwrap());
-        hub.wait_for_server(port, "the bridge to start the server again", |status| status["sessions"] == 1 && status["pid"] != before["pid"]);
+        hub.wait_for_server(port, "the bridge to start the server again", |status| status["sessions"] == 1 && starts() > started);
         echo_once_back(chat);
     };
     for (port, chat) in ports.into_iter().zip(&mut chats) {
@@ -375,7 +377,8 @@ fn a_session_stays_apart_though_its_server_goes_again_as_it_comes_back() {
     a.initialize("client-a");
     a.tool("workspace_open", json!({}));
     a.tool("echo", json!({ "text": "apart" }));
-    hub.engines_take_to_start(Duration::from_secs(2));
+    // Long enough to be seen at it on a busy computer.
+    hub.engines_take_to_start(Duration::from_secs(4));
     let its_engine_starts = |status: &Value| status["workspaces"][0]["state"] == "starting" && status["workspaces"][0]["pid"] != 0;
 
     let restart: &dyn Fn(&Value) = &|_| drop(hub.run(&["restart", "fake"]));

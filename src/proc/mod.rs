@@ -511,10 +511,18 @@ mod tests {
         }
     }
 
+    /// A program that goes on for a minute, and starts no other that would stay behind.
+    fn waiting() -> (std::path::PathBuf, Vec<String>) {
+        if cfg!(windows) {
+            ("ping".into(), ["-n", "61", "127.0.0.1"].map(String::from).to_vec())
+        } else {
+            ("sleep".into(), vec!["60".into()])
+        }
+    }
+
     #[test]
     fn a_program_is_ended_only_as_the_one_that_was_seen() {
-        let (program, args) = hanging(60);
-        // (The one the shell started goes on for its minute: with an output of its own, nobody waits for it.)
+        let (program, args) = waiting();
         let mut child = quiet(Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())).spawn().unwrap();
         let seen = Seen::now(child.id()).unwrap();
         // Another one had its number before.
@@ -534,7 +542,7 @@ mod tests {
 
     #[test]
     fn a_program_started_on_its_own_is_known_to_have_ended() {
-        let (program, args) = hanging(60);
+        let (program, args) = waiting();
         let mut long = spawn_detached(&program, &args).unwrap();
         assert!(!long.ended());
         Seen::now(long.id()).unwrap().end();
@@ -706,13 +714,12 @@ mod tests {
         let helper = if cfg!(windows) { "ping" } else { "sleep" };
         let found = (0..100).find_map(|_| {
             thread::sleep(Duration::from_millis(50));
-            owned.started().into_iter().filter_map(running).find(|program| program.name.to_lowercase().starts_with(helper))
+            owned.started().into_iter().filter_map(running).find(|program| program.name.to_lowercase().starts_with(helper) && program.memory > 0)
         });
         let me = running(std::process::id()).expect("this test runs");
         owned.end_tree();
         let _ = owned.child.wait();
-        let found = found.expect("the program it started is listed");
-        assert!(found.memory > 0, "{found:?}");
+        let found = found.expect("the program it started is listed, with its memory");
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("after 1970").as_secs();
         assert!(found.started_at <= now && found.started_at + 120 > now, "{found:?}");
         assert!(me.memory > 0 && !me.name.is_empty(), "{me:?}");

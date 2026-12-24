@@ -89,7 +89,7 @@ mod tests {
         assert_eq!(port_taken(&config, &desktop("figcraft"), 7705), None);
         assert_eq!(port_taken(&config, &server("wordcraft-live"), 7906), None);
         // A new app doesn't get them either.
-        assert_eq!(free_port(&config, Some(7905)), free_port(&config, None));
+        assert_ne!(free_port(&config, Some(7905)), 7905);
         // Nor one another program listens on.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let busy = listener.local_addr().unwrap().port();

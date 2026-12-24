@@ -399,9 +399,8 @@ fn an_updated_engine_is_started_once_no_session_is_connected() {
     assert_eq!(hub.status(port).expect("the server answers")["engine"]["restarts"], 0);
 
     drop(session);
-    let after =
-        hub.wait_for_server(port, "the engine to restart on the update", |status| status["engine"]["restarts"] == 1 && status["engine"]["state"] == "ready");
-    assert_ne!(after["engine"]["pid"], before);
+    hub.wait_for_server(port, "the engine to restart on the update", |status| status["engine"]["restarts"] == 1 && status["engine"]["state"] == "ready");
+    assert_eq!(hub.engine_starts().len(), 2);
     // Nothing newer since: no more restarts.
     thread::sleep(Duration::from_millis(500));
     assert_eq!(hub.status(port).expect("the server answers")["engine"]["restarts"], 1);

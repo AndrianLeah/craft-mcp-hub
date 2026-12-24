@@ -3,8 +3,8 @@
 
 use crate::scenarios::Test;
 use crate::support::{
-    arg, content, kill_hard, latest_child, let_go_of, library_at, listed, log, port_in_use, seen, servers_in, skip, text, text_json, told_another_is_working,
-    use_test_client, wait_for, wait_gone, Process, Raw, TestHub,
+    arg, content, kill_hard, latest_child, let_go_of, library_at, listed, log, port_in_use, seen, server_starts, servers_in, skip, text, text_json,
+    told_another_is_working, use_test_client, wait_for, wait_gone, Process, Raw, TestHub,
 };
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -108,12 +108,14 @@ fn a_server_nothing_uses_stops_and_the_next_session_starts_it() {
     assert_eq!(shown["detail"], "starts with the next session", "{shown}");
 
     // The next session starts a new server, and its engine.
+    let starts = || (server_starts(&hub, "fake"), hub.engine_starts().len());
+    let before = starts();
     let mut b = hub.connect("fake");
     let init = b.initialize("client-b");
     assert_eq!(init["serverInfo"]["name"], "fake-engine", "{init}");
-    let second = content(&b.tool("echo", json!({ "text": "awake" })))["pid"].clone();
-    assert_ne!(first, second);
-    assert_ne!(hub.status(port).expect("the server answers")["pid"], json!(server.id));
+    assert_eq!(content(&b.tool("echo", json!({ "text": "awake" })))["text"], "awake");
+    let after = starts();
+    assert!(after.0 > before.0 && after.1 > before.1, "{before:?}, then {after:?}");
 }
 
 fn a_quiet_session_does_not_keep_the_engine_running() {
@@ -139,6 +141,7 @@ fn a_quiet_session_does_not_keep_the_engine_running() {
     assert_eq!(idle["sessions"], 1, "{idle}");
     assert_eq!(idle["engine"]["quietStop"], 1, "{idle}");
     wait_gone("the quiet engine", &[first_engine]);
+    let starts = hub.engine_starts().len();
     let shown = listed(&hub, "fake");
     assert_eq!(shown["detail"], "idle: starts on the next request", "{shown}");
 
@@ -151,8 +154,8 @@ fn a_quiet_session_does_not_keep_the_engine_running() {
         "The fake engine was stopped after 1 second with no request, to free its memory and let the app be updated: documents that were open in it are \
          gone. Send the call again to go on."
     );
-    let again = content(&a.tool("echo", json!({ "text": "again" })))["pid"].clone();
-    assert_ne!(again, first);
+    assert_eq!(content(&a.tool("echo", json!({ "text": "again" })))["text"], "again");
+    assert!(hub.engine_starts().len() > starts);
 }
 
 /// A library open in an engine stopped for its quiet sessions is opened again by the request
@@ -267,9 +270,9 @@ fn everything_an_engine_started_ends_with_it() {
     // own memory.
     let listed =
         |status: &Value, at: &str| status.pointer(at).and_then(Value::as_array).and_then(|programs| programs.iter().find(|p| p["pid"] == child.id).cloned());
-    let status = hub.wait_for_server(port, "the engine's program in the status", |status| listed(status, "/engine/programs").is_some());
+    let holds_some = |program: Value| program["memory"].as_u64().is_some_and(|bytes| bytes > 0);
+    let status = hub.wait_for_server(port, "the engine's program in the status", |status| listed(status, "/engine/programs").is_some_and(holds_some));
     let program = listed(&status, "/engine/programs").expect("listed");
-    assert!(program["memory"].as_u64().is_some_and(|bytes| bytes > 0), "{status}");
     assert!(program["name"].as_str().is_some_and(|name| !name.is_empty()), "{status}");
     assert!(program["startedAt"].as_u64().is_some_and(|at| at > 0), "{status}");
     assert!(status["engine"]["memory"].as_u64().is_some_and(|bytes| bytes > 0), "{status}");
@@ -364,7 +367,7 @@ fn a_port_a_program_being_started_has_a_copy_of_is_let_go_of() {
     #[cfg(unix)]
     {
         let port = crate::support::free_port();
-        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).expect("the port is free");
+        let listener = crate::support::listen_on(port);
         let starting = crate::common::Starting::new();
         drop(listener);
         assert!(port_in_use(port), "it has a copy of the port");
@@ -465,7 +468,8 @@ fn an_engine_that_never_gets_ready_is_ended() {
 fn a_quiet_live_server_keeps_the_apps_documents() {
     let hub = TestHub::new("a_quiet_live_server_keeps_the_apps_documents");
     let (_, live_port, _) = hub.add_live_app("fake");
-    hub.stop_quiet_engines_after(0.02);
+    // 3 seconds: more than a busy computer may take to pass a request on to an engine that is ready.
+    hub.stop_quiet_engines_after(0.05);
     let mut a = hub.connect("fake-live");
     a.initialize("client-a");
     assert_eq!(content(&a.tool("echo", json!({ "text": "in the app" })))["text"], "in the app");
@@ -496,8 +500,9 @@ fn a_quiet_private_engine_is_stopped_and_its_session_told() {
     let told = a.tool("echo", json!({ "text": "where was I?" }));
     assert_eq!(told["isError"], true, "{told}");
     assert!(text(&told).starts_with("The fake engine was stopped after 3 seconds with no request"), "{told}");
-    let again = content(&a.tool("echo", json!({ "text": "again" })))["pid"].clone();
-    assert_ne!(again, first);
+    assert_eq!(content(&a.tool("echo", json!({ "text": "again" })))["text"], "again");
+    // The shared one, and the private one twice.
+    assert_eq!(hub.engine_starts().len(), 3);
 }
 
 fn a_session_that_is_done_frees_the_app() {
@@ -524,7 +529,7 @@ fn a_session_that_is_done_frees_the_app() {
     // The next call starts it again, with nothing to be told: the session asked for it.
     let again = a.tool("echo", json!({ "text": "one more thing" }));
     assert_eq!(again["isError"], false, "{again}");
-    assert_ne!(content(&again)["pid"], first);
+    assert_eq!(hub.engine_starts().len(), 2);
 
     // While another session uses it, it keeps running for that one.
     told_another_is_working(&mut b);

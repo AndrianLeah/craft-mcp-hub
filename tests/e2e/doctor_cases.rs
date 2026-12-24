@@ -22,19 +22,24 @@ fn masked(hub: &TestHub, report: &str, names: &[(u16, &str)]) -> String {
     let window = format!("{}{}", arg(hub.home.parent().unwrap()), std::path::MAIN_SEPARATOR);
     text = text.lines().map(|line| line.split_once(&window).map_or(line.to_string(), |(before, _)| format!("{before}<window>"))).collect::<Vec<_>>().join("\n");
     text = text.replace(std::path::MAIN_SEPARATOR, "/");
-    for (port, name) in names {
-        text = text.replace(&port.to_string(), name);
-    }
-    text = text.replace(crafthub::VERSION, "<version>");
-    // A number after each of these; and a time.
-    for lead in ["(pid ", "MCP test  ", " tools in ", " connected · ", ") · ", ", up ", "agents use it (port "] {
+    // A number after a lead; and a time.
+    let without_number = |text: &str, lead: &str| {
         let mut parts = text.split(lead);
         let mut said = parts.next().unwrap_or_default().to_string();
         for part in parts {
             let rest = part.trim_start_matches(|c: char| c.is_ascii_digit() || (lead == ", up " && matches!(c, 'm' | 's' | ' ')));
             said = format!("{said}{lead}{}{rest}", if rest == part { "" } else { "#" });
         }
-        text = said;
+        said
+    };
+    // Before the ports: a process id may be the same number as one.
+    text = without_number(&text, "(pid ");
+    for (port, name) in names {
+        text = text.replace(&port.to_string(), name);
+    }
+    text = text.replace(crafthub::VERSION, "<version>");
+    for lead in ["MCP test  ", " tools in ", " connected · ", ") · ", ", up ", "agents use it (port "] {
+        text = without_number(&text, lead);
     }
     let stamped = |line: &str| if line.starts_with("DIAGNOSIS") { format!("{}<time>", &line[..line.rfind("  ").unwrap() + 2]) } else { line.to_string() };
     text.lines().map(|line| stamped(line).trim_end().to_string()).collect::<Vec<_>>().join("\n")

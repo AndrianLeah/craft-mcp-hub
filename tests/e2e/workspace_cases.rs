@@ -245,7 +245,7 @@ fn a_session_goes_back_to_its_workspace_when_the_server_restarts() {
     let mut b = hub.connect("fake");
     b.initialize("client-b");
     a.tool("workspace_open", json!({}));
-    let before = content(&a.tool("echo", json!({ "text": "apart" })))["pid"].clone();
+    a.tool("echo", json!({ "text": "apart" }));
     // The server tells the bridge which workspace its session is in; the client never sees it.
     assert_eq!(a.notifications("hub/workspace"), Vec::<Value>::new());
 
@@ -263,8 +263,9 @@ fn a_session_goes_back_to_its_workspace_when_the_server_restarts() {
     assert_eq!(told["isError"], true, "{told}");
     assert_eq!(text(&told), "The fake server restarted, and workspace `w1` came back empty: the documents open in it are gone. Send the call again to go on.");
     let again = content(&a.tool("echo", json!({ "text": "again" })))["pid"].clone();
-    assert_ne!(again, before);
     assert_eq!(again, after["workspaces"][0]["pid"]);
+    // The shared one and the private one, on each server.
+    assert_eq!(hub.engine_starts().len(), 4);
 
     // The other session is on the shared engine, as before, and is owed nothing.
     let shared = wait_for("the other session to work again", || {

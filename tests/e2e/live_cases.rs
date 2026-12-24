@@ -138,8 +138,7 @@ fn a_live_server_opens_the_app_when_a_command_needs_it() {
 
     // The person closes the app: that is no failure, and nothing opens it again on its own.
     hub.close_app(control);
-    let status = hub.wait_for_server(live_port, "the engine to rest", |status| status["engine"]["state"] == "idle");
-    assert_eq!(status["live"]["appOpen"], false, "{status}");
+    let status = hub.wait_for_server(live_port, "the engine to rest", |status| status["engine"]["state"] == "idle" && status["live"]["appOpen"] == false);
     assert_eq!(status["engine"]["restarts"], 0, "{status}");
     // Its tools are still listed, from the last time, and so is the engine's answer to initialize.
     assert_eq!(tool_names(&a.call("tools/list", json!({}))), ["echo", "rendezvous", "announce", "crash", "app_open", "app_release"]);

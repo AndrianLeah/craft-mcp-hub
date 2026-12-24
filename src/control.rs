@@ -681,7 +681,13 @@ mod tests {
     fn closing(times: usize) -> u16 {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
-        thread::spawn(move || (0..times).for_each(|_| drop(listener.accept())));
+        thread::spawn(move || {
+            (1..times).for_each(|_| drop(listener.accept()));
+            // Whoever finds the last connection closed finds the port free.
+            let last = (times > 0).then(|| listener.accept());
+            drop(listener);
+            drop(last);
+        });
         port
     }
 

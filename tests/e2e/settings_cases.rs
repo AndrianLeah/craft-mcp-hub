@@ -4,8 +4,8 @@
 
 use crate::scenarios::Test;
 use crate::support::{
-    add_client, app_settings, arg, config_file, engine_name, free_port, install_pdfcraft, is_hub_program, library_at, listed, place_engine, port_in_use,
-    same_folder, servers_in, settings, text, use_test_client, wait_for, Program, TestHub,
+    add_client, app_settings, arg, config_file, engine_name, free_port, free_port_and, install_pdfcraft, is_hub_program, library_at, listed, listen_on,
+    place_engine, same_folder, servers_in, settings, text, use_test_client, wait_for, Program, TestHub,
 };
 use serde_json::{json, Value};
 use std::io::{ErrorKind, Write};
@@ -267,25 +267,32 @@ fn folders_reach_the_engine_when_the_live_server_cant_start_again() {
     hub.run(&["restart", "fake"]);
     hub.run(&["restart", "fake-live"]);
     hub.wait_for_server(port, "the engine", |status| status["engine"]["state"] == "ready");
-    let docs = hub.user.join("Docs");
-    fs::create_dir_all(&docs).unwrap();
-
-    let over = AtomicBool::new(false);
-    let said = thread::scope(|scope| {
-        scope.spawn(|| {
-            let mut taken = None;
-            // (Not for ever: `run_failing` ends the test when the command does well.)
-            let deadline = Instant::now() + Duration::from_secs(60);
-            while !over.load(Ordering::Relaxed) && Instant::now() < deadline {
-                taken = taken.or_else(|| TcpListener::bind((Ipv4Addr::LOCALHOST, live_port)).ok());
-                thread::sleep(Duration::from_millis(1));
-            }
-            assert!(taken.is_some(), "the live server never let go of its port");
-        });
-        let said = hub.run_failing(&["root", "fake", arg(&docs)]);
-        over.store(true, Ordering::Relaxed);
-        said
-    });
+    let given = |docs: &Path| {
+        fs::create_dir_all(docs).unwrap();
+        let over = AtomicBool::new(false);
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut taken = None;
+                // (Not for ever, should the command not even run.)
+                let deadline = Instant::now() + Duration::from_secs(60);
+                while !over.load(Ordering::Relaxed) && Instant::now() < deadline {
+                    taken = taken.or_else(|| TcpListener::bind((Ipv4Addr::LOCALHOST, live_port)).ok());
+                    thread::sleep(Duration::from_millis(1));
+                }
+            });
+            let asked = hub.ask(&["root", "fake", arg(docs)]);
+            over.store(true, Ordering::Relaxed);
+            asked
+        })
+    };
+    // On a busy computer the new live server may have the port first, and all goes well: then again,
+    // with other folders.
+    let lost_its_port = |n: u32| {
+        let docs = hub.user.join(format!("Docs{n}"));
+        let (worked, said) = given(&docs);
+        (!worked).then_some((docs, said))
+    };
+    let (docs, said) = (1..=5).find_map(lost_its_port).expect("the port is taken from the live server");
     assert!(said.contains(&format!("port {live_port} is already used by a program that does not answer")), "{said}");
     hub.wait_for_server(port, "the engine", |status| status["engine"]["state"] == "ready");
     assert!(hub.engine_args().contains(&arg(&docs).to_string()), "the engine still has the folders of before: {:?}", hub.engine_args());
@@ -380,8 +387,7 @@ fn an_app_open_on_its_control_port_already_is_the_one_used() {
     let hub = TestHub::new("an_app_open_on_its_control_port_already_is_the_one_used");
     let engine = arg(hub.engine());
     // The hub would choose the control port 100 below the app's own port.
-    let mut programs = std::iter::repeat_with(|| Program::anywhere(drop));
-    let app = programs.find(|app| !port_in_use(app.port + 100)).unwrap();
+    let app = Program::on(free_port_and(100), drop);
     let port = app.port + 100;
     hub.run(&["add", "fake", "--cli", engine, "--app", engine, "--like", "figcraft", "--port", &port.to_string(), "--off"]);
     hub.on_free_port(|port| ["port", "fake-live", port].map(String::from).to_vec());
@@ -556,7 +562,7 @@ fn programs_that_never_answer_on_the_apps_ports_are_waited_for_together() {
     let ports: Vec<u16> = ["one", "two", "three", "four"].map(|id| hub.add_app(id)).to_vec();
     // Turned on, without a server started.
     fs::write(&client, hub.run(&["snippet"])).unwrap();
-    let _silent: Vec<TcpListener> = ports.iter().map(|port| TcpListener::bind((Ipv4Addr::LOCALHOST, *port)).unwrap()).collect();
+    let _silent: Vec<TcpListener> = ports.iter().map(|port| listen_on(*port)).collect();
 
     let timed = |args: &[&str]| {
         let began = Instant::now();

@@ -1,7 +1,9 @@
 //! The tests: what an AI client and the person using the hub see, through `crafthub serve` and
 //! `crafthub connect` as clients use them.
 
-use crate::support::{arg, content, initialize_request, kill_hard, let_go_of, log, text, text_json, told_another_is_working, wait_for, Raw, Session, TestHub};
+use crate::support::{
+    arg, content, initialize_request, kill_hard, let_go_of, log, server_starts, text, text_json, told_another_is_working, wait_for, Raw, Session, TestHub,
+};
 use serde_json::{json, Value};
 use std::time::Duration;
 use std::{fs, thread};
@@ -156,7 +158,11 @@ fn the_status_document_is_spelled_as_ever() {
     b.initialize("client-b");
     b.tool("workspace_open", json!({}));
     a.tool("echo", json!({ "text": "hi" }));
-    let programs = |status: &Value| status.pointer("/engine/programs/0").is_some() && status.pointer("/workspaces/0/programs/0").is_some();
+    // (What a session has just been answered may not count for a moment yet.)
+    let programs = |status: &Value| {
+        let holds_some = |at: &str| status.pointer(at).and_then(Value::as_u64).is_some_and(|memory| memory > 0);
+        holds_some("/engine/programs/0/memory") && holds_some("/workspaces/0/programs/0/memory") && status["requests"] != 0
+    };
     let status = hub.wait_for_server(port, "both engines' programs", programs);
     assert_eq!(told_by_kind(&status).to_string(), STATUS, "{status}");
     let listed = text_json(&b.tool("workspace_list", json!({})));
@@ -164,7 +170,7 @@ fn the_status_document_is_spelled_as_ever() {
 
     let mut live = hub.connect("fake-live");
     live.initialize("client-a");
-    let status = hub.wait_for_server(live_port, "the live server", |status| status["engine"]["state"] == "idle");
+    let status = hub.wait_for_server(live_port, "the live server", |status| status["engine"]["state"] == "idle" && status["sessions"] == 1);
     assert_eq!(told_by_kind(&status).to_string(), LIVE_STATUS, "{status}");
 }
 
@@ -305,7 +311,7 @@ fn a_crashed_engine_is_restarted() {
     let port = hub.add_app("fake");
     let mut a = hub.connect("fake");
     a.initialize("client-a");
-    let before = content(&a.tool("echo", json!({ "text": "before" })))["pid"].clone();
+    a.tool("echo", json!({ "text": "before" }));
 
     // The engine dies halfway through a request: the session hears it at once.
     let answer = a.call("tools/call", json!({ "name": "crash", "arguments": {} }));
@@ -313,8 +319,7 @@ fn a_crashed_engine_is_restarted() {
 
     // The server starts it again, and the same session carries on with the new one.
     hub.wait_for_server(port, "the engine to restart", |status| status["engine"]["state"] == "ready" && status["engine"]["restarts"] == 1);
-    let after = content(&a.tool("echo", json!({ "text": "after" })))["pid"].clone();
-    assert_ne!(before, after);
+    assert_eq!(content(&a.tool("echo", json!({ "text": "after" })))["text"], "after");
     assert_eq!(hub.engine_starts().len(), 2);
 }
 
@@ -339,8 +344,7 @@ fn an_engine_that_exits_between_requests_waits_for_the_next_one() {
     let told = a.tool("echo", json!({ "text": "where was I?" }));
     assert_eq!(told["isError"], true, "{told}");
     assert_eq!(text(&told), "The fake engine exited on its own: documents that were open in it are gone. Send the call again to go on.");
-    let after = content(&a.tool("echo", json!({ "text": "after" })))["pid"].clone();
-    assert_ne!(before, after);
+    assert_eq!(content(&a.tool("echo", json!({ "text": "after" })))["text"], "after");
     assert_eq!(hub.engine_starts().len(), 2);
     let status = hub.status(port).expect("the server answers");
     assert_eq!(status["engine"]["restarts"], 0, "a start on request is a wake-up, not a restart: {status}");
@@ -351,17 +355,17 @@ fn the_bridge_reconnects_when_the_server_restarts() {
     let port = hub.add_app("fake");
     let mut a = hub.connect("fake");
     a.initialize("client-a");
-    let before = hub.status(port).expect("the server answers");
 
     // A request the engine is holding when the server goes away is answered, not left hanging.
     let held = a.request("tools/call", json!({ "name": "rendezvous", "arguments": { "text": "nobody comes" } }));
+    hub.wait_for_server(port, "the request to reach the engine", |status| status["pending"] == 1);
     hub.run(&["restart", "fake"]);
     let answer = a.answer(&held);
     assert!(answer["error"]["message"].as_str().is_some_and(|message| message.contains("restarted")), "{answer}");
 
     // The bridge finds the new server and does the handshake again by itself.
     let after = hub.wait_for_server(port, "the bridge to reconnect", |status| status["sessions"] == 1);
-    assert_ne!(after["pid"], before["pid"]);
+    assert_eq!(server_starts(&hub, "fake"), 2);
     assert_eq!(after["sessionNames"], json!(["client-a 1.0"]));
     // Until the bridge has its new connection in hand, a request is told to come back shortly.
     let result = wait_for("the session to work again", || {
