@@ -549,7 +549,7 @@ fn checking(app: &str, port: u16) -> Result<(Conn, Map<String, Value>), CheckErr
 mod tests {
     use super::*;
     use crate::rpc::read_line;
-    use crate::testing::Folder;
+    use crate::testing::{once_let_go_of, Folder};
     use std::sync::mpsc;
 
     /// A connection to a server that takes one line at a time and answers each with the next of
@@ -688,7 +688,7 @@ mod tests {
     /// The look another part of the hub took at the port, or a server that was just stopping.
     #[test]
     fn what_lets_go_of_the_port_without_a_word_does_not_have_it() {
-        assert_eq!(occupant("fake", closing(1)), Occupant::Free);
+        assert!(once_let_go_of(|| occupant("fake", closing(1)) == Occupant::Free));
         assert_eq!(occupant("fake", closing(100)), Occupant::Other(Stranger::Silent));
     }
 

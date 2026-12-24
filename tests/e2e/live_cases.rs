@@ -2,7 +2,7 @@
 //! while it is closed or keeps agents out, and what they leave alone.
 
 use crate::scenarios::Test;
-use crate::support::{arg, content, listed, port_in_use, servers_in, text, told_another_is_working, use_test_client, TestHub};
+use crate::support::{arg, content, let_go_of, listed, servers_in, text, told_another_is_working, use_test_client, TestHub};
 use serde_json::{json, Value};
 use std::time::Duration;
 use std::{fs, thread};
@@ -78,13 +78,13 @@ fn a_live_server_is_turned_on_and_off_on_its_own() {
     let servers = servers_in(&client_file);
     assert_eq!(servers["fake-live"], Value::Null, "{servers}");
     assert_eq!(servers["fake"]["args"], json!(["connect", "fake"]), "{servers}");
-    assert!(!port_in_use(live_port), "the live server still runs");
+    assert!(let_go_of(live_port), "the live server still runs");
 
     // Removing the app forgets its live server too.
     hub.run(&["on", "fake-live"]);
     hub.run(&["remove", "fake"]);
     assert_eq!(servers_in(&client_file), json!({}));
-    assert!(!port_in_use(live_port), "the live server still runs");
+    assert!(let_go_of(live_port), "the live server still runs");
     let said = hub.run_failing(&["on", "fake-live"]);
     assert!(said.contains("not an app the hub knows"), "{said}");
 }

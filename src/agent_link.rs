@@ -60,7 +60,7 @@ pub fn consent_steps(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::Folder;
+    use crate::testing::{once_let_go_of, Folder};
     use std::net::{Ipv4Addr, TcpListener};
 
     #[test]
@@ -80,9 +80,9 @@ mod tests {
         let crashed = Folder::new("agent-link-crashed");
         let free = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
         std::fs::write(crashed.join(CONNECTION_FILE), format!(r#"{{"port":{free}}}"#)).unwrap();
-        assert_eq!(window_port(&[crashed.to_path_buf(), dir.to_path_buf()]), Some(port));
+        assert!(once_let_go_of(|| window_port(&[crashed.to_path_buf(), dir.to_path_buf()]) == Some(port)));
         drop(listener);
-        assert_eq!(window_port(&dirs), None);
+        assert!(once_let_go_of(|| window_port(&dirs).is_none()));
         // An empty file (a window still writing it) or one that isn't a connection is none.
         for text in ["", "{", r#"{"port":0}"#, r#"{"port":70000}"#] {
             std::fs::write(&file, text).unwrap();

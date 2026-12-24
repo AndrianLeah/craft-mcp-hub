@@ -5,7 +5,8 @@
 
 use crate::scenarios::Test;
 use crate::support::{
-    content, echo_once_back, initialize_request, kill_hard, log, port_in_use, server_starts, use_test_client, wait_for, Program, Session, TestHub, DEADLINE,
+    content, echo_once_back, initialize_request, kill_hard, let_go_of, log, port_in_use, server_starts, use_test_client, wait_for, Program, Session, TestHub,
+    DEADLINE,
 };
 use serde_json::{json, Value};
 use std::fs;
@@ -323,7 +324,7 @@ fn a_session_open_when_the_app_is_turned_off_doesnt_turn_it_on_again() {
     a.tool("echo", json!({ "text": "on" }));
 
     hub.run(&["off", "fake"]);
-    assert!(!port_in_use(port), "the server still runs");
+    assert!(let_go_of(port), "the server still runs");
     assert_eq!(server_starts(&hub, "fake"), 1);
     wait_for("the bridge to see the server go", || log(&hub, "fake-client").contains("reconnecting").then_some(()));
     let gone = Instant::now();
@@ -840,5 +841,5 @@ fn the_doctor_names_another_program_on_the_port_and_a_free_one() {
         .and_then(|digits| digits.parse::<u16>().ok())
         .unwrap_or_else(|| panic!("no free port suggested: {report}"));
     assert_ne!(suggested, port, "{report}");
-    assert!(!port_in_use(suggested), "the suggested port {suggested} is taken: {report}");
+    assert!(let_go_of(suggested), "the suggested port {suggested} is taken: {report}");
 }

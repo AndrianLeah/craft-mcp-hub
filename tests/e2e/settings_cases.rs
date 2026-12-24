@@ -149,12 +149,14 @@ fn settings_that_cant_be_read_are_never_changed() {
 /// A check that a command started no server asks the hub (`server_started_on`), never whether the
 /// port is free: any program on the computer may hold a port for an instant, so such a check
 /// failed now and then for nothing (on macOS, 2026-12-18). `port_in_use` stays for a server that
-/// must have let go of its own port. Read from the tests as they are on disk.
+/// must have let go of its own port, and is waited for: whether it has is asked with `let_go_of`,
+/// as a program another test is starting may have a copy of the port (on macOS and Linux,
+/// 2026-12-24). Read from the tests as they are on disk.
 fn checks_that_nothing_started_ask_the_hub() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("e2e");
     // Spelled in two parts, so this line isn't one it finds.
     let free = concat!("port", "_in_use(");
-    let mut wrong = Vec::new();
+    let (mut wrong, mut hasty) = (Vec::new(), Vec::new());
     for entry in fs::read_dir(&dir).expect("the tests' folder").flatten() {
         let path = entry.path();
         let Ok(source) = fs::read_to_string(&path) else { continue };
@@ -162,13 +164,17 @@ fn checks_that_nothing_started_ask_the_hub() {
         for (at, _) in source.match_indices(free) {
             let start = source[..at].rfind([';', '{', '}']).map_or(0, |before| before + 1);
             let end = source[at..].find(';').map_or(source.len(), |after| at + after);
-            if source[start..end].to_lowercase().contains("started") {
-                let line = source[..at].lines().count();
-                wrong.push(format!("{}:{line}: {}", path.file_name().unwrap_or_default().to_string_lossy(), source[start..end].trim()));
+            let statement = source[start..end].trim();
+            let place = || format!("{}:{}: {statement}", path.file_name().unwrap_or_default().to_string_lossy(), source[..at].lines().count());
+            if statement.to_lowercase().contains("started") {
+                wrong.push(place());
+            } else if statement.contains("assert!(") && source[..at].ends_with('!') {
+                hasty.push(place());
             }
         }
     }
     assert!(wrong.is_empty(), "these tell whether a server started by whether its port is free; ask `hub.server_started_on(port)`:\n{}", wrong.join("\n"));
+    assert!(hasty.is_empty(), "these look only once whether a port is free; ask `let_go_of(port)`:\n{}", hasty.join("\n"));
 }
 
 /// Up to version 1.2.2 a program had the settings to itself by making `config.toml.lock`, which it

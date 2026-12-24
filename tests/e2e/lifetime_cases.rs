@@ -3,7 +3,7 @@
 
 use crate::scenarios::Test;
 use crate::support::{
-    arg, content, kill_hard, latest_child, library_at, listed, log, port_in_use, seen, servers_in, skip, text, text_json, told_another_is_working,
+    arg, content, kill_hard, latest_child, let_go_of, library_at, listed, log, port_in_use, seen, servers_in, skip, text, text_json, told_another_is_working,
     use_test_client, wait_for, wait_gone, Process, Raw, TestHub,
 };
 use serde_json::{json, Value};
@@ -21,6 +21,7 @@ pub const ALL: &[Test] = &[
     ("an_engine_that_ignores_its_closed_input_is_ended", an_engine_that_ignores_its_closed_input_is_ended),
     ("a_server_ended_hard_leaves_nothing_running", a_server_ended_hard_leaves_nothing_running),
     ("a_signal_stops_the_server_and_its_engines", a_signal_stops_the_server_and_its_engines),
+    ("a_port_a_program_being_started_has_a_copy_of_is_let_go_of", a_port_a_program_being_started_has_a_copy_of_is_let_go_of),
     ("turning_an_app_off_ends_every_engine_and_what_they_started", turning_an_app_off_ends_every_engine_and_what_they_started),
     ("a_cancelled_request_doesnt_keep_the_engine_running", a_cancelled_request_doesnt_keep_the_engine_running),
     ("an_engine_that_never_gets_ready_is_ended", an_engine_that_never_gets_ready_is_ended),
@@ -51,7 +52,7 @@ fn turning_an_app_off_stops_its_server() {
     // Off: out of the client, and nothing listens on the port any more.
     hub.run(&["off", "fake"]);
     assert_eq!(servers_in(&client_file), json!({}));
-    assert!(!port_in_use(port), "the server still runs");
+    assert!(let_go_of(port), "the server still runs");
     let shown = listed(&hub, "fake");
     assert_eq!(shown["state"], "Off", "{shown}");
     // A session that was open is told the server is gone, instead of waiting on it.
@@ -98,7 +99,7 @@ fn a_server_nothing_uses_stops_and_the_next_session_starts_it() {
     drop(a);
     wait_for("the server to exit", || hub.status(port).is_none().then_some(()));
     wait_gone("the server and its engine", &[server, first_engine]);
-    assert!(!port_in_use(port));
+    assert!(let_go_of(port));
     let log = log(&hub, "fake");
     assert!(log.contains("Nothing has used this server for 1 second: it stops."), "{log}");
     // `crafthub list` says it plainly; the app is as ready for the next session as ever.
@@ -355,6 +356,39 @@ fn a_server_ended_hard_leaves_nothing_running() {
     drop(a);
 }
 
+/// A program that is being started has a copy of the port until it runs: a check that a server let
+/// go of it failed now and then, when another test was starting one (macOS and Linux, 2026-12-24).
+fn a_port_a_program_being_started_has_a_copy_of_is_let_go_of() {
+    #[cfg(windows)]
+    skip("on Windows a program being started has no copy of what is open");
+    #[cfg(unix)]
+    {
+        use std::io::{Read, Write};
+        use std::os::unix::{net::UnixStream, process::CommandExt};
+
+        let port = crate::support::free_port();
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).expect("the port is free");
+        let (mut here, mut there) = UnixStream::pair().expect("a pair of connections");
+        there.set_read_timeout(Some(Duration::from_secs(10))).expect("a time to wait");
+        let mut program = std::process::Command::new("true");
+        // It says that it is there, and runs when it is told to.
+        // SAFETY: only writes and reads, which are async-signal-safe.
+        unsafe {
+            program.pre_exec(move || {
+                there.write_all(b"x")?;
+                there.read_exact(&mut [0])
+            });
+        }
+        let starting = thread::spawn(move || program.status());
+        here.read_exact(&mut [0]).expect("it is being started");
+        drop(listener);
+        assert!(port_in_use(port), "it has a copy of the port");
+        here.write_all(b"x").expect("it waits to be told");
+        assert!(let_go_of(port));
+        assert!(starting.join().expect("it was started").is_ok_and(|status| status.success()));
+    }
+}
+
 /// SIGTERM (a logout, `kill`) stops a server's engines before the server goes. Windows has no such
 /// signal for a server without a console: there its engines go with it however it ends.
 fn a_signal_stops_the_server_and_its_engines() {
@@ -394,7 +428,7 @@ fn turning_an_app_off_ends_every_engine_and_what_they_started() {
 
     hub.run(&["off", "fake"]);
     wait_gone("the server, both engines and their children", &everything);
-    assert!(!port_in_use(port));
+    assert!(let_go_of(port));
     drop((a, b));
 }
 

@@ -1,9 +1,7 @@
 //! The tests: what an AI client and the person using the hub see, through `crafthub serve` and
 //! `crafthub connect` as clients use them.
 
-use crate::support::{
-    arg, content, initialize_request, kill_hard, log, port_in_use, text, text_json, told_another_is_working, wait_for, Raw, Session, TestHub,
-};
+use crate::support::{arg, content, initialize_request, kill_hard, let_go_of, log, text, text_json, told_another_is_working, wait_for, Raw, Session, TestHub};
 use serde_json::{json, Value};
 use std::time::Duration;
 use std::{fs, thread};
@@ -384,7 +382,7 @@ fn the_bridge_follows_the_server_to_another_port() {
 
     // The person moves the app to another port while a session is open.
     let new = hub.move_app("fake");
-    assert!(!port_in_use(old), "the server still runs on its old port");
+    assert!(let_go_of(old), "the server still runs on its old port");
     // The bridge looks the port up again, finds the server there and does the handshake again.
     hub.wait_for_server(new, "the bridge to reconnect on the new port", |status| status["sessions"] == 1);
     let result =

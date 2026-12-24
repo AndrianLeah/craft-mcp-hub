@@ -9,6 +9,8 @@ use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
 
 /// An empty folder of a test's own, deleted when the test is done with it, also when it fails.
 pub struct Folder(PathBuf);
@@ -98,4 +100,21 @@ fn system_path() -> std::ffi::OsString {
         None => ["/usr/bin", "/bin", "/usr/sbin", "/sbin"].map(PathBuf::from).to_vec(),
     };
     std::env::join_paths(folders).expect("the system's folders make a PATH")
+}
+
+/// Whether `free`, a look at a port that something has just let go of, finds it so. It is given a
+/// second: except on Windows, a program that is being started has a copy of all its parent has
+/// open until it runs, so of the port too when another test starts one at that moment, and a look
+/// finds the port in use (on macOS and Linux, 2026-12-24).
+pub fn once_let_go_of(mut free: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(if cfg!(windows) { 0 } else { 1 });
+    loop {
+        if free() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
 }

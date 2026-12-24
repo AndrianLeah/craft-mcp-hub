@@ -2,7 +2,7 @@
 //! run the way a person or an AI client runs it, and waiting with a deadline rather than for a
 //! fixed time.
 
-use crate::common::{install_dir, isolate};
+use crate::common::{install_dir, isolate, once_let_go_of};
 use crate::engine;
 use crafthub::sync::lock;
 use serde_json::{json, Value};
@@ -98,9 +98,15 @@ fn remove_dir(dir: &Path) {
     }
 }
 
-/// Whether something listens on the port, asked the way the hub asks.
+/// Whether something listens on the port, asked the way the hub asks. That something has let go of
+/// its port is asked with [`let_go_of`].
 pub fn port_in_use(port: u16) -> bool {
     TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_err()
+}
+
+/// Whether what had the port has let go of it.
+pub fn let_go_of(port: u16) -> bool {
+    once_let_go_of(|| !port_in_use(port))
 }
 
 /// Where the tests' servers listen: below the ports systems give outgoing connections (from 32768
