@@ -83,7 +83,7 @@ pub const SLEEP_VAR: &str = "CRAFTHUB_E2E_SLEEP";
 pub const OUTLIVES_APP_VAR: &str = "CRAFTHUB_E2E_OUTLIVES_APP";
 
 fn reach_app(port: u16) -> std::io::Result<TcpStream> {
-    TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), Duration::from_secs(1))
+    TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), Duration::from_secs(10))
 }
 
 /// The value that follows a flag.

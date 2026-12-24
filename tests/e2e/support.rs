@@ -85,9 +85,18 @@ fn run() -> &'static Run {
 }
 
 /// Makes the copies before the first test starts a program: on Linux one that is being started has
-/// what is open for writing here open too, and a program open for writing can't be run.
+/// what is open for writing here open too, and a program open for writing can't be run. Each is run
+/// once: an antivirus holds a program it doesn't know, for longer than the hub waits for one's help
+/// when every test starts it at the same moment (seen on Windows, 2026-12-24).
 pub fn prepare() {
-    run();
+    let Run { dir, hub, engine } = run();
+    let first = dir.join("first");
+    for program in [hub, engine] {
+        let mut command = Command::new(program);
+        isolate(&mut command, &first.join("hub"), &first.join("user")).env(engine::RECORD_VAR, first.join("engine-starts.jsonl")).arg("--help");
+        let said = command.stdin(Stdio::null()).output().expect("the tests' programs run");
+        assert!(said.status.success(), "{} --help: {said:?}", program.display());
+    }
 }
 
 /// Removes this run's folder, once every test is done.

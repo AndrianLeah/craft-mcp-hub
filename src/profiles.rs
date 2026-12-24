@@ -187,13 +187,13 @@ pub fn probe(cli: &[String]) -> Option<Profile> {
     Some(from_help(&format!("{general}\n{}", help(cli, &["mcp", "--help"], HELP_WITHIN).text)))
 }
 
-/// How long a tool has to say its help when a person asked for it. It is only asked what it can do,
-/// so it isn't waited for as an engine is.
-const HELP_WITHIN: Duration = Duration::from_secs(20);
+/// How long a tool has to say its help when a person asked for it: as long as an engine has to start.
+/// One just installed can be slow the first time it runs, as while an antivirus looks at it.
+const HELP_WITHIN: Duration = Duration::from_secs(60);
 
 /// How long it has when it is asked for [`agent_link`]. An app's server asks before it listens on
 /// its port, and a chat waits 30 seconds for that.
-const AGENT_LINK_WITHIN: Duration = Duration::from_secs(12);
+const AGENT_LINK_WITHIN: Duration = Duration::from_secs(20);
 
 /// Asks a tool for its help.
 fn help(cli: &[String], ask: &[&str], within: Duration) -> proc::Output {
