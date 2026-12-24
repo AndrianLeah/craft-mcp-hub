@@ -342,7 +342,8 @@ fn a_server_ended_hard_leaves_nothing_running() {
     let child = hub.child_of(&engine);
 
     kill_hard(server.id);
-    wait_for("the server to be gone", || (!port_in_use(port)).then_some(()));
+    // (Not its port to be free: a's bridge starts the next server 2 seconds later.)
+    wait_gone("the server", &[server]);
     if cfg!(windows) {
         // They ran in a job the system ended with the server.
         wait_gone("the engine and its child, with the server", &[engine, child]);

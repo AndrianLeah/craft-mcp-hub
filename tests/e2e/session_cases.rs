@@ -5,8 +5,8 @@
 
 use crate::scenarios::Test;
 use crate::support::{
-    content, echo_once_back, initialize_request, kill_hard, let_go_of, listen_on, log, port_in_use, server_starts, use_test_client, wait_for, Program, Session,
-    TestHub, DEADLINE,
+    content, echo_once_back, initialize_request, kill_hard, let_go_of, listen_on, log, port_in_use, server_starts, use_test_client, wait_for, wait_gone,
+    Process, Program, Session, TestHub, DEADLINE,
 };
 use serde_json::{json, Value};
 use std::fs;
@@ -553,6 +553,7 @@ fn a_server_told_to_stop_is_heard_out() {
     let announce = json!({ "name": "announce", "arguments": { "text": "all answered" } });
     asking.send(&json!({ "jsonrpc": "2.0", "id": "last", "method": "tools/call", "params": announce }));
     other.expect("the announcement", |message| message["method"] == "notifications/message");
+    let server = Process::seen(hub.status(port).expect("the server answers")["pid"].as_u64().unwrap());
     let mut stopping = hub.hub_connection(port).expect("the server takes connections");
     stopping.send(&json!({ "jsonrpc": "2.0", "id": "stop", "method": "hub/shutdown" }));
     assert_eq!(stopping.answer(&json!("stop")).expect("the server answers")["result"]["stopping"], true);
@@ -562,7 +563,8 @@ fn a_server_told_to_stop_is_heard_out() {
     let answered: Vec<&Value> = said.iter().filter(|message| message["result"]["app"] == "fake").map(|answer| &answer["id"]).collect();
     assert_eq!(answered, ids.iter().collect::<Vec<_>>());
     drop(asking);
-    wait_for("the server to stop", || (!port_in_use(port)).then_some(()));
+    // (Not its port to be free: the other session's bridge starts the next server 2 seconds later.)
+    wait_gone("the server", &[server]);
 }
 
 // ------------------------------------------------------------ sessions that misbehave
