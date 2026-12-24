@@ -2,10 +2,22 @@
 //! notices to the sessions using it.
 
 use super::*;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 
 /// How many requests of a session may wait for their turn. With more, what it sends is read once
 /// there is room.
 const REQUEST_QUEUE: usize = 1024;
+
+/// Does something of a session's. Broken off by a fault in the hub, it ends the session's connection:
+/// left open, what the session asked for, or asks for next, would never be answered. Its bridge
+/// connects again. Returns whether it was done. (The log has the fault: see `log_faults`.)
+fn or_hang_up(client: &Client, what: impl FnOnce()) -> bool {
+    let done = catch_unwind(AssertUnwindSafe(what)).is_ok();
+    if !done {
+        client.disconnect();
+    }
+    done
+}
 
 /// Whether a request for a list asks for its first page.
 fn first_page(message: &Map<String, Value>) -> bool {
@@ -58,7 +70,7 @@ impl Server {
             let worker = worker.get_or_insert_with(|| {
                 let (requests, arriving) = mpsc::sync_channel(REQUEST_QUEUE);
                 let (server, client) = (self.clone(), client.clone());
-                thread::spawn(move || arriving.iter().for_each(|request| server.handle_request(&client, request)));
+                thread::spawn(move || arriving.iter().all(|request| or_hang_up(&client, || server.handle_request(&client, request))));
                 requests
             });
             if worker.send(request).is_err() {
@@ -77,7 +89,7 @@ impl Server {
             if used && in_use.is_none() {
                 in_use = Some(InUse::of(&self.uses));
             }
-            match message {
+            let heard = or_hang_up(&client, || match message {
                 Ok(Value::Object(message)) => hear(message),
                 Ok(Value::Array(batch)) => {
                     for item in batch {
@@ -87,6 +99,9 @@ impl Server {
                     }
                 }
                 _ => client.send_value(&rpc::error(&Value::Null, rpc::NOT_JSON, "Invalid JSON")),
+            });
+            if !heard {
+                break;
             }
             // Whoever only asked the status has been answered. On a busy computer it may be seconds
             // before the end of its connection is seen, and more keep asking.
@@ -478,5 +493,22 @@ impl Server {
             return format!("Released: the {app} engine wasn't running.");
         }
         text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_fault_in_what_a_session_asks_for_ends_its_connection() {
+        let ended = Arc::new(AtomicBool::new(false));
+        let (out, _told) = mpsc::sync_channel(1);
+        let hang_up = ended.clone();
+        let client = Client::new(1, out, &Arc::default(), Box::new(move || hang_up.store(true, Ordering::SeqCst)));
+        assert!(or_hang_up(&client, || {}));
+        assert!(!ended.load(Ordering::SeqCst), "nothing went wrong");
+        assert!(!or_hang_up(&client, || panic!("on purpose")));
+        assert!(ended.load(Ordering::SeqCst), "it would wait for an answer that never comes");
     }
 }

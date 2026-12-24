@@ -367,9 +367,21 @@ fn block_stop_signals() -> libc::sigset_t {
 /// that it didn't start, and it mustn't turn up when the port is free again.
 const PORT_TRIES: Duration = Duration::from_secs(3);
 
+/// Has a fault in the hub written to the server's log. It would be told only on the server's
+/// output, which nobody reads: what it broke off would have no reason anywhere.
+fn log_faults(log: Logger) {
+    let usual = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |fault| {
+        log.write(&format!("A fault in the hub: {}", fault.to_string().replace('\n', " ")));
+        usual(fault);
+    }));
+}
+
 /// Runs the server until it is told to shut down. Returns the process exit code.
 pub fn run(spec: ServerSpec) -> i32 {
     let log = Logger::new(&spec.app);
+    // With a log of its own: a fault may come while the other is being written to.
+    log_faults(Logger::new(&spec.app));
     // A status check elsewhere may hold the port for an instant, so a busy port gets a few tries:
     // for a time, as each look at who has it may take seconds.
     let deadline = Instant::now() + PORT_TRIES;

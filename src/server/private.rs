@@ -270,16 +270,16 @@ impl Server {
         Ok(if !to.is_private() {
             format!("This session is on the shared engine now.{left}")
         } else {
-            match to.sessions() {
-                1 => format!(
+            // Not itself: put back here by its bridge, it may not count as a session yet.
+            match to.members().iter().filter(|other| other.id != client.id).count() {
+                0 => format!(
                     "This session is in workspace `{name}` now: a private engine, apart from the other sessions. Other sessions can join it with workspace_open {{\"name\": \"{name}\"}}; workspace_leave goes back to the shared engine.{left}",
                     name = to.name
                 ),
-                n => format!(
-                    "This session is in workspace `{}` now, with {} other session{}.{left}",
+                others => format!(
+                    "This session is in workspace `{}` now, with {others} other session{}.{left}",
                     to.name,
-                    n - 1,
-                    if n == 2 { "" } else { "s" }
+                    if others == 1 { "" } else { "s" }
                 ),
             }
         })

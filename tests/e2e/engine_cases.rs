@@ -27,6 +27,7 @@ pub const ALL: &[Test] = &[
     ("an_engine_started_since_the_update_is_left_running", an_engine_started_since_the_update_is_left_running),
     ("an_engine_started_again_after_a_crash_is_the_updated_one_too", an_engine_started_again_after_a_crash_is_the_updated_one_too),
     ("a_session_back_on_the_same_server_has_lost_nothing", a_session_back_on_the_same_server_has_lost_nothing),
+    ("a_session_back_before_the_server_counts_it_is_answered", a_session_back_before_the_server_counts_it_is_answered),
     ("a_session_back_on_the_same_server_hears_what_became_of_its_engine", a_session_back_on_the_same_server_hears_what_became_of_its_engine),
     ("a_workspace_that_ended_meanwhile_is_told_to_all_who_come_back", a_workspace_that_ended_meanwhile_is_told_to_all_who_come_back),
     ("a_session_from_another_server_is_told_what_it_lost_with_it", a_session_from_another_server_is_told_what_it_lost_with_it),
@@ -349,8 +350,12 @@ struct Connected(Raw, u64);
 impl Connected {
     fn to(hub: &TestHub, port: u16) -> Connected {
         let mut session = Connected(hub.hub_connection(port).expect("the server takes connections"), 0);
-        session.call("initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "client", "version": "1.0" } }));
+        session.initialize();
         session
+    }
+
+    fn initialize(&mut self) {
+        self.call("initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "client", "version": "1.0" } }));
     }
 
     fn call(&mut self, method: &str, params: Value) -> Value {
@@ -483,6 +488,24 @@ fn a_session_back_on_the_same_server_has_lost_nothing() {
     assert_eq!(told["isError"], true, "{told}");
     assert!(told["content"][0]["text"].as_str().is_some_and(|text| text.contains("documents that were open in it are gone")), "{told}");
     assert_eq!(back.echo()["isError"], false);
+}
+
+/// It asks to be put back in its private workspace without waiting to hear that it is connected: the
+/// server counted nobody there, itself included, and stopped reading what the session sent.
+fn a_session_back_before_the_server_counts_it_is_answered() {
+    let hub = TestHub::new("a_session_back_before_the_server_counts_it_is_answered");
+    let port = hub.add_app("fake");
+    hub.run(&["restart", "fake"]);
+    let mut before = Connected::to(&hub, port);
+    before.tool("workspace_open", json!({}));
+    let on_private = before.place_after("echo");
+    let apart = content(&before.echo())["pid"].clone();
+    drop(before);
+
+    let mut back = Connected(hub.hub_connection(port).expect("the server takes connections"), 0);
+    assert_eq!(back.call("hub/workspace", on_private.clone()), json!({ "workspace": "w1", "instance": on_private["instance"] }));
+    back.initialize();
+    assert_eq!(content(&back.echo())["pid"], apart);
 }
 
 /// The server went on, but not the engine the session had worked in: another one is running by the
