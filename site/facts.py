@@ -24,6 +24,7 @@ LINKS = {
     "github": REPOSITORY,
     "technical": f"{REPOSITORY}/blob/main/TECHNICAL.md",
     "ways": f"{REPOSITORY}/blob/main/TECHNICAL.md#install-in-detail",
+    "assistants": f"{REPOSITORY}/blob/main/TECHNICAL.md#ai-clients",
     "news": f"{REPOSITORY}/blob/main/CHANGELOG.md",
     "security": f"{REPOSITORY}/blob/main/SECURITY.md",
     "license": f"{REPOSITORY}/blob/main/LICENSE",

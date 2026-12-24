@@ -41,8 +41,8 @@
   },
   "apps": "{apps} apps within its reach.",
   "apps_lead": "Point at one, or tap it. One button adds them all to your assistants.",
-  "who": "{assistants} assistants can call on it.",
-  "who_note": "The assistant has to run on your computer. One that only runs in a web browser, like ChatGPT on the web, can’t reach your apps.",
+  "who": "{assistants} assistants, ready to connect.",
+  "who_note": "Yours isn’t here? [You can add it](assistants), if it runs on your computer and works with MCP. One that only runs in a web browser, like ChatGPT on the web, can’t reach your apps.",
   "steps": "What happens when you ask",
   "step": [
     ["You ask", "In any chat, name the app and say what you need."],

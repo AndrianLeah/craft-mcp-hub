@@ -41,8 +41,8 @@
   },
   "apps": "{apps} app a portata di tentacolo.",
   "apps_lead": "Passa il mouse su una, o toccala. Un solo pulsante le aggiunge tutte ai tuoi assistenti.",
-  "who": "{assistants} assistenti possono chiamarlo.",
-  "who_note": "L’assistente deve girare sul tuo computer. Uno che gira solo nel browser, come ChatGPT sul web, non può raggiungere le tue app.",
+  "who": "{assistants} assistenti, pronti da collegare.",
+  "who_note": "Il tuo non c’è? [Puoi aggiungerlo](assistants), se gira sul tuo computer e funziona con MCP. Uno che gira solo nel browser, come ChatGPT sul web, non può raggiungere le tue app.",
   "steps": "Cosa succede quando chiedi",
   "step": [
     ["Tu chiedi", "In una chat qualsiasi, di’ quale app usare e cosa ti serve."],
