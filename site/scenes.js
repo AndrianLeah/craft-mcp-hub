@@ -330,14 +330,19 @@ class Surface extends Scene {
   async ask(i, aloud) {
     const me = this.turn = {}, gone = () => this.turn !== me, { tool, sheet, u } = this, you = $("#you"), they = $("#they");
     this.begun = true;
-    const say = text => { they.setAttribute("aria-live", aloud ? "polite" : "off"); they.textContent = text; };
+    const say = text => {
+      they.setAttribute("aria-live", aloud ? "polite" : "off");
+      they.textContent = text;
+      if (they.parentElement.classList.replace("waiting", "answered") && moving()) they.animate([{ opacity: 0, translate: "0 8px" }, { opacity: 1, translate: "0 0" }], { duration: 350, easing: "ease-out" });
+    };
     $$(".chips button", this.el).forEach((button, n) => button.setAttribute("aria-pressed", n === i));
     you.textContent = this.asks[i][0];
     const finish = () => { this.busy = false; this.done = 1; this.toolAt = this.tool.home; say(this.asks[i][1]); };
     this.finish = () => { this.turn = null; this.asked = i; for (const a of [this.tool, this.sheet]) a.deep.jump(0); finish(); };
     if (!moving()) { this.finish(); this.settle(); this.paint(); return; }
     they.setAttribute("aria-live", "off");
-    they.textContent = "…";
+    they.textContent = "";
+    they.parentElement.className = "waiting";
     this.busy = false;
     this.toolAt = tool.home;
     tool.deep.to = 640 * u;

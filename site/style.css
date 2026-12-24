@@ -76,6 +76,15 @@ html:not(.js) .needs-js { display: none; }
 .talk { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; }
 .talk > div { min-height: 112px; padding: 16px 24px 24px; border-radius: 16px; background: var(--bubble); }
 .talk > div + div { background: var(--answer); }
+/* While the assistant works: the suckers of an arm, from the big ones to its tip, in a ripple. They lie on the answer's first line. */
+.working { display: none; align-items: center; gap: 6px; height: 0; translate: 0 18px; }
+.waiting .working { display: flex; }
+.working i { --s: 18px; flex: none; width: var(--s); height: var(--s); border: calc(var(--s) / 4) solid var(--ivory); border-radius: 50%; animation: ripple 1.2s ease-in-out infinite backwards; }
+.working i:nth-child(2) { --s: 16px; animation-delay: .12s; }
+.working i:nth-child(3) { --s: 14px; animation-delay: .24s; }
+.working i:nth-child(4) { --s: 12px; animation-delay: .36s; }
+.working i:nth-child(5) { --s: 10px; animation-delay: .48s; }
+@keyframes ripple { 0%, 60%, 100% { translate: 0 4px; opacity: .45; } 30% { translate: 0 -6px; opacity: 1; } }
 .talk small { display: block; font-size: 15px; line-height: 23px; color: var(--on-sea-note); }
 .talk p { font-size: clamp(19px, 1.5vw, 22px); line-height: 1.5; }
 
@@ -271,6 +280,6 @@ footer ul + p { margin-top: 24px; }
 
 @media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
 @media (prefers-reduced-motion: reduce) {
-  * { transition: none !important; }
+  * { transition: none !important; animation: none !important; }
   .sleep { display: none; }
 }

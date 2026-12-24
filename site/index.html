@@ -65,7 +65,7 @@
   </div>
   <div class="sea"><div class="wrap">
     <div class="chips needs-js"><span id="try">{{try}}</span>{{each asks}}<button type="button" aria-pressed="false">{{.0}}</button>{{end}}</div>
-    <div class="talk"><div><small>{{you}}</small><p id="you">{{asks.0.1}}</p></div><div><small>{{assistant}}</small><p id="they">{{asks.0.2}}</p></div></div>
+    <div class="talk"><div><small>{{you}}</small><p id="you">{{asks.0.1}}</p></div><div><small>{{assistant}}</small><div class="working" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div><p id="they">{{asks.0.2}}</p></div></div>
     <button class="sleep needs-js" type="button">{{sleep}}</button>
   </div></div>
 </section>
