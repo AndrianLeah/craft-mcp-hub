@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## 1.2.3
+
+A release of fixes, after a review of the whole hub. Among them: a chat is told when its documents are gone, what you stop is stopped, two changes to the same settings at once are both kept, and an update that fails halfway leaves the version you had.
+
+**When you update:**
+
+- Save what your chats have open, then run `crafthub restart all`: a server that is already running stays on the old version until it's restarted. Close the control panel too, and open it again.
+- If you installed the hub in a folder of your own, give it with `CRAFTHUB_INSTALL_DIR` once more: version 1.2.2 didn't note it. From now on an update finds it by itself.
 
 ### Chats and their documents
 
