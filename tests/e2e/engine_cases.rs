@@ -530,9 +530,9 @@ fn a_workspace_that_ended_meanwhile_is_told_to_all_who_come_back() {
     let port = hub.add_app("fake");
     // 1.2 seconds with no session.
     hub.stop_idle_engines_after(0.02);
-    hub.run(&["restart", "fake"]);
-    // Without one connected, the server would end too.
-    let _stays = Connected::to(&hub, port);
+    // Without one connected, the server would end too. This one starts it, however long it takes.
+    let mut stays = hub.connect("fake");
+    stays.initialize("client-stays");
     let (mut first, mut second) = (Connected::to(&hub, port), Connected::to(&hub, port));
     first.tool("workspace_open", json!({}));
     second.tool("workspace_open", json!({ "name": "w1" }));

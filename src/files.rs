@@ -258,6 +258,9 @@ mod tests {
             write_atomic(file, b"one").unwrap();
         }
         let me = std::env::var("USERNAME").unwrap();
+        // In a folder that passes nothing on, a new file has entries of its own, which only this
+        // takes away: on GitHub's Windows computers the temporary folder is one.
+        icacls(&limited, &["/reset"]);
         icacls(&limited, &["/inheritance:r", "/grant:r", &format!("{me}:F")]);
         for file in [&limited, &plain] {
             let before = icacls(file, &[]);

@@ -278,7 +278,10 @@ fn everything_an_engine_started_ends_with_it() {
     let (_, engine) = pids(&hub, port);
     let child = hub.child_of(&engine);
 
-    // A private workspace that ends takes its engine's child along.
+    // A private workspace that ends takes its engine's child along. Another session stays on the
+    // shared engine, which would otherwise be unused meanwhile, and stopped.
+    let mut b = hub.connect("fake");
+    b.initialize("client-b");
     a.tool("workspace_open", json!({}));
     let private = seen(&hub.wait_for_server(port, "the private engine", |status| status["workspaces"][0]["state"] == "ready")["workspaces"][0]["pid"]);
     let private_child = hub.child_of(&private);
@@ -297,7 +300,7 @@ fn everything_an_engine_started_ends_with_it() {
     let child = hub.child_of(&engine);
 
     // Once nobody uses the server, it exits, and nothing of it is left.
-    drop(a);
+    drop((a, b));
     wait_gone("the server, its engine and the engine's child", &[server, engine, child]);
 }
 
