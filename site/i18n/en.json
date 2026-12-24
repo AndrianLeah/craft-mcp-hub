@@ -65,10 +65,10 @@
   ],
   "panel": "See who is working on what.",
   "panel_lead": "The control panel shows your assistants, the apps they work in, and what needs you.",
-  "panel_alt": "The control panel: the assistants on the left, the apps they work in on the right, and a line for each chat between them.",
+  "panel_alt": "The control panel: the assistants on the left, the apps they work in on the right, and between them the octopus, with an arm for each chat.",
   "points": [
-    ["Your assistants", "Each has its own colour, with a line for each chat."],
-    ["The apps in use", "A thick line is at work now. The bars show how busy each app was in the last hour."],
+    ["Your assistants", "Each has its own colour, with an arm for each chat."],
+    ["The apps in use", "A thick arm is at work now. The bars show how busy each app was in the last hour."],
     ["What needs you", "A problem comes with the button that fixes it."],
     ["The other apps", "Ready for when a chat needs them, or off until you turn them on."]
   ],
