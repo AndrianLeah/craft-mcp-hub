@@ -1,0 +1,111 @@
+{
+  "page": "Craft MCP Hub: il tuo assistente AI, nelle app ArtCraft",
+  "description": "Craft MCP Hub collega PhotoCraft, VectorCraft e le altre app ArtCraft agli assistenti AI sul tuo computer. Gratuito e open source, per Windows, Mac e Linux. Non ufficiale.",
+  "card": "Gratuito e open source, per Windows, Mac e Linux. Non ufficiale.",
+  "card_alt": "Un polpo in un mare scuro: un braccio tiene una penna, un altro la spilla finita.",
+  "numbers": {
+    "12": "Dodici",
+    "13": "Tredici",
+    "20": "Venti",
+    "21": "Ventuno",
+    "22": "Ventidue",
+    "23": "Ventitré",
+    "24": "Ventiquattro"
+  },
+  "skip": "Vai al contenuto",
+  "menu": "In questa pagina",
+  "theme": "Chiaro o scuro",
+  "nav": ["Cosa fa", "Le app", "Il pannello", "Installazione", "Domande"],
+  "title": "Chiedi all’AI. L’app giusta viene a galla.",
+  "lead": "Craft MCP Hub mette PhotoCraft, VectorCraft e le altre app ArtCraft nelle mani dei tuoi assistenti AI. Lo configuri una volta: lavorano insieme, ognuno per conto suo, o sul tuo schermo.",
+  "go": "Installalo gratis",
+  "how": "Scopri cosa fa",
+  "free": "Per Windows, Mac e Linux. Gratuito e open source.",
+  "unofficial": "Non ufficiale: non è fatto né approvato dal team di ArtCraft.",
+  "sleep": "Fallo dormire",
+  "wake": "Sveglialo",
+  "try": "Prova a chiedere:",
+  "you": "Tu",
+  "assistant": "Il tuo assistente",
+  "asks": [
+    ["Disegna una spilla", "In VectorCraft, crea una spilla rotonda con scritto “Aperto sabato”, nel nostro verde, e salvala sul Desktop.", "Fatto: spilla.svg è sul tuo Desktop. Ne preparo anche una versione per la stampa?"],
+    ["Schiarisci le foto", "In PhotoCraft, schiarisci le foto della cartella Vacanze e salvane una copia in JPG.", "Fatto: in Vacanze ci sono quattro copie più luminose. Gli originali sono rimasti com’erano."],
+    ["Aggiorna un invito", "In WordCraft, metti nell’invito la nuova data e il nuovo indirizzo.", "Fatto: sono tutti e due in invito.docx. Lo vuoi anche in PDF?"],
+    ["Unisci i PDF", "In PdfCraft, unisci i tre contratti in un solo PDF.", "Fatto: contratti.pdf li contiene tutti e tre, uno dopo l’altro."]
+  ],
+  "sheets": {
+    "files": ["spilla.svg", "Vacanze", "invito.docx", "contratti.pdf"],
+    "badge": ["Aperto", "sabato"],
+    "letter": ["Sei dei nostri?", "Sabato 9 gennaio, ore 19", "Via del Porto 12"],
+    "contract": "Contratto"
+  },
+  "why": "Un solo hub tra la tua AI e le tue app.",
+  "why_lead": "Gli assistenti AI raggiungono gli altri programmi con MCP. Craft MCP Hub lo gestisce per ogni app ArtCraft: lo configura, lo condivide tra le tue chat e lo spegne quando non serve a nessuno.",
+  "by_hand": ["A mano: 12 collegamenti", "Aggiungi ogni app a ogni assistente, una alla volta.", "Ogni chat avvia la sua copia dell’app, e non vede cosa fanno le altre.", "Le copie restano accese, e occupano memoria, finché le chat sono aperte."],
+  "by_hub": ["Con l’hub: un pulsante", "Trova le tue app, e le aggiunge tutte a ogni assistente che usi.", "Le tue chat condividono una sola app accesa e i suoi documenti aperti, o ne ricevono una copia tutta loro quando lo chiedi.", "L’app parte quando serve a una chat, e si ferma da sola."],
+  "apps": "{apps} app a portata di tentacolo.",
+  "apps_lead": "Passa il mouse su una, o toccala. Un solo pulsante le aggiunge tutte ai tuoi assistenti.",
+  "who": "{assistants} assistenti, pronti da collegare.",
+  "who_note": "Il tuo non c’è? [Puoi aggiungerlo](assistants), se gira sul tuo computer e funziona con MCP. Uno che gira solo nel browser, come ChatGPT sul web, non può raggiungere le tue app.",
+  "ways": "Tre modi di lavorare.",
+  "ways_lead": "Sullo stesso lavoro, su lavori separati, o davanti ai tuoi occhi. Lo scegli in chat, con una frase.",
+  "say": "Tu dici",
+  "way": [
+    ["Insieme", "Tutte le tue chat usano la stessa app accesa, con gli stessi documenti aperti. Un assistente inizia il lavoro, un altro lo continua.", "In VectorCraft, continua la spilla."],
+    ["Ognuno per conto suo", "Due lavori insieme? Una chat riceve una copia dell’app tutta per sé, creata quando lo chiedi. Nessuno intralcia nessuno, e la copia si chiude da sola.", "Lavora per conto tuo in VectorCraft, e disegna la locandina."],
+    ["Sul tuo schermo", "L’assistente lavora nella finestra dell’app, aperta davanti a te. Guardalo disegnare, correggi a mano, continuate insieme. Quasi tutte le app possono: si attiva una volta, nel pannello.", "In VectorCraft Live, ingrandisci la spilla."]
+  ],
+  "ways_note": "Se conosci MCP: un server condiviso per ogni app, istanze private su richiesta, e server live che guidano la finestra aperta. [Come funziona](fits).",
+  "steps": "Cosa succede quando chiedi",
+  "step": [
+    ["Tu chiedi", "In una chat qualsiasi, di’ quale app usare e cosa ti serve."],
+    ["L’app si sveglia, senza farsi vedere", "Lavora senza finestra. Non compare niente, e non devi tenere aperto niente."],
+    ["Il lavoro è salvato", "È dove hai detto tu. Aprilo, o chiedi delle modifiche."],
+    ["L’app torna a dormire", "Dieci minuti dopo che se n’è andata l’ultima chat che la usava, così non occupa memoria."]
+  ],
+  "panel": "Guarda chi lavora a cosa.",
+  "panel_lead": "Il pannello di controllo mostra i tuoi assistenti, le app in cui lavorano e quello che ha bisogno di te.",
+  "panel_alt": "Il pannello di controllo: a sinistra gli assistenti, a destra le app in cui lavorano, e in mezzo una linea per ogni chat.",
+  "points": [
+    ["I tuoi assistenti", "Ognuno ha il suo colore, con una linea per ogni chat."],
+    ["Le app in uso", "Una linea spessa sta lavorando adesso. Le barre dicono quanto ha lavorato ogni app nell’ultima ora."],
+    ["Cosa ha bisogno di te", "Ogni problema arriva con il pulsante che lo risolve."],
+    ["Le altre app", "Pronte per quando servono a una chat, o spente finché non le accendi."]
+  ],
+  "facts": "Il tuo lavoro resta tuo.",
+  "fact": [
+    ["Scegli i file", "Un’app può aprire qualsiasi file a cui hai accesso, finché non la limiti alle cartelle che scegli. Alcune app non si possono limitare."],
+    ["Resta sul tuo computer", "L’hub va online solo per vedere se c’è una nuova versione, per scaricare quello che installi e per aggiornare l’elenco delle app quando lo chiedi."],
+    ["Entrano solo i tuoi assistenti", "Per raggiungere le app serve una chiave privata che resta sul tuo computer, quindi una pagina web non può comandarle."],
+    ["Facile da togliere", "Prima di cambiare le impostazioni dei tuoi assistenti ne fa una copia. Se lo disinstalli, le tue app e i tuoi file restano come sono."]
+  ],
+  "install": "Installalo in quattro passi.",
+  "system": "Il tuo sistema",
+  "systems": {
+    "Windows": ["Apri PowerShell", "Scrivi PowerShell nel menu Start e aprilo.", "Lo trovi nel menu Start.", "Su Windows, con le app vere."],
+    "Mac": ["Apri Terminale", "Cerca Terminale con Spotlight e aprilo.", "Lo trovi in Applicazioni.", "Su Mac, da chi lo usa lì. Se a te qualcosa non funziona, [scrivici](issues)."],
+    "Linux": ["Apri un terminale", "È nel menu delle applicazioni.", "Lo trovi nel menu delle applicazioni.", "Su Linux, da chi lo usa lì. Se a te qualcosa non funziona, [scrivici](issues)."]
+  },
+  "paste": ["Incolla questa riga e premi Invio", "Scarica l’ultima versione, la controlla e la mette nella tua cartella personale."],
+  "setup": ["Apri Craft MCP Hub e premi Configura tutto", "Il pulsante aggiunge ai tuoi assistenti tutte le app ArtCraft che trova."],
+  "chat": ["Inizia una nuova chat con il tuo assistente", "Le app sono lì. Nominane una, e chiedi."],
+  "copy": "Copia",
+  "copied": "Copiato",
+  "need": ["Cosa ti serve", "Windows 10 o 11, un Mac o Linux, almeno un’app ArtCraft e un assistente AI sul tuo computer. Non servono permessi di amministratore."],
+  "tried": "Provato, e funziona",
+  "read": ["Vuoi leggerlo prima?", "L’installazione è un breve script. [Leggilo su GitHub](script), o guarda [gli altri modi per installare](ways)."],
+  "questions": "Domande",
+  "questions_lead": "Vuoi sapere altro? [Chiedi su GitHub](issues).",
+  "question": [
+    ["L’assistente può rovinarmi i file?", "Può modificare qualsiasi file che puoi modificare tu, quindi quando conta chiedigli di salvare una copia. Puoi anche limitare un’app alle cartelle che scegli: non aprirà e non salverà niente altrove. Alcune app non si possono limitare."],
+    ["Il mio lavoro esce dal computer?", "L’hub non lo manda da nessuna parte. Il tuo assistente però vede quello su cui lavora, come un testo che legge o un’anteprima dell’immagine, come tutto quello che gli mostri in una chat."],
+    ["Posso usare l’app anch’io mentre l’assistente lavora?", "Sì. Lavora in una copia che non si vede, e la tua finestra resta come l’hai lasciata. Basta non modificare lo stesso file in tutte e due: vince chi salva per ultimo. Per lavorarci insieme, usa l’app aperta sul tuo schermo."],
+    ["Ho chiuso la chat prima di salvare. Ho perso il lavoro?", "Non ancora: l’app resta accesa per dieci minuti dopo che se n’è andata l’ultima chat. Aprine una nuova e chiedile di salvare. Dopo, o quando una chat aperta non chiede niente per mezz’ora, quello che non era salvato va perso: chiedi all’assistente di salvare man mano."],
+    ["Uso ChatGPT. Funziona?", "Dal browser no: una pagina web non può raggiungere i programmi sul tuo computer. Codex, sempre di OpenAI, gira sul computer, e funziona."],
+    ["Come lo aggiorno, o lo tolgo?", "Il pannello ti avvisa quando c’è una nuova versione: esegui di nuovo la riga di installazione. Per toglierlo, scegli Disinstalla nel suo menu. Le tue app e i tuoi file restano come sono."]
+  ],
+  "footer": ["Craft MCP Hub non è ufficiale.", "Non è fatto né approvato dal team di ArtCraft. ArtCraft e i nomi delle app appartengono ai loro proprietari, e sono usati qui solo per dire con cosa funziona questo strumento."],
+  "links": ["GitHub", "Dettagli tecnici", "Novità", "Sicurezza", "Licenza MIT", "Segnala un problema"],
+  "made": "Fatto da Andrian Leah. Il polpo è di Roccobot.",
+  "missing": ["Qui non c’è nessuna pagina.", "L’indirizzo potrebbe essere vecchio, o scritto male.", "Vai alla pagina iniziale"]
+}

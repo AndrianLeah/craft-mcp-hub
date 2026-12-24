@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="{{lang}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{page}}</title>
+<meta name="description" content="{{description}}">
+<link rel="canonical" href="{{address}}">
+{{alternates}}
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#1BA572" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0C3325" media="(prefers-color-scheme: dark)">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Craft MCP Hub">
+<meta property="og:locale" content="{{lang}}">
+<meta property="og:url" content="{{address}}">
+<meta property="og:title" content="{{title}}">
+<meta property="og:description" content="{{card}}">
+<meta property="og:image" content="{{@@img/card-{lang}.jpg}}">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="{{card_alt}}">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="{{@img/mark.svg}}" type="image/svg+xml">
+<link rel="apple-touch-icon" href="{{@img/touch.png}}">
+<link rel="preload" href="{{@fonts/ubuntu-light.woff2}}" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="{{@fonts/ubuntu-regular.woff2}}" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="{{@style.css}}">
+<script>{ const r = document.documentElement; r.classList.add("js"); try { const t = localStorage.getItem("theme"); if (t === "light" || t === "dark") r.dataset.theme = t; } catch {} }</script>
+<script type="module" src="{{@page.js}}" onerror="document.documentElement.classList.remove('js')"></script>
+<link rel="modulepreload" href="{{@scenes.js}}">
+<link rel="modulepreload" href="{{@arm.js}}">
+<link rel="modulepreload" href="{{@choices.js}}">
+</head>
+<body>
+<a class="skip" href="#content">{{skip}}</a>
+
+<header class="top wrap">
+  <a class="brand" href="./"><img src="{{@img/mark.svg}}" alt="" aria-hidden="true" width="44" height="44">Craft MCP Hub</a>
+  <nav aria-label="{{menu}}">
+    <a href="#why">{{nav.0}}</a>
+    <a href="#apps">{{nav.1}}</a>
+    <a href="#panel">{{nav.2}}</a>
+    <a href="#install">{{nav.3}}</a>
+    <a href="#questions">{{nav.4}}</a>
+  </nav>
+  <span class="tools">{{each others}}<a href="{{.href}}" hreflang="{{.code}}" lang="{{.code}}">{{.name}}</a>{{end}}<button class="theme needs-js" type="button" aria-label="{{theme}}" title="{{theme}}"><svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2a10 10 0 0 1 0 20z" fill="currentColor"/></svg></button></span>
+</header>
+
+<main id="content">
+<section class="hero">
+  <canvas aria-hidden="true"></canvas>
+  <div class="sky">
+    <noscript><picture class="still">
+      <source media="(max-width: 1080px) and (prefers-color-scheme: dark)" srcset="{{@img/still-narrow-dark-{lang}.webp}}">
+      <source media="(max-width: 1080px)" srcset="{{@img/still-narrow-light-{lang}.webp}}">
+      <source media="(prefers-color-scheme: dark)" srcset="{{@img/still-wide-dark-{lang}.webp}}">
+      <img src="{{@img/still-wide-light-{lang}.webp}}" alt="" aria-hidden="true">
+    </picture></noscript>
+    <div class="wrap"><div class="words">
+      <h1>{{title}}</h1>
+      <p class="lead">{{lead}}</p>
+      <div class="acts"><a class="go" href="#install">{{go}}</a><a class="quiet" href="#why">{{how}}</a></div>
+      <p class="note">{{free}}<br>{{unofficial}}</p>
+    </div></div>
+  </div>
+  <div class="sea"><div class="wrap">
+    <div class="chips needs-js"><span id="try">{{try}}</span>{{each asks}}<button type="button" aria-pressed="false">{{.0}}</button>{{end}}</div>
+    <div class="talk"><div><small>{{you}}</small><p id="you">{{asks.0.1}}</p></div><div><small>{{assistant}}</small><div class="working" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div><p id="they">{{asks.0.2}}</p></div></div>
+    <button class="sleep needs-js" type="button">{{sleep}}</button>
+  </div></div>
+</section>
+
+<section class="why" id="why"><div class="wrap">
+  <div class="head"><h2>{{why}}</h2><p class="lead">{{why_lead}}</p></div>
+  <div class="compare">
+    <div><h3>{{by_hand.0}}</h3>
+      <div class="web tangle" aria-hidden="true"><ul>{{each few_assistants}}<li style="--c:{{.colour}}">{{.name}}</li>{{end}}</ul><div><svg viewBox="0 0 100 120" preserveAspectRatio="none"><path d="M0 20C58 34 40 33 100 15"/><path d="M0 20C65 6 31 63 100 45"/><path d="M0 20C72 34 22 93 100 75"/><path d="M0 20C58 6 40 123 100 105"/><path d="M0 60C65 46 22 33 100 15"/><path d="M0 60C72 74 40 27 100 45"/><path d="M0 60C58 46 31 93 100 75"/><path d="M0 60C65 74 22 87 100 105"/><path d="M0 100C72 114 31 33 100 15"/><path d="M0 100C58 86 22 63 100 45"/><path d="M0 100C65 114 40 93 100 75"/><path d="M0 100C72 86 31 123 100 105"/></svg></div><ul class="to">{{each few_apps}}<li style="--c:{{.colour}}">{{.name}}</li>{{end}}</ul></div>
+      <ul class="less"><li>{{by_hand.1}}</li><li>{{by_hand.2}}</li><li>{{by_hand.3}}</li></ul></div>
+    <div><h3>{{by_hub.0}}</h3>
+      <div class="web" aria-hidden="true"><ul>{{each few_assistants}}<li style="--c:{{.colour}}">{{.name}}</li>{{end}}</ul><div><svg viewBox="0 0 100 120" preserveAspectRatio="none"><path d="M0 20C28 20 26 60 50 60"/><path d="M0 60C28 60 26 60 50 60"/><path d="M0 100C28 100 26 60 50 60"/><path d="M50 60C74 60 72 15 100 15"/><path d="M50 60C74 60 72 45 100 45"/><path d="M50 60C74 60 72 75 100 75"/><path d="M50 60C74 60 72 105 100 105"/><g class="flow"><path d="M0 20C28 20 26 60 50 60"/><path d="M0 60C28 60 26 60 50 60"/><path d="M0 100C28 100 26 60 50 60"/><path d="M50 60C74 60 72 15 100 15"/><path d="M50 60C74 60 72 45 100 45"/><path d="M50 60C74 60 72 75 100 75"/><path d="M50 60C74 60 72 105 100 105"/></g></svg><img src="{{@img/icon.webp}}" alt="" aria-hidden="true" width="360" height="360" loading="lazy"></div><ul class="to">{{each few_apps}}<li style="--c:{{.colour}}">{{.name}}</li>{{end}}</ul></div>
+      <ul class="more"><li>{{by_hub.1}}</li><li>{{by_hub.2}}</li><li>{{by_hub.3}}</li></ul></div>
+  </div>
+</div></section>
+
+<section class="deep" id="apps">
+  <canvas aria-hidden="true"></canvas>
+  <div class="wrap">
+    <div class="head"><h2>{{apps}}</h2><p class="lead">{{apps_lead}}</p></div>
+    <ul class="apps">{{each app_list}}
+      <li style="--c:{{.colour}}"><b>{{.name}}</b> <span>{{.what}}</span></li>{{end}}
+    </ul>
+    <div class="who">
+      <h3>{{who}}</h3>
+      <ul>{{each assistant_list}}<li style="--c:{{.colour}}">{{.name}}</li>{{end}}</ul>
+      <p>{{who_note}}</p>
+    </div>
+  </div>
+</section>
+
+<section class="ways wrap" id="ways">
+  <div class="head"><h2>{{ways}}</h2><p class="lead">{{ways_lead}}</p></div>
+  <ol>{{each way}}
+    <li><div class="pic needs-js" aria-hidden="true"><canvas></canvas></div><h3>{{.0}}</h3><p>{{.1}}</p><p class="say"><small>{{say}}</small> {{.2}}</p></li>{{end}}
+  </ol>
+  <p class="aside">{{ways_note}}</p>
+</section>
+
+<section class="steps" id="how">
+  <canvas aria-hidden="true"></canvas>
+  <div class="wrap">
+    <h2>{{steps}}</h2>
+    <ol>{{each step}}
+      <li><b aria-hidden="true">{{n}}</b><h3>{{.0}}</h3><p>{{.1}}</p></li>{{end}}
+    </ol>
+  </div>
+</section>
+
+<section class="panel wrap" id="panel">
+  <div class="head"><h2>{{panel}}</h2><p class="lead">{{panel_lead}}</p></div>
+  <div class="shown">
+    <div class="picture">
+      <picture>
+        <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="{{@img/panel-narrow-dark-{lang}.webp}}" width="480" height="900">
+        <source media="(max-width: 600px)" srcset="{{@img/panel-narrow-light-{lang}.webp}}" width="480" height="900">
+        <source media="(prefers-color-scheme: dark)" srcset="{{@img/panel-dark-{lang}.webp}}">
+        <img src="{{@img/panel-light-{lang}.webp}}" alt="{{panel_alt}}" width="1000" height="804" loading="lazy" decoding="async">
+      </picture>
+      {{each points}}<b class="spot spot-{{n}}" aria-hidden="true">{{n}}</b>{{end}}
+    </div>
+    <ol class="points">{{each points}}
+      <li><b class="disc" aria-hidden="true">{{n}}</b><div><h3>{{.0}}</h3><p>{{.1}}</p></div></li>{{end}}
+    </ol>
+  </div>
+</section>
+
+<section class="facts wrap">
+  <h2>{{facts}}</h2>
+  <ul>{{each fact}}
+    <li><h3>{{.0}}</h3><p>{{.1}}</p></li>{{end}}
+  </ul>
+</section>
+
+<section class="install" id="install"><div class="wrap">
+  <h2>{{install}}</h2>
+  <fieldset class="systems"><legend>{{system}}</legend>{{each system_list}}<label><input type="radio" name="system" id="{{.id}}"{{.checked}}><span>{{.name}}</span></label>{{end}}</fieldset>
+  {{each system_list}}<div class="way {{.id}}">
+    <ol>
+      <li><b class="disc" aria-hidden="true">1</b><div><h3>{{.open}}</h3><p>{{.where}}</p></div></li>
+      <li><b class="disc" aria-hidden="true">2</b><div><h3>{{paste.0}}</h3><p>{{paste.1}}</p></div>
+        <div class="line"><code>{{.line}}</code><button class="copy needs-js" type="button" data-done="{{copied}}">{{copy}}</button></div></li>
+      <li><b class="disc" aria-hidden="true">3</b><div><h3>{{setup.0}}</h3><p>{{.there}} {{setup.1}}</p></div></li>
+      <li><b class="disc" aria-hidden="true">4</b><div><h3>{{chat.0}}</h3><p>{{chat.1}}</p></div></li>
+    </ol>
+    <div class="notes">
+      <div><h3>{{need.0}}</h3><p>{{need.1}}</p></div>
+      <div><h3>{{tried}}</h3><p>{{.tried}}</p></div>
+      <div><h3>{{read.0}}</h3><p>{{read.1}}</p></div>
+    </div>
+  </div>
+  {{end}}<p class="heard" role="status"></p>
+</div></section>
+
+<section class="questions wrap" id="questions">
+  <div><h2>{{questions}}</h2><p>{{questions_lead}}</p></div>
+  <div>{{each question_list}}
+    <details{{.open}}><summary><h3>{{.question}}</h3></summary><p>{{.answer}}</p></details>{{end}}
+  </div>
+</section>
+</main>
+
+<footer><div class="wrap">
+  <h2>{{footer.0}}</h2>
+  <p>{{footer.1}}</p>
+  <ul>
+    <li><a href="{{link.github}}">{{links.0}}</a></li>
+    <li><a href="{{link.technical}}">{{links.1}}</a></li>
+    <li><a href="{{link.news}}">{{links.2}}</a></li>
+    <li><a href="{{link.security}}">{{links.3}}</a></li>
+    <li><a href="{{link.license}}">{{links.4}}</a></li>
+    <li><a href="{{link.issues}}">{{links.5}}</a></li>
+  </ul>
+  <p><small>{{made}}</small></p>
+</div></footer>
+<script type="application/json" id="data">{{data}}</script>
+</body>
+</html>

@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<base href="{{base}}">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{missing.0}}</title>
+<meta name="robots" content="noindex">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="{{@img/mark.svg}}" type="image/svg+xml">
+<link rel="stylesheet" href="{{@style.css}}">
+<script>{ const r = document.documentElement; r.classList.add("js"); try { const t = localStorage.getItem("theme"); if (t === "light" || t === "dark") r.dataset.theme = t; } catch {} }</script>
+<script type="module" src="{{@missing.js}}"></script>
+</head>
+<body class="missing">
+<header class="top wrap"><a class="brand" href="./"><img src="{{@img/mark.svg}}" alt="" aria-hidden="true" width="44" height="44">Craft MCP Hub</a></header>
+<main><section class="hero">
+  <canvas aria-hidden="true"></canvas>
+  <div class="sky"><div class="wrap"><div class="words">
+    <h1>{{missing.0}}</h1>
+    <p class="lead">{{missing.1}}</p>
+    <div class="acts"><a class="go" href="./">{{missing.2}}</a></div>
+  </div></div></div>
+  <div class="sea"></div>
+</section></main>
+<script type="application/json" id="data">{{data}}</script>
+</body>
+</html>

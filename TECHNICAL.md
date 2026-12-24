@@ -360,7 +360,7 @@ except = [12, 13, 14]
 "{n} apps" = "{n} aplikacje"
 ```
 
-A file with a mistake in it is greyed in the menu, with the line to look at. A pull request adding the file to `assets/lang` is welcome (it also needs a line in `BUILT_IN` in [`src/bin/crafthub-panel/lang.rs`](src/bin/crafthub-panel/lang.rs)).
+A file with a mistake in it is greyed in the menu, with the line to look at. A pull request adding the file to `assets/lang` is welcome (it also needs a line in `BUILT_IN` in [`src/bin/crafthub-panel/lang.rs`](src/bin/crafthub-panel/lang.rs), and the landing page in that language: [`site/README.md`](site/README.md#a-new-language) says how).
 
 ## Troubleshooting
 
@@ -392,8 +392,8 @@ Known limits:
 | System | State |
 | --- | --- |
 | Windows | Tested with the installed apps |
-| macOS | Finds the apps the ArtCraft launcher installed, and fetches their command-line tools (`crafthub tools`); not yet tried with real installs |
-| Linux | Finds installed apps, Flatpak included; not yet tried with real installs |
+| macOS | Tried by users with their installed apps, and works. It finds the apps the ArtCraft launcher installed, and fetches their command-line tools (`crafthub tools`) |
+| Linux | Tried by users with their installed apps, and works. It finds installed apps, Flatpak included |
 
 The hub itself is tested end to end on Windows, macOS and Linux in CI, against a stand-in engine. On macOS and Linux, the output of `crafthub list` and `crafthub doctor <app>` is exactly what is needed to fix app locations in [`src/discover.rs`](src/discover.rs); apps whose start-up arguments haven't been verified are marked in [`assets/profiles.toml`](assets/profiles.toml).
 
