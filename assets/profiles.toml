@@ -182,6 +182,43 @@ root_required = true
 # The tool exits when the app isn't open.
 live = { args = ["mcp", "--connect", "127.0.0.1:{port}"] }
 
+# Written in December 2026 from what the tools of StencilCraft 0.1.1 and NoteCraft 0.0.42, and of the
+# nightly LoopCraft and BoxCraft, say of themselves in their help, documents and source: not tried
+# with the real tools yet.
+
+# No folder option in its command-line tool.
+[stencilcraft]
+port = 7822
+# The tool starts without the app and reaches it on each call.
+live = { args = ["mcp", "--control", "{port}"] }
+
+# It works in the notebooks folder (--notebooks, by default Documents/NoteCraft), but opens, creates
+# and backs up a notebook in any folder it is asked for, so that flag doesn't keep it to one. Its
+# `--help` is an error that doesn't name `mcp`: without a profile it couldn't be added.
+[notecraft]
+port = 7823
+# The tool exits when the app isn't open; it reads the control key the app writes when it is
+# opened with --control.
+live = { args = ["mcp", "--connect", "{port}"] }
+
+# It won't start without folders to read and to write.
+[loopcraft]
+port = 7824
+root_flags = ["--automation-read-root", "--automation-write-root"]
+multi_root = true
+root_required = true
+# No live server: its tool wants the folders with --bridge too, and the hub gives a live tool none.
+
+# It won't start without folders either: it reads installers from several and saves into one. It
+# only looks at the virtual machines: the flags that let it change or use them (--allow-write and
+# the others) aren't given.
+[boxcraft]
+port = 7825
+root_flags = ["--automation-read-root", "--automation-write-root"]
+multi_root = true
+single_write_root = true
+root_required = true
+
 # Apps from assets/extra-apps.toml.
 
 # Started as `shapecraft-cli mcp`, as its author describes it; no folder option.
