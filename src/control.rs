@@ -20,6 +20,10 @@ const GLANCE: Duration = Duration::from_secs(3);
 /// take seconds to say even who it is.
 const ANSWER: Duration = Duration::from_secs(30);
 
+/// How long a server that is stopping may keep its port, saying nothing to whoever connects: it ends
+/// its engines first, and lets its sessions take what they were sent (see the server's `LAST_WORDS`).
+pub const STOPS_WITHIN: Duration = Duration::from_secs(10);
+
 /// Who has an app's port.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Occupant {
@@ -284,10 +288,10 @@ fn on_port(port: u16, wait: Duration) -> Option<Result<Box<Status>, Stranger>> {
     Some(Err(Stranger::Silent))
 }
 
-/// Who has this app's port, looking again for a few seconds while it says nothing: a server that
-/// has just stopped keeps its port for an instant after it no longer answers.
+/// Who has this app's port, looking again while it says nothing for as long as a server may take to
+/// stop: it keeps its port until then, and no longer answers.
 fn settled_occupant(app: &str, port: u16, wait: Duration) -> Occupant {
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STOPS_WITHIN;
     loop {
         let found = occupant_within(app, port, wait);
         if !matches!(found, Occupant::Other(Stranger::Silent)) || Instant::now() >= deadline {
@@ -397,17 +401,27 @@ pub fn shutdown(app: &str, port: u16) -> Result<(), NoWord> {
     if let Some(mut conn) = Conn::open(port, Duration::from_millis(700)) {
         conn.call("hub-stop", HubMethod::Shutdown.as_str(), None, Duration::from_secs(3));
     }
-    let deadline = Instant::now() + Duration::from_secs(5);
+    if freed(port, STOPS_WITHIN) {
+        return Ok(());
+    }
+    if let Some(server) = server {
+        server.end();
+        // It may have its port for another moment.
+        freed(port, Duration::from_secs(5));
+    }
+    Ok(())
+}
+
+/// Waits until nothing has the port, for as long as `wait`. Returns whether it is free.
+fn freed(port: u16, wait: Duration) -> bool {
+    let deadline = Instant::now() + wait;
     while port_in_use(port) {
         if Instant::now() >= deadline {
-            if let Some(server) = server {
-                server.end();
-            }
-            break;
+            return false;
         }
         thread::sleep(Duration::from_millis(100));
     }
-    Ok(())
+    true
 }
 
 /// Makes sure that the app's own server is the one on its port, before it is asked for something.
@@ -549,7 +563,7 @@ fn checking(app: &str, port: u16) -> Result<(Conn, Map<String, Value>), CheckErr
 mod tests {
     use super::*;
     use crate::rpc::read_line;
-    use crate::testing::Folder;
+    use crate::testing::{once_let_go_of, Folder};
     use std::sync::mpsc;
 
     /// A connection to a server that takes one line at a time and answers each with the next of
@@ -681,14 +695,20 @@ mod tests {
     fn closing(times: usize) -> u16 {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
-        thread::spawn(move || (0..times).for_each(|_| drop(listener.accept())));
+        thread::spawn(move || {
+            (1..times).for_each(|_| drop(listener.accept()));
+            // Whoever finds the last connection closed finds the port free.
+            let last = (times > 0).then(|| listener.accept());
+            drop(listener);
+            drop(last);
+        });
         port
     }
 
     /// The look another part of the hub took at the port, or a server that was just stopping.
     #[test]
     fn what_lets_go_of_the_port_without_a_word_does_not_have_it() {
-        assert_eq!(occupant("fake", closing(1)), Occupant::Free);
+        assert!(once_let_go_of(|| occupant("fake", closing(1)) == Occupant::Free));
         assert_eq!(occupant("fake", closing(100)), Occupant::Other(Stranger::Silent));
     }
 

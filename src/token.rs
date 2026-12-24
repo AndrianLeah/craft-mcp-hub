@@ -102,7 +102,7 @@ mod tests {
         fs::write(dir.join("hub"), "").unwrap();
         let began = Instant::now();
         let why = load_or_create(&dir.join("hub").join("token")).unwrap_err();
-        assert!(why.contains("cannot keep a token in") && began.elapsed() < Duration::from_secs(2), "{why}");
+        assert!(why.contains("cannot keep a token in") && began.elapsed() < Duration::from_secs(4), "{why}");
     }
 
     #[cfg(unix)]

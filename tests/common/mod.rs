@@ -9,6 +9,8 @@ use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
 
 /// An empty folder of a test's own, deleted when the test is done with it, also when it fails.
 pub struct Folder(PathBuf);
@@ -98,4 +100,60 @@ fn system_path() -> std::ffi::OsString {
         None => ["/usr/bin", "/bin", "/usr/sbin", "/sbin"].map(PathBuf::from).to_vec(),
     };
     std::env::join_paths(folders).expect("the system's folders make a PATH")
+}
+
+/// Whether `free`, a look at a port that something has just let go of, finds it so. It is given a
+/// moment, a long one as a busy computer is slow: except on Windows, a program that is being started
+/// has a copy of all its parent has open until it runs, so of the port too when another test starts
+/// one just then (seen on macOS and Linux, 2026-12-24). On Windows only a session's bridge that looks
+/// for its server has the port, for an instant. So this doesn't tell whether a command came back
+/// before its server had gone: `turning_an_app_off_ends_every_engine_and_what_they_started` does.
+pub fn once_let_go_of(mut free: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(if cfg!(windows) { 1 } else { 10 });
+    loop {
+        if free() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A program held where it has a copy of all that is open here, and doesn't run yet: what each
+/// program is for an instant as it is started, except on Windows.
+#[cfg(unix)]
+pub struct Starting {
+    here: std::os::unix::net::UnixStream,
+    started: thread::JoinHandle<std::io::Result<std::process::ExitStatus>>,
+}
+
+#[cfg(unix)]
+impl Starting {
+    pub fn new() -> Starting {
+        use std::io::{Read, Write};
+        use std::os::unix::{net::UnixStream, process::CommandExt};
+
+        let (mut here, mut there) = UnixStream::pair().expect("a pair of connections");
+        // Were it never told to run, it wouldn't stay for good.
+        there.set_read_timeout(Some(Duration::from_secs(10))).expect("a time to wait");
+        let mut program = Command::new("true");
+        // SAFETY: it only writes and reads, which are async-signal-safe.
+        unsafe {
+            program.pre_exec(move || {
+                there.write_all(b"x")?;
+                there.read_exact(&mut [0])
+            });
+        }
+        let started = thread::spawn(move || program.status());
+        here.read_exact(&mut [0]).expect("it is being started");
+        Starting { here, started }
+    }
+
+    /// Lets it run, which closes its copies, and waits for it to end.
+    pub fn run(mut self) {
+        std::io::Write::write_all(&mut self.here, b"x").expect("it waits to be told");
+        assert!(self.started.join().expect("it was started").is_ok_and(|status| status.success()));
+    }
 }

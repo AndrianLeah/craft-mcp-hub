@@ -2,7 +2,7 @@
 //! run the way a person or an AI client runs it, and waiting with a deadline rather than for a
 //! fixed time.
 
-use crate::common::{install_dir, isolate};
+use crate::common::{install_dir, isolate, once_let_go_of};
 use crate::engine;
 use crafthub::sync::lock;
 use serde_json::{json, Value};
@@ -19,8 +19,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 /// The longest anything may take. A test that is right never comes near it: it is there so that
-/// one that is wrong fails instead of hanging, even on a slow CI machine.
-pub const DEADLINE: Duration = Duration::from_secs(30);
+/// one that is wrong fails instead of hanging, even on a slow CI machine. Longer than the hub itself
+/// waits for a server and then for its engine.
+pub const DEADLINE: Duration = Duration::from_secs(120);
 
 /// The first argument with which this test program is a server that looks for updates.
 pub const SERVE_WITH_UPDATES: &str = "serve-with-updates";
@@ -83,6 +84,21 @@ fn run() -> &'static Run {
     })
 }
 
+/// Makes the copies before the first test starts a program: on Linux one that is being started has
+/// what is open for writing here open too, and a program open for writing can't be run. Each is run
+/// once: an antivirus holds a program it doesn't know, for longer than the hub waits for one's help
+/// when every test starts it at the same moment (seen on Windows, 2026-12-24).
+pub fn prepare() {
+    let Run { dir, hub, engine } = run();
+    let first = dir.join("first");
+    for program in [hub, engine] {
+        let mut command = Command::new(program);
+        isolate(&mut command, &first.join("hub"), &first.join("user")).env(engine::RECORD_VAR, first.join("engine-starts.jsonl")).arg("--help");
+        let said = command.stdin(Stdio::null()).output().expect("the tests' programs run");
+        assert!(said.status.success(), "{} --help: {said:?}", program.display());
+    }
+}
+
 /// Removes this run's folder, once every test is done.
 pub fn clean_up() {
     if let Some(run) = RUN.get() {
@@ -98,9 +114,25 @@ fn remove_dir(dir: &Path) {
     }
 }
 
-/// Whether something listens on the port, asked the way the hub asks.
+/// Whether something listens on the port, asked the way the hub asks. That something has let go of
+/// its port is asked with [`let_go_of`].
 pub fn port_in_use(port: u16) -> bool {
     TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_err()
+}
+
+/// Has a port that is free, or about to be.
+pub fn listen_on(port: u16) -> TcpListener {
+    let mut listener = None;
+    once_let_go_of(|| {
+        listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).ok();
+        listener.is_some()
+    });
+    listener.expect("the port is free")
+}
+
+/// Whether what had the port has let go of it.
+pub fn let_go_of(port: u16) -> bool {
+    once_let_go_of(|| !port_in_use(port))
 }
 
 /// Where the tests' servers listen: below the ports systems give outgoing connections (from 32768
@@ -111,6 +143,11 @@ const PORTS: std::ops::Range<u16> = 21000..29000;
 /// A port nothing listens on, and that no other test of this run has been given. Each run starts
 /// at a random place in the range, so that two runs at once don't pick the same ports.
 pub fn free_port() -> u16 {
+    free_port_and(0)
+}
+
+/// As [`free_port`], with the port this much above it: both free, and given together.
+pub fn free_port_and(above: u16) -> u16 {
     use std::hash::{BuildHasher, Hasher};
     static GIVEN: Mutex<Option<(u16, HashSet<u16>)>> = Mutex::new(None);
     let mut given = lock(&GIVEN);
@@ -121,8 +158,9 @@ pub fn free_port() -> u16 {
     for _ in PORTS {
         let port = PORTS.start + *next;
         *next = (*next + 1) % (PORTS.end - PORTS.start);
-        if !taken.contains(&port) && !port_in_use(port) {
-            taken.insert(port);
+        let both = [port, port + above];
+        if both.iter().all(|port| !taken.contains(port) && !port_in_use(*port)) {
+            taken.extend(both);
             return port;
         }
     }
@@ -144,7 +182,7 @@ impl Program {
     }
 
     pub fn on(port: u16, with: impl Fn(TcpStream) + Send + Sync + 'static) -> Program {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).expect("the port is free");
+        let listener = listen_on(port);
         listener.set_nonblocking(true).expect("the port can be watched without waiting");
         let port = listener.local_addr().expect("the port it listens on").port();
         let (stop, with) = (Arc::new(AtomicBool::new(false)), Arc::new(with));
@@ -398,7 +436,7 @@ impl TestHub {
         // Unique within its first 15 characters, all that `pgrep` compares on Linux.
         let tag = self.name.bytes().fold(0x811c_9dc5_u32, |hash, byte| (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193));
         let program = self.dir.join(format!("a{:04}{tag:08x}{}", std::process::id() % 10_000, std::env::consts::EXE_SUFFIX));
-        fs::copy(self.engine(), &program).expect("the stand-in can be copied as the desktop app");
+        place_engine(self, &program);
         let engine = arg(self.engine());
         let port = self.on_free_port(|port| {
             ["add", id, "--cli", engine, "--app", arg(&program), "--like", "figcraft", "--port", port, "--off"].map(String::from).to_vec()
@@ -469,7 +507,7 @@ impl TestHub {
     }
 
     /// Runs `crafthub`: whether it did well, and what it said, on its two outputs.
-    fn ask(&self, args: &[&str]) -> (bool, String) {
+    pub fn ask(&self, args: &[&str]) -> (bool, String) {
         let output = self.command().args(args).output().expect("crafthub runs");
         (output.status.success(), format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)))
     }
@@ -642,7 +680,9 @@ impl TestHub {
     /// A connection to the server on the port that has presented the token, as the panel opens one.
     pub fn hub_connection(&self, port: u16) -> Option<Raw> {
         let token = self.token()?;
-        if !port_in_use(port) {
+        // Only on Windows does connecting to a port nobody has take long. Elsewhere there is no look
+        // first: it has the port itself for an instant, and a program that begins just then a copy.
+        if cfg!(windows) && !port_in_use(port) {
             return None;
         }
         let mut raw = Raw::open(port)?;

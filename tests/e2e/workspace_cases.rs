@@ -144,15 +144,15 @@ fn a_session_can_work_apart_on_a_private_engine() {
 fn an_empty_private_workspace_ends() {
     let hub = TestHub::new("an_empty_private_workspace_ends");
     let port = hub.add_app("fake");
-    // 1.2 seconds with no session, instead of 10 minutes: for idle engines and private workspaces.
-    hub.stop_idle_engines_after(0.02);
+    // 6 seconds with no session, instead of 10 minutes: for idle engines and private workspaces.
+    hub.stop_idle_engines_after(0.1);
     let mut a = hub.connect("fake");
     a.initialize("client-a");
     a.tool("workspace_open", json!({}));
     let left = a.tool("workspace_leave", json!({}));
     assert_eq!(
         text(&left),
-        "This session is on the shared engine now. Workspace `w1` has no session now: it ends in 1 second, with its unsaved documents, unless one joins it."
+        "This session is on the shared engine now. Workspace `w1` has no session now: it ends in 6 seconds, with its unsaved documents, unless one joins it."
     );
     hub.wait_for_server(port, "the empty workspace to end", |status| status["workspaces"] == json!([]));
 
@@ -162,7 +162,7 @@ fn an_empty_private_workspace_ends() {
     let said = text(&ended);
     assert!(said.starts_with("Workspace `w1` ended "), "{said}");
     assert!(
-        said.ends_with(" ago, 1 second after its last session left; its unsaved documents are gone. workspace_open without a name starts a new one."),
+        said.ends_with(" ago, 6 seconds after its last session left; its unsaved documents are gone. workspace_open without a name starts a new one."),
         "{said}"
     );
 
@@ -245,7 +245,7 @@ fn a_session_goes_back_to_its_workspace_when_the_server_restarts() {
     let mut b = hub.connect("fake");
     b.initialize("client-b");
     a.tool("workspace_open", json!({}));
-    let before = content(&a.tool("echo", json!({ "text": "apart" })))["pid"].clone();
+    a.tool("echo", json!({ "text": "apart" }));
     // The server tells the bridge which workspace its session is in; the client never sees it.
     assert_eq!(a.notifications("hub/workspace"), Vec::<Value>::new());
 
@@ -263,8 +263,9 @@ fn a_session_goes_back_to_its_workspace_when_the_server_restarts() {
     assert_eq!(told["isError"], true, "{told}");
     assert_eq!(text(&told), "The fake server restarted, and workspace `w1` came back empty: the documents open in it are gone. Send the call again to go on.");
     let again = content(&a.tool("echo", json!({ "text": "again" })))["pid"].clone();
-    assert_ne!(again, before);
     assert_eq!(again, after["workspaces"][0]["pid"]);
+    // The shared one and the private one, on each server.
+    assert_eq!(hub.engine_starts().len(), 4);
 
     // The other session is on the shared engine, as before, and is owed nothing.
     let shared = wait_for("the other session to work again", || {

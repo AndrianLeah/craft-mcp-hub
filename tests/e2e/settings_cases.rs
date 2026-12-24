@@ -4,14 +4,14 @@
 
 use crate::scenarios::Test;
 use crate::support::{
-    add_client, app_settings, arg, config_file, engine_name, free_port, install_pdfcraft, is_hub_program, library_at, listed, place_engine, port_in_use,
+    add_client, app_settings, arg, config_file, engine_name, free_port, free_port_and, install_pdfcraft, is_hub_program, library_at, listed, place_engine,
     same_folder, servers_in, settings, text, use_test_client, wait_for, Program, TestHub,
 };
 use serde_json::{json, Value};
 use std::io::{ErrorKind, Write};
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use std::{fs, thread};
@@ -149,12 +149,14 @@ fn settings_that_cant_be_read_are_never_changed() {
 /// A check that a command started no server asks the hub (`server_started_on`), never whether the
 /// port is free: any program on the computer may hold a port for an instant, so such a check
 /// failed now and then for nothing (on macOS, 2026-12-18). `port_in_use` stays for a server that
-/// must have let go of its own port. Read from the tests as they are on disk.
+/// must have let go of its own port, and is waited for: whether it has is asked with `let_go_of`,
+/// as a program another test is starting may have a copy of the port (on macOS and Linux,
+/// 2026-12-24). Read from the tests as they are on disk.
 fn checks_that_nothing_started_ask_the_hub() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("e2e");
     // Spelled in two parts, so this line isn't one it finds.
     let free = concat!("port", "_in_use(");
-    let mut wrong = Vec::new();
+    let (mut wrong, mut hasty) = (Vec::new(), Vec::new());
     for entry in fs::read_dir(&dir).expect("the tests' folder").flatten() {
         let path = entry.path();
         let Ok(source) = fs::read_to_string(&path) else { continue };
@@ -162,13 +164,17 @@ fn checks_that_nothing_started_ask_the_hub() {
         for (at, _) in source.match_indices(free) {
             let start = source[..at].rfind([';', '{', '}']).map_or(0, |before| before + 1);
             let end = source[at..].find(';').map_or(source.len(), |after| at + after);
-            if source[start..end].to_lowercase().contains("started") {
-                let line = source[..at].lines().count();
-                wrong.push(format!("{}:{line}: {}", path.file_name().unwrap_or_default().to_string_lossy(), source[start..end].trim()));
+            let statement = source[start..end].trim();
+            let place = || format!("{}:{}: {statement}", path.file_name().unwrap_or_default().to_string_lossy(), source[..at].lines().count());
+            if statement.to_lowercase().contains("started") {
+                wrong.push(place());
+            } else if statement.contains("assert!(") && source[..at].ends_with('!') {
+                hasty.push(place());
             }
         }
     }
     assert!(wrong.is_empty(), "these tell whether a server started by whether its port is free; ask `hub.server_started_on(port)`:\n{}", wrong.join("\n"));
+    assert!(hasty.is_empty(), "these look only once whether a port is free; ask `let_go_of(port)`:\n{}", hasty.join("\n"));
 }
 
 /// Up to version 1.2.2 a program had the settings to itself by making `config.toml.lock`, which it
@@ -261,25 +267,32 @@ fn folders_reach_the_engine_when_the_live_server_cant_start_again() {
     hub.run(&["restart", "fake"]);
     hub.run(&["restart", "fake-live"]);
     hub.wait_for_server(port, "the engine", |status| status["engine"]["state"] == "ready");
-    let docs = hub.user.join("Docs");
-    fs::create_dir_all(&docs).unwrap();
-
-    let over = AtomicBool::new(false);
-    let said = thread::scope(|scope| {
-        scope.spawn(|| {
-            let mut taken = None;
-            // (Not for ever: `run_failing` ends the test when the command does well.)
-            let deadline = Instant::now() + Duration::from_secs(60);
-            while !over.load(Ordering::Relaxed) && Instant::now() < deadline {
-                taken = taken.or_else(|| TcpListener::bind((Ipv4Addr::LOCALHOST, live_port)).ok());
-                thread::sleep(Duration::from_millis(1));
-            }
-            assert!(taken.is_some(), "the live server never let go of its port");
-        });
-        let said = hub.run_failing(&["root", "fake", arg(&docs)]);
-        over.store(true, Ordering::Relaxed);
-        said
-    });
+    let given = |docs: &Path| {
+        fs::create_dir_all(docs).unwrap();
+        let over = AtomicBool::new(false);
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut taken = None;
+                // (Not for ever, should the command not even run.)
+                let deadline = Instant::now() + Duration::from_secs(60);
+                while !over.load(Ordering::Relaxed) && Instant::now() < deadline {
+                    taken = taken.or_else(|| TcpListener::bind((Ipv4Addr::LOCALHOST, live_port)).ok());
+                    thread::sleep(Duration::from_millis(1));
+                }
+            });
+            let asked = hub.ask(&["root", "fake", arg(docs)]);
+            over.store(true, Ordering::Relaxed);
+            asked
+        })
+    };
+    // On a busy computer the new live server may have the port first, and all goes well: then again,
+    // with other folders.
+    let lost_its_port = |n: u32| {
+        let docs = hub.user.join(format!("Docs{n}"));
+        let (worked, said) = given(&docs);
+        (!worked).then_some((docs, said))
+    };
+    let (docs, said) = (1..=5).find_map(lost_its_port).expect("the port is taken from the live server");
     assert!(said.contains(&format!("port {live_port} is already used by a program that does not answer")), "{said}");
     hub.wait_for_server(port, "the engine", |status| status["engine"]["state"] == "ready");
     assert!(hub.engine_args().contains(&arg(&docs).to_string()), "the engine still has the folders of before: {:?}", hub.engine_args());
@@ -374,8 +387,7 @@ fn an_app_open_on_its_control_port_already_is_the_one_used() {
     let hub = TestHub::new("an_app_open_on_its_control_port_already_is_the_one_used");
     let engine = arg(hub.engine());
     // The hub would choose the control port 100 below the app's own port.
-    let mut programs = std::iter::repeat_with(|| Program::anywhere(drop));
-    let app = programs.find(|app| !port_in_use(app.port + 100)).unwrap();
+    let app = Program::on(free_port_and(100), drop);
     let port = app.port + 100;
     hub.run(&["add", "fake", "--cli", engine, "--app", engine, "--like", "figcraft", "--port", &port.to_string(), "--off"]);
     hub.on_free_port(|port| ["port", "fake-live", port].map(String::from).to_vec());
@@ -543,26 +555,37 @@ fn silent() -> (Program, Arc<AtomicBool>) {
     (program, waited_for_good)
 }
 
-/// A program that isn't the hub's has an app's port and never answers: each is waited for 3 seconds.
+/// A program that isn't the hub's has an app's port and never answers: each is waited for 3 seconds,
+/// all at the same time, by what looks at the ports. What only says which apps are on doesn't.
 fn programs_that_never_answer_on_the_apps_ports_are_waited_for_together() {
     let hub = TestHub::new("programs_that_never_answer_on_the_apps_ports_are_waited_for_together");
     let client = use_test_client(&hub);
     let ports: Vec<u16> = ["one", "two", "three", "four"].map(|id| hub.add_app(id)).to_vec();
     // Turned on, without a server started.
     fs::write(&client, hub.run(&["snippet"])).unwrap();
-    let _silent: Vec<TcpListener> = ports.iter().map(|port| TcpListener::bind((Ipv4Addr::LOCALHOST, *port)).unwrap()).collect();
+    // How many wait for an answer now, and the most that ever did at once.
+    let waiting = Arc::new((AtomicUsize::new(0), AtomicUsize::new(0)));
+    let _silent: Vec<Program> = ports
+        .iter()
+        .map(|port| {
+            let waiting = waiting.clone();
+            Program::on(*port, move |mut connection| {
+                let now = waiting.0.fetch_add(1, Ordering::SeqCst) + 1;
+                waiting.1.fetch_max(now, Ordering::SeqCst);
+                let _ = std::io::copy(&mut connection, &mut std::io::sink());
+                waiting.0.fetch_sub(1, Ordering::SeqCst);
+            })
+        })
+        .collect();
+    let most_at_once = || waiting.1.load(Ordering::SeqCst);
 
-    let timed = |args: &[&str]| {
-        let began = Instant::now();
-        let said = hub.run(args);
-        assert!(began.elapsed() < Duration::from_secs(9), "`crafthub {}`: one after the other they take 12 s: {:?}", args.join(" "), began.elapsed());
-        said
-    };
-    assert!(timed(&["guide"]).contains("Apps that are on: four, one, three, two."));
-    assert_eq!(serde_json::from_str::<Value>(&timed(&["snippet"])).unwrap()["mcpServers"], servers_in(&client));
-    let listed: Value = serde_json::from_str(&timed(&["list", "--json"])).unwrap();
+    assert!(hub.run(&["guide"]).contains("Apps that are on: four, one, three, two."));
+    assert_eq!(serde_json::from_str::<Value>(&hub.run(&["snippet"])).unwrap()["mcpServers"], servers_in(&client));
+    assert_eq!(most_at_once(), 0, "they have no need to look at the ports");
+    let listed: Value = serde_json::from_str(&hub.run(&["list", "--json"])).unwrap();
     let taken = listed.as_array().unwrap().iter().filter(|app| app["state"] == "Port in use").count();
     assert_eq!(taken, 4, "{listed}");
+    assert!(most_at_once() > 1, "one is waited for after the other");
 }
 
 /// Folders and a program whose paths have spaces and an accent: each reaches the engine as one

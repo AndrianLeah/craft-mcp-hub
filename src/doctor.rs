@@ -335,7 +335,8 @@ pub fn diagnose(id: &str, mut progress: impl FnMut(&[Check])) -> Diagnosis {
     let registered = checklist(&clients).iter().any(|check| matches!(check.found, Found::Added | Found::HubElsewhere(_)));
     let clients_at = found.len();
     let mut tail = Vec::new();
-    match control::occupant(&app.id, app.port) {
+    // One too busy to say at once that it is the app's isn't to be moved away from.
+    match control::occupant_if_slow(&app.id, app.port) {
         Occupant::Ours(status) => {
             found.push(running(&status));
             progress(&checklist(&found));

@@ -2,7 +2,7 @@
 //! broken or left with a dead entry, or something of the person's own lost.
 
 use crate::scenarios::Test;
-use crate::support::{add_client, arg, config_file, is_hub_program, listed, port_in_use, servers_in, settings, use_test_client, wait_for, TestHub};
+use crate::support::{add_client, arg, config_file, is_hub_program, let_go_of, listed, port_in_use, servers_in, settings, use_test_client, wait_for, TestHub};
 use serde_json::{json, Value};
 use std::path::Path;
 use std::time::Duration;
@@ -178,14 +178,14 @@ fn turning_off_leaves_someone_elses_entry_alone() {
     hub.run(&["off", "fake"]);
     assert_eq!(servers_in(&client), json!({}));
     assert_eq!(fs::read_to_string(&theirs).unwrap(), other);
-    assert!(!port_in_use(port), "the server still runs");
+    assert!(let_go_of(port), "the server still runs");
 
     // The person puts a server of their own under the name in the enabled client: `off` keeps it.
     hub.run(&["on", "fake"]);
     fs::write(&client, other).unwrap();
     hub.run(&["off", "fake"]);
     assert_eq!(fs::read_to_string(&client).unwrap(), other);
-    assert!(!port_in_use(port), "the server still runs");
+    assert!(let_go_of(port), "the server still runs");
     assert_eq!(backups(&hub, "other"), Vec::<String>::new());
 }
 

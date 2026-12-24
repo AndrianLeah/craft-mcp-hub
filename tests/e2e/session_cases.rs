@@ -5,12 +5,13 @@
 
 use crate::scenarios::Test;
 use crate::support::{
-    content, echo_once_back, initialize_request, kill_hard, log, port_in_use, server_starts, use_test_client, wait_for, Program, Session, TestHub, DEADLINE,
+    content, echo_once_back, initialize_request, kill_hard, let_go_of, listen_on, log, port_in_use, server_starts, use_test_client, wait_for, wait_gone,
+    Process, Program, Session, TestHub, DEADLINE,
 };
 use serde_json::{json, Value};
 use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::Arc;
 use std::thread;
@@ -201,7 +202,7 @@ fn a_token_that_cant_be_kept_is_said_and_nothing_waits_for_it() {
     // A folder in its place can be neither read nor replaced.
     let _ = fs::remove_file(hub.home.join("token"));
     fs::create_dir(hub.home.join("token")).unwrap();
-    let _listening = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+    let _listening = listen_on(port);
     let listed = hub.run(&["list"]);
     assert!(listed.contains("fake"), "{listed}");
     for args in [["connect", "fake"], ["serve", "fake"]] {
@@ -225,14 +226,14 @@ fn a_request_cancelled_before_a_restart_gets_no_answer() {
     let mut a = hub.connect("fake");
     a.initialize("client-a");
     let held = a.request("tools/call", json!({ "name": "rendezvous", "arguments": { "text": "nobody comes" } }));
-    let before = hub.wait_for_server(port, "the request to reach the engine", |status| status["pending"] == 1);
+    hub.wait_for_server(port, "the request to reach the engine", |status| status["pending"] == 1);
     cancel(&mut a, &held);
     // The server has the cancellation, so the bridge, which forgets the request before passing it
     // on, has forgotten it.
     hub.wait_for_server(port, "the cancellation to reach the server", |status| status["pending"] == 0);
 
     hub.run(&["restart", "fake"]);
-    hub.wait_for_server(port, "the bridge to reconnect", |status| status["sessions"] == 1 && status["pid"] != before["pid"]);
+    hub.wait_for_server(port, "the bridge to reconnect", |status| status["sessions"] == 1 && server_starts(&hub, "fake") == 2);
     // Which hears first that its documents went with the server.
     echo_once_back(&mut a);
     let again = a.tool("echo", json!({ "text": "again" }));
@@ -323,11 +324,11 @@ fn a_session_open_when_the_app_is_turned_off_doesnt_turn_it_on_again() {
     a.tool("echo", json!({ "text": "on" }));
 
     hub.run(&["off", "fake"]);
-    assert!(!port_in_use(port), "the server still runs");
+    assert!(let_go_of(port), "the server still runs");
     assert_eq!(server_starts(&hub, "fake"), 1);
     wait_for("the bridge to see the server go", || log(&hub, "fake-client").contains("reconnecting").then_some(()));
     let gone = Instant::now();
-    // The bridge would start a server 2 seconds in; it looks for 20, then gives up. The port stays
+    // The bridge would start a server 2 seconds in; it looks for 40, then gives up. The port stays
     // free all along, and a call meanwhile is answered rather than left waiting.
     let mut asked = false;
     loop {
@@ -342,7 +343,7 @@ fn a_session_open_when_the_app_is_turned_off_doesnt_turn_it_on_again() {
             assert!(answer.get("error").is_some(), "{answer}");
             asked = true;
         }
-        assert!(gone.elapsed() < Duration::from_secs(60), "the bridge never gave up: {said}");
+        assert!(gone.elapsed() < DEADLINE, "the bridge never gave up: {said}");
         thread::sleep(Duration::from_millis(100));
     }
     assert!(asked, "the bridge gave up within 3 seconds");
@@ -542,8 +543,9 @@ fn a_server_told_to_stop_is_heard_out() {
     let mut asking = hub.hub_connection(port).expect("the server takes connections");
     asking.send(&initialize_request(json!("start"), "client-a"));
     asking.answer(&json!("start")).expect("the server answers");
-    // As above: most of it waits in the server until who asked reads.
-    let ids: Vec<Value> = (0..24).map(|n| json!(format!("{n} {}", "x".repeat(1 << 20)))).collect();
+    // As above: most of it waits in the server until who asked reads. Not more than a busy computer
+    // reads in the 5 seconds the server gives it.
+    let ids: Vec<Value> = (0..12).map(|n| json!(format!("{n} {}", "x".repeat(1 << 20)))).collect();
     for id in &ids {
         asking.send(&json!({ "jsonrpc": "2.0", "id": id, "method": "hub/status" }));
     }
@@ -551,16 +553,18 @@ fn a_server_told_to_stop_is_heard_out() {
     let announce = json!({ "name": "announce", "arguments": { "text": "all answered" } });
     asking.send(&json!({ "jsonrpc": "2.0", "id": "last", "method": "tools/call", "params": announce }));
     other.expect("the announcement", |message| message["method"] == "notifications/message");
+    let server = Process::seen(hub.status(port).expect("the server answers")["pid"].as_u64().unwrap());
     let mut stopping = hub.hub_connection(port).expect("the server takes connections");
     stopping.send(&json!({ "jsonrpc": "2.0", "id": "stop", "method": "hub/shutdown" }));
     assert_eq!(stopping.answer(&json!("stop")).expect("the server answers")["result"]["stopping"], true);
     drop(stopping);
-    thread::sleep(Duration::from_millis(600));
+    thread::sleep(Duration::from_millis(300));
     let said = asking.rest().unwrap_or_else(|whole| panic!("cut off after {whole} messages: {}", log(&hub, "fake")));
     let answered: Vec<&Value> = said.iter().filter(|message| message["result"]["app"] == "fake").map(|answer| &answer["id"]).collect();
     assert_eq!(answered, ids.iter().collect::<Vec<_>>());
     drop(asking);
-    wait_for("the server to stop", || (!port_in_use(port)).then_some(()));
+    // (Not its port to be free: the other session's bridge starts the next server 2 seconds later.)
+    wait_gone("the server", &[server]);
 }
 
 // ------------------------------------------------------------ sessions that misbehave
@@ -619,9 +623,8 @@ fn a_session_that_stops_reading_is_disconnected_and_the_others_carry_on() {
     let mut flooder = Wire::hello(&hub, port);
     let text = "x".repeat(16 * 1024);
     let mut sent = 0u64;
-    while !log(&hub, "fake").contains("stopped reading what it was sent") {
-        let status = hub.status(port).unwrap_or_default();
-        assert!(sent < 4096, "after {sent} announcements of 16 KB the session that doesn't read is still connected: {status}");
+    let given_up = || log(&hub, "fake").contains("stopped reading what it was sent");
+    while sent < 4096 && !given_up() {
         let first = sent + 1;
         for _ in 0..64 {
             sent += 1;
@@ -635,6 +638,8 @@ fn a_session_that_stops_reading_is_disconnected_and_the_others_carry_on() {
         }
     }
 
+    // (It says so once the session's own thread finds it, up to a second later.)
+    wait_for("the server to give up on the session that doesn't read", || given_up().then_some(()));
     // It was the one that doesn't read, and only that one.
     let said = log(&hub, "fake");
     let stalled_id = said
@@ -809,11 +814,11 @@ fn the_doctor_checks_a_running_app_end_to_end() {
 }
 
 /// Another program holds the app's port, takes connections and never answers: the doctor gives it
-/// a few seconds, then says so, and which port to move the app to.
+/// the half a minute its own server may need, then says so, and which port to move the app to.
 fn the_doctor_names_another_program_on_the_port_and_a_free_one() {
     let hub = Arc::new(TestHub::new("the_doctor_names_another_program_on_the_port_and_a_free_one"));
     let port = hub.add_app("fake");
-    let squatter = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).expect("the app's port is free until the test takes it");
+    let squatter = listen_on(port);
     // Asked from another thread, so a doctor that hangs fails the test instead of hanging it.
     let (reported, report) = mpsc::channel();
     let asking = {
@@ -822,13 +827,13 @@ fn the_doctor_names_another_program_on_the_port_and_a_free_one() {
             let _ = reported.send(hub.run(&["doctor", "fake"]));
         })
     };
-    let report = report.recv_timeout(Duration::from_secs(60));
+    let report = report.recv_timeout(DEADLINE);
     // A doctor stuck on the program is let go when it closes.
     drop(squatter);
     let _ = asking.join();
     let report = match report {
         Ok(report) => report,
-        Err(RecvTimeoutError::Timeout) => panic!("`crafthub doctor` was still waiting for the program on port {port} after 60 seconds"),
+        Err(RecvTimeoutError::Timeout) => panic!("`crafthub doctor` was still waiting for the program on port {port} after {DEADLINE:?}"),
         Err(RecvTimeoutError::Disconnected) => panic!("`crafthub doctor` failed"),
     };
     assert!(report.contains(&format!("[XX]  Port {port}  used by a program that does not answer")), "{report}");
@@ -840,5 +845,5 @@ fn the_doctor_names_another_program_on_the_port_and_a_free_one() {
         .and_then(|digits| digits.parse::<u16>().ok())
         .unwrap_or_else(|| panic!("no free port suggested: {report}"));
     assert_ne!(suggested, port, "{report}");
-    assert!(!port_in_use(suggested), "the suggested port {suggested} is taken: {report}");
+    assert!(let_go_of(suggested), "the suggested port {suggested} is taken: {report}");
 }

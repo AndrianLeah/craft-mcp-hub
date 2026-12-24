@@ -12,7 +12,7 @@ pub(super) fn start_server(app: &App) -> Result<(), ActionError> {
         return Err(Problem::NoPort { id: app.id.clone() }.into());
     }
     let _ = std::fs::remove_file(off_note(&app.id));
-    let ensure = || control::ensure_server(&app.id, app.port, Duration::from_secs(25)).map_err(Problem::NoServer);
+    let ensure = || control::ensure_server(&app.id, app.port, Duration::from_secs(35)).map_err(Problem::NoServer);
     let mut status = ensure()?;
     if stale(app, &status) {
         // One that doesn't stop is found on the port next.

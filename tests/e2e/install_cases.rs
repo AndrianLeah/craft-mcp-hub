@@ -145,9 +145,15 @@ fn an_update_goes_where_the_programs_were_put() {
     let (stubs, release) = (hub.user.join("stubs"), hub.user.join("release"));
     let script = |file: PathBuf, lines: &str| {
         fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::write(&file, format!("#!/bin/sh\n{lines}\n")).unwrap();
-        #[cfg(unix)]
-        fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let text = file.with_extension("text");
+        fs::write(&text, format!("#!/bin/sh\n{lines}\n")).unwrap();
+        // Copied by another program: one that a test starts meanwhile would have the file open for
+        // writing if this one wrote it, and Linux doesn't run a file that is.
+        if cfg!(unix) {
+            assert!(Command::new("sh").args(["-c", "cp \"$1\" \"$2\" && chmod 755 \"$2\"", "sh", arg(&text), arg(&file)]).status().unwrap().success());
+        } else {
+            fs::copy(&text, &file).unwrap();
+        }
     };
     script(stubs.join("uname"), "case $1 in -s) echo Linux ;; -m) echo x86_64 ;; esac");
     script(

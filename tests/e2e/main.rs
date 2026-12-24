@@ -101,6 +101,7 @@ fn run_tests(all: &[scenarios::Test]) -> ExitCode {
     }
 
     println!("\nrunning {} test{}", chosen.len(), if chosen.len() == 1 { "" } else { "s" });
+    support::prepare();
     let started = Instant::now();
     let next = AtomicUsize::new(0);
     let (say, said) = mpsc::channel();

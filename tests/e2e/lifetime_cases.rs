@@ -3,8 +3,8 @@
 
 use crate::scenarios::Test;
 use crate::support::{
-    arg, content, kill_hard, latest_child, library_at, listed, log, port_in_use, seen, servers_in, skip, text, text_json, told_another_is_working,
-    use_test_client, wait_for, wait_gone, Process, Raw, TestHub,
+    arg, content, kill_hard, latest_child, let_go_of, library_at, listed, log, port_in_use, seen, server_starts, servers_in, skip, text, text_json,
+    told_another_is_working, use_test_client, wait_for, wait_gone, Process, Raw, TestHub,
 };
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -21,6 +21,7 @@ pub const ALL: &[Test] = &[
     ("an_engine_that_ignores_its_closed_input_is_ended", an_engine_that_ignores_its_closed_input_is_ended),
     ("a_server_ended_hard_leaves_nothing_running", a_server_ended_hard_leaves_nothing_running),
     ("a_signal_stops_the_server_and_its_engines", a_signal_stops_the_server_and_its_engines),
+    ("a_port_a_program_being_started_has_a_copy_of_is_let_go_of", a_port_a_program_being_started_has_a_copy_of_is_let_go_of),
     ("turning_an_app_off_ends_every_engine_and_what_they_started", turning_an_app_off_ends_every_engine_and_what_they_started),
     ("a_cancelled_request_doesnt_keep_the_engine_running", a_cancelled_request_doesnt_keep_the_engine_running),
     ("an_engine_that_never_gets_ready_is_ended", an_engine_that_never_gets_ready_is_ended),
@@ -51,7 +52,7 @@ fn turning_an_app_off_stops_its_server() {
     // Off: out of the client, and nothing listens on the port any more.
     hub.run(&["off", "fake"]);
     assert_eq!(servers_in(&client_file), json!({}));
-    assert!(!port_in_use(port), "the server still runs");
+    assert!(let_go_of(port), "the server still runs");
     let shown = listed(&hub, "fake");
     assert_eq!(shown["state"], "Off", "{shown}");
     // A session that was open is told the server is gone, instead of waiting on it.
@@ -98,7 +99,7 @@ fn a_server_nothing_uses_stops_and_the_next_session_starts_it() {
     drop(a);
     wait_for("the server to exit", || hub.status(port).is_none().then_some(()));
     wait_gone("the server and its engine", &[server, first_engine]);
-    assert!(!port_in_use(port));
+    assert!(let_go_of(port));
     let log = log(&hub, "fake");
     assert!(log.contains("Nothing has used this server for 1 second: it stops."), "{log}");
     // `crafthub list` says it plainly; the app is as ready for the next session as ever.
@@ -107,12 +108,14 @@ fn a_server_nothing_uses_stops_and_the_next_session_starts_it() {
     assert_eq!(shown["detail"], "starts with the next session", "{shown}");
 
     // The next session starts a new server, and its engine.
+    let starts = || (server_starts(&hub, "fake"), hub.engine_starts().len());
+    let before = starts();
     let mut b = hub.connect("fake");
     let init = b.initialize("client-b");
     assert_eq!(init["serverInfo"]["name"], "fake-engine", "{init}");
-    let second = content(&b.tool("echo", json!({ "text": "awake" })))["pid"].clone();
-    assert_ne!(first, second);
-    assert_ne!(hub.status(port).expect("the server answers")["pid"], json!(server.id));
+    assert_eq!(content(&b.tool("echo", json!({ "text": "awake" })))["text"], "awake");
+    let after = starts();
+    assert!(after.0 > before.0 && after.1 > before.1, "{before:?}, then {after:?}");
 }
 
 fn a_quiet_session_does_not_keep_the_engine_running() {
@@ -138,6 +141,7 @@ fn a_quiet_session_does_not_keep_the_engine_running() {
     assert_eq!(idle["sessions"], 1, "{idle}");
     assert_eq!(idle["engine"]["quietStop"], 1, "{idle}");
     wait_gone("the quiet engine", &[first_engine]);
+    let starts = hub.engine_starts().len();
     let shown = listed(&hub, "fake");
     assert_eq!(shown["detail"], "idle: starts on the next request", "{shown}");
 
@@ -150,8 +154,8 @@ fn a_quiet_session_does_not_keep_the_engine_running() {
         "The fake engine was stopped after 1 second with no request, to free its memory and let the app be updated: documents that were open in it are \
          gone. Send the call again to go on."
     );
-    let again = content(&a.tool("echo", json!({ "text": "again" })))["pid"].clone();
-    assert_ne!(again, first);
+    assert_eq!(content(&a.tool("echo", json!({ "text": "again" })))["text"], "again");
+    assert!(hub.engine_starts().len() > starts);
 }
 
 /// A library open in an engine stopped for its quiet sessions is opened again by the request
@@ -266,9 +270,9 @@ fn everything_an_engine_started_ends_with_it() {
     // own memory.
     let listed =
         |status: &Value, at: &str| status.pointer(at).and_then(Value::as_array).and_then(|programs| programs.iter().find(|p| p["pid"] == child.id).cloned());
-    let status = hub.wait_for_server(port, "the engine's program in the status", |status| listed(status, "/engine/programs").is_some());
+    let holds_some = |program: Value| program["memory"].as_u64().is_some_and(|bytes| bytes > 0);
+    let status = hub.wait_for_server(port, "the engine's program in the status", |status| listed(status, "/engine/programs").is_some_and(holds_some));
     let program = listed(&status, "/engine/programs").expect("listed");
-    assert!(program["memory"].as_u64().is_some_and(|bytes| bytes > 0), "{status}");
     assert!(program["name"].as_str().is_some_and(|name| !name.is_empty()), "{status}");
     assert!(program["startedAt"].as_u64().is_some_and(|at| at > 0), "{status}");
     assert!(status["engine"]["memory"].as_u64().is_some_and(|bytes| bytes > 0), "{status}");
@@ -338,7 +342,8 @@ fn a_server_ended_hard_leaves_nothing_running() {
     let child = hub.child_of(&engine);
 
     kill_hard(server.id);
-    wait_for("the server to be gone", || (!port_in_use(port)).then_some(()));
+    // (Not its port to be free: a's bridge starts the next server 2 seconds later.)
+    wait_gone("the server", &[server]);
     if cfg!(windows) {
         // They ran in a job the system ended with the server.
         wait_gone("the engine and its child, with the server", &[engine, child]);
@@ -353,6 +358,28 @@ fn a_server_ended_hard_leaves_nothing_running() {
     let (_, now) = pids(&hub, port);
     assert!(now.runs());
     drop(a);
+}
+
+/// A program that is being started has a copy of the port until it runs: a check that a server let
+/// go of it failed now and then, when another test was starting one (macOS and Linux, 2026-12-24).
+fn a_port_a_program_being_started_has_a_copy_of_is_let_go_of() {
+    #[cfg(windows)]
+    skip("on Windows a program being started has no copy of what is open");
+    #[cfg(unix)]
+    {
+        let port = crate::support::free_port();
+        let listener = crate::support::listen_on(port);
+        let starting = crate::common::Starting::new();
+        drop(listener);
+        assert!(port_in_use(port), "it has a copy of the port");
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                thread::sleep(Duration::from_millis(100));
+                starting.run();
+            });
+            assert!(let_go_of(port));
+        });
+    }
 }
 
 /// SIGTERM (a logout, `kill`) stops a server's engines before the server goes. Windows has no such
@@ -392,9 +419,12 @@ fn turning_an_app_off_ends_every_engine_and_what_they_started() {
     let private = seen(&hub.wait_for_server(port, "the private engine", |status| status["workspaces"][0]["state"] == "ready")["workspaces"][0]["pid"]);
     let everything = [server, engine, hub.child_of(&engine), private, hub.child_of(&private)];
 
+    // They stay until the server ends them, seconds later: `off` waits for that.
+    hub.engines_ignore_closed_input();
     hub.run(&["off", "fake"]);
+    assert!(!engine.runs() && !private.runs(), "`off` came back before its server had stopped its engines");
     wait_gone("the server, both engines and their children", &everything);
-    assert!(!port_in_use(port));
+    assert!(let_go_of(port));
     drop((a, b));
 }
 
@@ -442,7 +472,8 @@ fn an_engine_that_never_gets_ready_is_ended() {
 fn a_quiet_live_server_keeps_the_apps_documents() {
     let hub = TestHub::new("a_quiet_live_server_keeps_the_apps_documents");
     let (_, live_port, _) = hub.add_live_app("fake");
-    hub.stop_quiet_engines_after(0.02);
+    // 3 seconds: more than a busy computer may take to pass a request on to an engine that is ready.
+    hub.stop_quiet_engines_after(0.05);
     let mut a = hub.connect("fake-live");
     a.initialize("client-a");
     assert_eq!(content(&a.tool("echo", json!({ "text": "in the app" })))["text"], "in the app");
@@ -457,9 +488,9 @@ fn a_quiet_live_server_keeps_the_apps_documents() {
 fn a_quiet_private_engine_is_stopped_and_its_session_told() {
     let hub = TestHub::new("a_quiet_private_engine_is_stopped_and_its_session_told");
     let port = hub.add_app("fake");
-    // 3 seconds: the first call must reach the private engine before it counts as quiet, also on
+    // 9 seconds: the first call must reach the private engine before it counts as quiet, also on
     // a slow machine running every test at once.
-    hub.stop_quiet_engines_after(0.05);
+    hub.stop_quiet_engines_after(0.15);
     let mut a = hub.connect("fake");
     a.initialize("client-a");
     a.tool("workspace_open", json!({}));
@@ -467,14 +498,15 @@ fn a_quiet_private_engine_is_stopped_and_its_session_told() {
     let first_engine = seen(&first);
     hub.wait_for_server(port, "the private engine to stop", |status| status["workspaces"][0]["state"] == "idle");
     wait_gone("the quiet private engine", &[first_engine]);
+    let starts = hub.engine_starts().len();
     // The hub's own tools aren't the call that is told.
     let listed = text_json(&a.tool("workspace_list", json!({})));
     assert_eq!(listed["current"], "w1", "{listed}");
     let told = a.tool("echo", json!({ "text": "where was I?" }));
     assert_eq!(told["isError"], true, "{told}");
-    assert!(text(&told).starts_with("The fake engine was stopped after 3 seconds with no request"), "{told}");
-    let again = content(&a.tool("echo", json!({ "text": "again" })))["pid"].clone();
-    assert_ne!(again, first);
+    assert!(text(&told).starts_with("The fake engine was stopped after 9 seconds with no request"), "{told}");
+    assert_eq!(content(&a.tool("echo", json!({ "text": "again" })))["text"], "again");
+    assert!(hub.engine_starts().len() > starts);
 }
 
 fn a_session_that_is_done_frees_the_app() {
@@ -501,7 +533,7 @@ fn a_session_that_is_done_frees_the_app() {
     // The next call starts it again, with nothing to be told: the session asked for it.
     let again = a.tool("echo", json!({ "text": "one more thing" }));
     assert_eq!(again["isError"], false, "{again}");
-    assert_ne!(content(&again)["pid"], first);
+    assert_eq!(hub.engine_starts().len(), 2);
 
     // While another session uses it, it keeps running for that one.
     told_another_is_working(&mut b);

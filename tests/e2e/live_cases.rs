@@ -2,7 +2,7 @@
 //! while it is closed or keeps agents out, and what they leave alone.
 
 use crate::scenarios::Test;
-use crate::support::{arg, content, listed, port_in_use, servers_in, text, told_another_is_working, use_test_client, TestHub};
+use crate::support::{arg, content, let_go_of, listed, servers_in, text, told_another_is_working, use_test_client, TestHub};
 use serde_json::{json, Value};
 use std::time::Duration;
 use std::{fs, thread};
@@ -78,13 +78,13 @@ fn a_live_server_is_turned_on_and_off_on_its_own() {
     let servers = servers_in(&client_file);
     assert_eq!(servers["fake-live"], Value::Null, "{servers}");
     assert_eq!(servers["fake"]["args"], json!(["connect", "fake"]), "{servers}");
-    assert!(!port_in_use(live_port), "the live server still runs");
+    assert!(let_go_of(live_port), "the live server still runs");
 
     // Removing the app forgets its live server too.
     hub.run(&["on", "fake-live"]);
     hub.run(&["remove", "fake"]);
     assert_eq!(servers_in(&client_file), json!({}));
-    assert!(!port_in_use(live_port), "the live server still runs");
+    assert!(let_go_of(live_port), "the live server still runs");
     let said = hub.run_failing(&["on", "fake-live"]);
     assert!(said.contains("not an app the hub knows"), "{said}");
 }
@@ -138,8 +138,7 @@ fn a_live_server_opens_the_app_when_a_command_needs_it() {
 
     // The person closes the app: that is no failure, and nothing opens it again on its own.
     hub.close_app(control);
-    let status = hub.wait_for_server(live_port, "the engine to rest", |status| status["engine"]["state"] == "idle");
-    assert_eq!(status["live"]["appOpen"], false, "{status}");
+    let status = hub.wait_for_server(live_port, "the engine to rest", |status| status["engine"]["state"] == "idle" && status["live"]["appOpen"] == false);
     assert_eq!(status["engine"]["restarts"], 0, "{status}");
     // Its tools are still listed, from the last time, and so is the engine's answer to initialize.
     assert_eq!(tool_names(&a.call("tools/list", json!({}))), ["echo", "rendezvous", "announce", "crash", "app_open", "app_release"]);
@@ -203,6 +202,7 @@ fn a_live_server_with_the_agent_link_works_in_the_window() {
 
     // And lets them again: the calls go to the window again.
     hub.let_agents_in(true);
+    hub.wait_for_server(live_port, "the window to accept agents again", |status| status["live"]["appOpen"] == true);
     let echoed = a.tool("echo", json!({ "text": "again" }));
     assert_eq!(content(&echoed)["window"], true, "{echoed}");
 }

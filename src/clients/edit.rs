@@ -6,7 +6,6 @@ use crate::{files, lock};
 use std::fs;
 use std::io;
 use std::path::Path;
-use std::time::Duration;
 
 /// How many times a change starts over because the file was written meanwhile.
 const TRIES: usize = 10;
@@ -23,7 +22,7 @@ pub(super) fn edit(
     keep: impl Fn(&str) -> Result<(), ClientError>,
     change: impl Fn(&str) -> Result<Option<String>, Unfit>,
 ) -> Result<(), ClientError> {
-    let _lock = lock::take(lock, Duration::from_secs(10))
+    let _lock = lock::take(lock, lock::TURN)
         .map_err(|e| ClientError::NoLock { lock: lock.to_path_buf(), why: e.to_string() })?
         .ok_or_else(|| ClientError::Busy { file: file.to_path_buf(), lock: lock.to_path_buf() })?;
     for _ in 0..TRIES {

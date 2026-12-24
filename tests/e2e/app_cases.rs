@@ -2,8 +2,8 @@
 
 use crate::scenarios::Test;
 use crate::support::{
-    add_client, app_settings, arg, config_file, engine_name, install_pdfcraft, is_hub_program, listed, place_engine, port_in_use, same_folder, server_starts,
-    servers_in, settings, use_test_client, wait_for, wait_gone, Process, TestHub,
+    add_client, app_settings, arg, config_file, engine_name, install_pdfcraft, is_hub_program, let_go_of, listed, place_engine, port_in_use, same_folder,
+    server_starts, servers_in, settings, use_test_client, wait_for, wait_gone, Process, TestHub,
 };
 use serde_json::{json, Value};
 use std::fs;
@@ -127,9 +127,11 @@ fn an_app_renamed_since_it_was_added_is_reached_by_its_new_name() {
     let app = app_settings(&hub, "printcraft");
     assert_eq!((app["roots"][0].as_str(), app["port"].as_integer()), (Some(arg(&folder)), Some(i64::from(port))));
     let ready = |status: &Value| status["app"] == "printcraft" && status["engine"]["state"] == "ready";
-    let before = hub.wait_for_server(port, "the server on its new port", ready);
+    hub.wait_for_server(port, "the server on its new port", ready);
+    let before = server_starts(&hub, "printcraft");
     hub.run(&["restart", "pdfcraft"]);
-    assert_ne!(hub.wait_for_server(port, "the server again", ready)["pid"], before["pid"]);
+    hub.wait_for_server(port, "the server again", ready);
+    assert_eq!(server_starts(&hub, "printcraft"), before + 1);
     // Adding it again changes the one there is.
     hub.run(&["add", "pdfcraft", "--name", "Papers", "--off"]);
     assert_eq!((kept(), app_settings(&hub, "printcraft")["name"].as_str()), (vec!["printcraft".to_string()], Some("Papers")));
@@ -141,10 +143,10 @@ fn an_app_renamed_since_it_was_added_is_reached_by_its_new_name() {
     assert_eq!((on(), app_settings(&hub, "printcraft").get("live")), (vec!["printcraft".to_string()], None));
 
     hub.run(&["off", "pdfcraft"]);
-    assert!(on().is_empty() && !port_in_use(port), "{:?}", on());
+    assert!(on().is_empty() && let_go_of(port), "{:?}", on());
     hub.run(&["on", "pdfcraft"]);
     hub.run(&["remove", "pdfcraft"]);
-    assert!(on().is_empty() && !port_in_use(port), "{:?}", on());
+    assert!(on().is_empty() && let_go_of(port), "{:?}", on());
     assert!(!fs::read_to_string(&file).unwrap().contains("printcraft"), "it is still in the settings");
 }
 

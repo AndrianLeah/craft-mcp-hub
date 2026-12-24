@@ -42,8 +42,12 @@ struct Bridge {
     out: Mutex<io::Stdout>,
 }
 
-/// How long an open session waits for its server to come back.
-const GONE_FOR: Duration = Duration::from_secs(20);
+/// How long an open session waits for its server to come back: longer than `crafthub restart` gives
+/// one to start, or it would be ended by a restart that goes well.
+const GONE_FOR: Duration = Duration::from_secs(40);
+
+/// How long the server has when the session starts it.
+const TO_START: Duration = Duration::from_secs(30);
 
 /// How much longer than a server waits for an engine the bridge waits for that server. It hears how
 /// that went, then, instead of going on without, while the server does what it was asked after all.
@@ -88,13 +92,13 @@ pub fn run(app_id: &str) -> i32 {
     // Before anything is waited for: an app turned off meanwhile was on as this session began.
     let was = On::now(&app.id);
     // A server that nothing used may be exiting just as this session arrives: then it is started
-    // again (`ensure_server` waits a moment for a port such a server still holds). What can't
+    // again (`ensure_server` waits for a port such a server still holds). What can't
     // change by trying again (another program on the port, a server that doesn't start) is said
     // then.
     let mut tries = 0;
     let conn = loop {
         tries += 1;
-        let conn = control::ensure_server(&app.id, app.port, Duration::from_secs(20))
+        let conn = control::ensure_server(&app.id, app.port, TO_START)
             .map(|_| Conn::open(app.port, Duration::from_secs(2)).ok_or_else(|| format!("the server on port {} does not answer", app.port)));
         match conn {
             Ok(Err(_)) if tries < 3 => thread::sleep(Duration::from_millis(500)),
@@ -249,7 +253,7 @@ impl Bridge {
             if occupant == Occupant::Free && !started && gone.elapsed() > Duration::from_secs(2) && !self.was.ended_by(&On::now(&self.app)) {
                 started = true;
                 self.log.write("The server has not come back, and the app is on: starting it");
-                if let Err(why) = control::ensure_server(&self.app, port, Duration::from_secs(15)) {
+                if let Err(why) = control::ensure_server(&self.app, port, TO_START) {
                     self.log.write(&format!("Could not start the server: {why}"));
                 }
             }

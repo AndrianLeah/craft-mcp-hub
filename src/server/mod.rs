@@ -27,6 +27,7 @@
 //! Locks are taken in this order, never the other way round, and none but the gates is held while the
 //! disk or another program is waited for:
 //! - `private`, then `clients`, then a client's `workspace`;
+//! - `private`, then `ended` or `retiring`;
 //! - `private`, or `library_gate` and then `switch_gate`, or `app_gate`, then an `engine`;
 //! - an `engine`, then `clients` or a client's `on_hold`, then the workspace's others (`pending`,
 //!   `asked`, `child`, `engine_in`, `wake`).
@@ -205,8 +206,15 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 /// program it started, and that outlives it, still holds its output.
 const LAST_LINES: Duration = Duration::from_secs(2);
 
+/// How long an engine that didn't exit, and was ended, is waited for.
+const ENDED_GRACE: Duration = Duration::from_secs(2);
+
 /// How long a server that is stopping waits for its sessions to take what they are being sent.
-const LAST_WORDS: Duration = Duration::from_secs(2);
+const LAST_WORDS: Duration = Duration::from_secs(5);
+
+/// Whoever waits for a server to stop ends it after `STOPS_WITHIN`, or takes its port for another
+/// program's.
+const _: () = assert!(SHUTDOWN_GRACE.as_secs() + ENDED_GRACE.as_secs() + LAST_WORDS.as_secs() < control::STOPS_WITHIN.as_secs());
 
 /// How long a private workspace may have no session before it ends, when engines are never stopped
 /// for being idle.
@@ -367,9 +375,21 @@ fn block_stop_signals() -> libc::sigset_t {
 /// that it didn't start, and it mustn't turn up when the port is free again.
 const PORT_TRIES: Duration = Duration::from_secs(3);
 
+/// Has a fault in the hub written to the server's log. It would be told only on the server's
+/// output, which nobody reads: what it broke off would have no reason anywhere.
+fn log_faults(log: Logger) {
+    let usual = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |fault| {
+        log.write(&format!("A fault in the hub: {}", fault.to_string().replace('\n', " ")));
+        usual(fault);
+    }));
+}
+
 /// Runs the server until it is told to shut down. Returns the process exit code.
 pub fn run(spec: ServerSpec) -> i32 {
     let log = Logger::new(&spec.app);
+    // With a log of its own: a fault may come while the other is being written to.
+    log_faults(Logger::new(&spec.app));
     // A status check elsewhere may hold the port for an instant, so a busy port gets a few tries:
     // for a time, as each look at who has it may take seconds.
     let deadline = Instant::now() + PORT_TRIES;

@@ -142,6 +142,8 @@ impl Server {
     /// so. (A bridge from before it named one says so in every case.) On the same one it stands where
     /// it stood, on the engine it worked on. Answers with the workspace the session is in now.
     pub(super) fn rejoin(&self, client: &Arc<Client>, params: Option<&Value>) -> Value {
+        // Or another session, letting go of the engine meanwhile, would take it for nobody's.
+        client.once_welcome();
         let said = |key: &str| params.and_then(|params| params.get(key)).and_then(Value::as_str);
         let name = said("name").unwrap_or(SHARED);
         let known = name.len() <= 32 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
@@ -170,9 +172,10 @@ impl Server {
     /// `start` of its engine.
     fn rejoin_private(&self, client: &Arc<Client>, name: &str, same_server: bool, start: Option<u64>) {
         let app = &self.common.spec.app;
-        match self.start_workspace(Some(name), client) {
-            Ok((workspace, started)) => {
-                let _ = self.move_to(client, &workspace);
+        // (It isn't moved when the workspace ends just then.)
+        let put_back = self.start_workspace(Some(name), client).and_then(|(workspace, started)| self.move_to(client, &workspace).map(|_| started));
+        match put_back {
+            Ok(started) => {
                 let happened = match (same_server, started) {
                     (true, false) => {
                         if let Some(start) = start {
@@ -270,16 +273,16 @@ impl Server {
         Ok(if !to.is_private() {
             format!("This session is on the shared engine now.{left}")
         } else {
-            match to.sessions() {
-                1 => format!(
+            // Not itself: put back here by its bridge, it may not count as a session yet.
+            match to.members().iter().filter(|other| other.id != client.id).count() {
+                0 => format!(
                     "This session is in workspace `{name}` now: a private engine, apart from the other sessions. Other sessions can join it with workspace_open {{\"name\": \"{name}\"}}; workspace_leave goes back to the shared engine.{left}",
                     name = to.name
                 ),
-                n => format!(
-                    "This session is in workspace `{}` now, with {} other session{}.{left}",
+                others => format!(
+                    "This session is in workspace `{}` now, with {others} other session{}.{left}",
                     to.name,
-                    n - 1,
-                    if n == 2 { "" } else { "s" }
+                    if others == 1 { "" } else { "s" }
                 ),
             }
         })
@@ -301,27 +304,23 @@ impl Server {
     }
 
     pub(super) fn retire_workspace(&self, workspace: &Arc<Workspace>, limit: Duration) {
-        {
-            // Decided again with the workspaces held: a session may have joined meanwhile.
-            let mut private = lock(&self.private);
-            if workspace.retire_now(limit) != Idle::Stop {
-                return;
-            }
-            let why = format!("No session for {}: the private workspace ends, with its unsaved documents", timefmt::span(limit));
-            self.take_out(&mut private, workspace, why);
+        // Decided again with the workspaces held: a session may have joined meanwhile.
+        let mut private = lock(&self.private);
+        if workspace.retire_now(limit) != Idle::Stop {
+            return;
         }
+        let why = format!("No session for {}: the private workspace ends, with its unsaved documents", timefmt::span(limit));
+        self.take_out(&mut private, workspace, why);
         self.remember_ended(workspace);
     }
 
     /// Ends a private workspace nobody is in, now: its last session let it go.
     pub(super) fn end_workspace_now(&self, workspace: &Arc<Workspace>) -> bool {
-        {
-            let mut private = lock(&self.private);
-            if workspace.sessions() > 0 || !private.contains_key(&workspace.name) {
-                return false;
-            }
-            self.take_out(&mut private, workspace, "Its last session let it go: the private workspace ends".to_string());
+        let mut private = lock(&self.private);
+        if workspace.sessions() > 0 || !private.contains_key(&workspace.name) {
+            return false;
         }
+        self.take_out(&mut private, workspace, "Its last session let it go: the private workspace ends".to_string());
         self.remember_ended(workspace);
         true
     }
@@ -334,7 +333,8 @@ impl Server {
         thread::spawn(move || retired.retire(&why));
     }
 
-    /// Keeps the name of a workspace that has ended, to say so when it is asked for.
+    /// Keeps the name of a workspace that has ended, to say so when it is asked for. With the open ones
+    /// held: a workspace is among them, or has ended.
     fn remember_ended(&self, workspace: &Workspace) {
         let mut ended = lock(&self.ended);
         ended.push_back((workspace.name.clone(), timefmt::now_secs()));
