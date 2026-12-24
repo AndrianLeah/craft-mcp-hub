@@ -360,7 +360,7 @@ except = [12, 13, 14]
 "{n} apps" = "{n} aplikacje"
 ```
 
-A file with a mistake in it is greyed in the menu, with the line to look at. A pull request adding the file to `assets/lang` is welcome (it also needs a line in `BUILT_IN` in [`src/bin/crafthub-panel/lang.rs`](src/bin/crafthub-panel/lang.rs)).
+A file with a mistake in it is greyed in the menu, with the line to look at. A pull request adding the file to `assets/lang` is welcome (it also needs a line in `BUILT_IN` in [`src/bin/crafthub-panel/lang.rs`](src/bin/crafthub-panel/lang.rs), and the landing page in that language: [`site/README.md`](site/README.md#a-new-language) says how).
 
 ## Troubleshooting
 

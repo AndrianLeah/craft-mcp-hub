@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <a href="#is-it-for-you">Is it for you?</a> · <a href="#install">Install</a> · <a href="#use-it">Use it</a> · <a href="TECHNICAL.md">Technical details</a> · <a href="CHANGELOG.md">What's new</a>
+  <a href="https://andrianleah.github.io/craft-mcp-hub/">Website</a> · <a href="#is-it-for-you">Is it for you?</a> · <a href="#install">Install</a> · <a href="#use-it">Use it</a> · <a href="TECHNICAL.md">Technical details</a> · <a href="CHANGELOG.md">What's new</a>
 </p>
 
 <p align="center">

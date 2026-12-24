@@ -1,9 +1,12 @@
 name: CI
 
+# The landing page has its own checks (pages.yml): a change to it alone builds nothing here.
 on:
   push:
     branches: [main]
+    paths-ignore: ["site/**", ".github/workflows/pages.yml"]
   pull_request:
+    paths-ignore: ["site/**", ".github/workflows/pages.yml"]
 
 # The checks only read the code.
 permissions:

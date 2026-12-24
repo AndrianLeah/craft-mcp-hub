@@ -1,0 +1,101 @@
+{
+  "page": "Craft MCP Hub: your AI assistant, in the ArtCraft apps",
+  "description": "Craft MCP Hub connects PhotoCraft, VectorCraft and the other ArtCraft apps to the AI assistants on your computer. Free and open source, for Windows, Mac and Linux. Unofficial.",
+  "card": "Free and open source, for Windows, Mac and Linux. Unofficial.",
+  "card_alt": "An octopus in a dark sea: one arm holds a pen, another the finished badge.",
+  "numbers": {
+    "12": "Twelve",
+    "13": "Thirteen",
+    "20": "Twenty",
+    "21": "Twenty-one",
+    "22": "Twenty-two",
+    "23": "Twenty-three",
+    "24": "Twenty-four"
+  },
+  "skip": "Skip to the content",
+  "menu": "On this page",
+  "theme": "Light or dark",
+  "nav": ["The apps", "The panel", "Install", "Questions"],
+  "title": "Ask your AI. It reaches for the right app.",
+  "lead": "Craft MCP Hub connects PhotoCraft, VectorCraft and the other ArtCraft apps to the AI assistant on your computer. Say what you need: up it comes, with the tool and the work done.",
+  "go": "Install it free",
+  "how": "See how it works",
+  "free": "For Windows, Mac and Linux. Free and open source.",
+  "unofficial": "Unofficial: not made or endorsed by the ArtCraft team.",
+  "sleep": "Let it sleep",
+  "wake": "Wake it",
+  "try": "Try asking:",
+  "you": "You",
+  "assistant": "Your assistant",
+  "asks": [
+    ["Draw a badge", "In VectorCraft, make a round badge that says “Open Saturday”, in our green, and save it on my Desktop.", "Done: badge.svg is on your Desktop. Shall I make a version for print too?"],
+    ["Brighten photos", "In PhotoCraft, brighten the photos in my Holidays folder and save copies as JPG.", "Done: four brighter copies are in Holidays. The originals are as they were."],
+    ["Update an invite", "In WordCraft, put the new date and the new address in the invitation.", "Done: both are in invitation.docx. Would you like it as a PDF too?"],
+    ["Join PDFs", "In PdfCraft, join the three contracts into one PDF.", "Done: contracts.pdf has all three, one after the other."]
+  ],
+  "sheets": {
+    "files": ["badge.svg", "Holidays", "invitation.docx", "contracts.pdf"],
+    "badge": ["Open", "Saturday"],
+    "letter": ["You’re invited", "Saturday 9 January, 7 pm", "12 Harbour Street"],
+    "contract": "Contract"
+  },
+  "apps": "{apps} apps within its reach.",
+  "apps_lead": "Point at one, or tap it. One button adds them all to your assistants.",
+  "who": "{assistants} assistants can call on it.",
+  "who_note": "The assistant has to run on your computer. One that only runs in a web browser, like ChatGPT on the web, can’t reach your apps.",
+  "steps": "What happens when you ask",
+  "step": [
+    ["You ask", "In any chat, name the app and say what you need."],
+    ["The app wakes, out of sight", "It works without a window. Nothing pops up, and nothing has to be open."],
+    ["The work is saved", "It goes where you said. Open it, or ask for changes."],
+    ["The app goes back to sleep", "Ten minutes after the last chat that used it has gone, so it takes up no memory."]
+  ],
+  "panel": "See who is working on what.",
+  "panel_lead": "The control panel shows your assistants, the apps they work in, and what needs you.",
+  "panel_alt": "The control panel: the assistants on the left, the apps they work in on the right, and a line for each chat between them.",
+  "points": [
+    ["Your assistants", "Each has its own colour, with a line for each chat."],
+    ["The apps in use", "A thick line is at work now. The bars show how busy each app was in the last hour."],
+    ["What needs you", "A problem comes with the button that fixes it."],
+    ["The other apps", "Ready for when a chat needs them, or off until you turn them on."]
+  ],
+  "facts": "You decide how far it goes.",
+  "fact": [
+    ["Choose the files", "An app can open any file you can, until you keep it to the folders you pick. A few apps can’t be kept to folders."],
+    ["Watch it work", "Most apps can also work in their own window, open on your screen, so you can follow along and correct things by hand."],
+    ["Share, or work apart", "Your chats share the same open documents. Ask one to work apart, and it gets a copy of the app of its own."],
+    ["It stays on your computer", "The hub goes online only to check for a new version, to download what you install, and to refresh the list of apps when you ask."],
+    ["Only your assistants get in", "Reaching the apps takes a private key kept on your computer, so a web page can’t drive them."],
+    ["Easy to take away", "Your assistants’ settings are backed up before they change. Uninstalling leaves your apps and your files as they are."]
+  ],
+  "install": "Install it in four steps.",
+  "system": "Your system",
+  "systems": {
+    "Windows": ["Open PowerShell", "Type PowerShell in the Start menu and open it.", "It’s in the Start menu.", "Tried on Windows with the real apps."],
+    "Mac": ["Open Terminal", "Search for Terminal with Spotlight and open it.", "It’s in Applications.", "On a Mac it passes its automatic tests, but it hasn’t been tried with the real apps yet. If you try it, [tell us how it went](issues)."],
+    "Linux": ["Open a terminal", "It’s in your app menu.", "It’s in your app menu.", "On Linux it passes its automatic tests, but it hasn’t been tried with the real apps yet. If you try it, [tell us how it went](issues)."]
+  },
+  "paste": ["Paste this line and press Enter", "It downloads the latest version, checks it, and puts it in your own folder."],
+  "setup": ["Open Craft MCP Hub and press Set up everything", "The button adds every ArtCraft app it finds to your assistants."],
+  "chat": ["Start a new chat in your assistant", "The apps are there. Name one, and ask."],
+  "copy": "Copy",
+  "copied": "Copied",
+  "need": ["What you need", "Windows 10 or 11, a Mac, or Linux, at least one ArtCraft app, and an AI assistant on your computer. No administrator rights."],
+  "tried": "Has it been tried?",
+  "read": ["Rather read it first?", "The installer is a short script. [Read it on GitHub](script), or see [the other ways to install](ways)."],
+  "questions": "Questions",
+  "questions_lead": "Something else? [Ask on GitHub](issues).",
+  "question": [
+    ["Is it made by ArtCraft?", "No. Craft MCP Hub is an independent project. It isn’t made or endorsed by the ArtCraft team."],
+    ["What does it cost?", "Nothing. It’s free and open source, under the MIT license."],
+    ["Does it work with ChatGPT in the browser?", "No: a web page can’t reach the programs on your computer. It works with assistants that run on it, such as Claude Desktop, Codex, Cursor and VS Code."],
+    ["Has it been tried on Mac and Linux?", "Not with the real apps yet. Its automatic tests pass on both."],
+    ["Can I lose work?", "If a chat asks an app for nothing for 30 minutes, the app stops, and what wasn’t saved is lost. Ask your assistant to save as it goes."],
+    ["What is MCP?", "The standard way AI assistants reach other programs. You don’t need to know anything about it."],
+    ["Something isn’t working. What now?", "In the panel, open the app’s menu in Details and choose Diagnose. It checks each step and says how to fix what is wrong."]
+  ],
+  "footer": ["Craft MCP Hub is unofficial.", "It isn’t made or endorsed by the ArtCraft team. ArtCraft and the names of the apps belong to their owners, and are used here only to say what this tool works with."],
+  "links": ["GitHub", "Technical details", "What’s new", "Security", "MIT license", "Report a problem"],
+  "made": "Made by Andrian Leah. The octopus is by Roccobot.",
+  "missing": ["There’s no page here.", "The address may be old, or mistyped.", "Go to the start page"]
+}
