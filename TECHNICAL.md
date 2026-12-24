@@ -392,8 +392,8 @@ Known limits:
 | System | State |
 | --- | --- |
 | Windows | Tested with the installed apps |
-| macOS | Finds the apps the ArtCraft launcher installed, and fetches their command-line tools (`crafthub tools`); not yet tried with real installs |
-| Linux | Finds installed apps, Flatpak included; not yet tried with real installs |
+| macOS | Tried by users with their installed apps, and works. It finds the apps the ArtCraft launcher installed, and fetches their command-line tools (`crafthub tools`) |
+| Linux | Tried by users with their installed apps, and works. It finds installed apps, Flatpak included |
 
 The hub itself is tested end to end on Windows, macOS and Linux in CI, against a stand-in engine. On macOS and Linux, the output of `crafthub list` and `crafthub doctor <app>` is exactly what is needed to fix app locations in [`src/discover.rs`](src/discover.rs); apps whose start-up arguments haven't been verified are marked in [`assets/profiles.toml`](assets/profiles.toml).
 
