@@ -301,27 +301,23 @@ impl Server {
     }
 
     pub(super) fn retire_workspace(&self, workspace: &Arc<Workspace>, limit: Duration) {
-        {
-            // Decided again with the workspaces held: a session may have joined meanwhile.
-            let mut private = lock(&self.private);
-            if workspace.retire_now(limit) != Idle::Stop {
-                return;
-            }
-            let why = format!("No session for {}: the private workspace ends, with its unsaved documents", timefmt::span(limit));
-            self.take_out(&mut private, workspace, why);
+        // Decided again with the workspaces held: a session may have joined meanwhile.
+        let mut private = lock(&self.private);
+        if workspace.retire_now(limit) != Idle::Stop {
+            return;
         }
+        let why = format!("No session for {}: the private workspace ends, with its unsaved documents", timefmt::span(limit));
+        self.take_out(&mut private, workspace, why);
         self.remember_ended(workspace);
     }
 
     /// Ends a private workspace nobody is in, now: its last session let it go.
     pub(super) fn end_workspace_now(&self, workspace: &Arc<Workspace>) -> bool {
-        {
-            let mut private = lock(&self.private);
-            if workspace.sessions() > 0 || !private.contains_key(&workspace.name) {
-                return false;
-            }
-            self.take_out(&mut private, workspace, "Its last session let it go: the private workspace ends".to_string());
+        let mut private = lock(&self.private);
+        if workspace.sessions() > 0 || !private.contains_key(&workspace.name) {
+            return false;
         }
+        self.take_out(&mut private, workspace, "Its last session let it go: the private workspace ends".to_string());
         self.remember_ended(workspace);
         true
     }
@@ -334,7 +330,8 @@ impl Server {
         thread::spawn(move || retired.retire(&why));
     }
 
-    /// Keeps the name of a workspace that has ended, to say so when it is asked for.
+    /// Keeps the name of a workspace that has ended, to say so when it is asked for. With the open ones
+    /// held: a workspace is among them, or has ended.
     fn remember_ended(&self, workspace: &Workspace) {
         let mut ended = lock(&self.ended);
         ended.push_back((workspace.name.clone(), timefmt::now_secs()));
