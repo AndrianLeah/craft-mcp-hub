@@ -201,14 +201,17 @@ An engine may open and save any file you can, as when its tool runs on its own, 
 | --- | --- | --- |
 | VectorCraft, DeckCraft, DesignCraft, EffectCraft, SoundCraft, SolidCraft | yes | several |
 | PdfCraft, CADCraft | yes | one |
-| FigCraft | every drive of the computer | several |
-| PhotoCraft, AniCraft | reads every drive, saves into one folder | several, saving into one of them |
+| FigCraft, LoopCraft | every drive of the computer | several |
+| PhotoCraft, AniCraft, BoxCraft | reads every drive, saves into one folder | several, saving into one of them |
 | WordCraft, TextureCraft, MaterialCraft, MailCraft | the drive of your home folder | one |
-| GridCraft, LightCraft, FilmCraft, Craft Anything, ShapeCraft | always: their tools have no option for it | – |
+| GridCraft, LightCraft, FilmCraft, Craft Anything, StencilCraft, NoteCraft, ShapeCraft | always: their tools have no option for it | – |
 
-- **FigCraft, PhotoCraft and AniCraft** have no file access at all without folders, so for any file they are given every drive of the computer: its disks and what is plugged in when the app starts, not network drives (keep it to a folder there to reach one).
+- **FigCraft, LoopCraft, PhotoCraft, AniCraft and BoxCraft** have no file access at all without folders, so for any file they are given every drive of the computer: its disks and what is plugged in when the app starts, not network drives (keep it to a folder there to reach one).
 - **WordCraft, TextureCraft, MaterialCraft and MailCraft** have none either, and take one folder only: for any file they get the drive of your home folder, and a folder elsewhere to reach another drive. TextureCraft and MaterialCraft take paths relative to it. MailCraft's folder holds what it imports and saves for the AI; its mailbox stays yours to open and save.
-- **PhotoCraft and AniCraft save into one folder only.** With any file, it is the drive of your home folder until you choose another; with folders, one of them.
+- **PhotoCraft, AniCraft and BoxCraft save into one folder only.** With any file, it is the drive of your home folder until you choose another; with folders, one of them.
+- **NoteCraft works in its notebooks folder** (*Documents/NoteCraft*, or `NOTECRAFT_NOTEBOOKS`), and opens, creates or backs up a notebook elsewhere only when it is asked to by its folder.
+- **BoxCraft only looks at your virtual machines.** Its tool changes, starts or controls them only when it is started with options of its own, which the hub doesn't give it.
+- **StencilCraft, LoopCraft, BoxCraft and NoteCraft** were added from what their tools say of themselves, and not tried with the real apps yet. LoopCraft and BoxCraft have only test versions (nightlies) so far.
 
 Change them with **Change…** in the app's row, or:
 
@@ -219,7 +222,7 @@ crafthub root figcraft --anywhere            # any file again
 crafthub root photocraft --save D:\Exports   # where PhotoCraft saves
 ```
 
-The restriction is the engine's own: `--automation-read-root` and `--automation-write-root`, with the same folders for both except the save folder of PhotoCraft and AniCraft, SolidCraft's `--allow-path` and MailCraft's `--files`. A running app restarts to apply it.
+The restriction is the engine's own: `--automation-read-root` and `--automation-write-root`, with the same folders for both except the save folder of PhotoCraft, AniCraft and BoxCraft, SolidCraft's `--allow-path` and MailCraft's `--files`. A running app restarts to apply it.
 
 ## Ports
 
@@ -303,9 +306,9 @@ start windowless, then ask the AI to save the document and open it in the app.
 | App | Live server | Kept to folders |
 | --- | --- | --- |
 | FigCraft, WordCraft, VectorCraft, PhotoCraft, LightCraft, CADCraft, TextureCraft, MaterialCraft | yes, in the window while you let agents use it | to the app's own agent folders (its *Preferences › AI agents*) |
-| DeckCraft, DesignCraft, SolidCraft, SoundCraft, FilmCraft, EffectCraft, MailCraft | yes, on a control port | no: their desktop apps have no option for it |
-| AniCraft | no: in this mode its tool wants folders too, which the hub gives only the windowless engine | – |
-| PdfCraft, GridCraft, Craft Anything | no: their tools' `mcp` can't attach to the app | – |
+| DeckCraft, DesignCraft, SolidCraft, SoundCraft, FilmCraft, EffectCraft, MailCraft, StencilCraft, NoteCraft | yes, on a control port | no: their desktop apps have no option for it |
+| AniCraft, LoopCraft | no: in this mode their tools want folders too, which the hub gives only the windowless engine | – |
+| PdfCraft, GridCraft, Craft Anything, BoxCraft | no: their tools' `mcp` can't attach to the app | – |
 | ShapeCraft | no: its author describes no way for its tool to | – |
 
 Older versions of the apps in the first row work on a control port too: FigCraft, VectorCraft and
@@ -378,7 +381,7 @@ Settings, the access token and logs are in `~/.crafthub` (`%USERPROFILE%\.crafth
 
 Known limits:
 
-- **Engines use any file you can until you keep them to folders**, as when their tools run on their own; GridCraft, LightCraft, FilmCraft, Craft Anything and ShapeCraft can't be kept to any.
+- **Engines use any file you can until you keep them to folders**, as when their tools run on their own; GridCraft, LightCraft, FilmCraft, Craft Anything, StencilCraft, NoteCraft and ShapeCraft can't be kept to any.
 - **A desktop app's window is the app's, not the hub's.** A live server's engine reaches it without the hub's token: the app decides who may drive it, with the token it keeps for agents in its settings folder, or the control token PhotoCraft asks for on a control port, which the hub gives it and its tool. The same goes for its folders: the app keeps agents to its own agent folders, or, on a control port, only FigCraft, VectorCraft and PhotoCraft can be opened kept to some, and an app you open yourself uses the folders you open it with.
 - **An older signed catalog passes too:** a signature says who published it, not when. That is as much as the launcher checks.
 - **The update check** is one request a day to github.com, sending nothing but the request itself. The hub asks for two things more: the current list of apps, from getartcraft.com, only when you click *Look again* or *Refresh the list* or run `crafthub catalog --update`; and on macOS an app's command-line tool, from the app's releases on github.com, when you turn on an app installed without it or run `crafthub tools`, and again by itself when the app is updated.
