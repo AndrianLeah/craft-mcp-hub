@@ -203,7 +203,7 @@ const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 
 /// How long the last lines of an engine that has exited are waited for: they end with it, unless a
 /// program it started, and that outlives it, still holds its output.
-const LAST_LINES: Duration = Duration::from_secs(1);
+const LAST_LINES: Duration = Duration::from_secs(2);
 
 /// How long a server that is stopping waits for its sessions to take what they are being sent.
 const LAST_WORDS: Duration = Duration::from_secs(2);

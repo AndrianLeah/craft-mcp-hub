@@ -357,23 +357,21 @@ impl Workspace {
             }
         });
 
-        let shared = self.clone();
-        let (reading, all_read) = mpsc::channel::<()>();
-        thread::spawn(move || {
-            let _reading = reading;
-            let mut stderr = BufReader::new(stderr);
-            while let Some(line) = read_line(&mut stderr) {
-                if line.trim().is_empty() {
-                    continue;
+        let (kept, logged) = (self.clone(), self.clone());
+        let all_read = hear(
+            stderr,
+            move |line| {
+                let mut engine = lock(&kept.engine);
+                // What it left running may still speak when the next one has started.
+                if engine.generation == generation {
+                    engine.stderr_tail.push_back(clip(line, 500));
+                    while engine.stderr_tail.len() > 20 {
+                        engine.stderr_tail.pop_front();
+                    }
                 }
-                shared.log(&format!("[engine] {}", clip(&line, 2000)));
-                let mut engine = lock(&shared.engine);
-                engine.stderr_tail.push_back(clip(&line, 500));
-                while engine.stderr_tail.len() > 20 {
-                    engine.stderr_tail.pop_front();
-                }
-            }
-        });
+            },
+            move |line| logged.log(&format!("[engine] {}", clip(line, 2000))),
+        );
 
         self.send_to_engine(
             &json!({
@@ -677,10 +675,48 @@ impl Workspace {
     }
 }
 
+/// Reads what an engine says until its end, which closes the channel returned. Each line goes to
+/// `keep` as it comes, and to `log`, which may take its time: why an engine ended is the last thing
+/// it says, and whoever waits for it doesn't wait for the disk.
+fn hear(said: impl Read + Send + 'static, keep: impl Fn(&str) + Send + 'static, log: impl Fn(&str) + Send + 'static) -> mpsc::Receiver<()> {
+    let (reading, all_read) = mpsc::channel();
+    // An engine that says more than the log can take waits for it, once it is this far ahead.
+    let (to_log, lines) = mpsc::sync_channel::<String>(1024);
+    thread::spawn(move || lines.iter().for_each(|line| log(&line)));
+    thread::spawn(move || {
+        let _reading: mpsc::Sender<()> = reading;
+        let mut said = BufReader::new(said);
+        while let Some(line) = read_line(&mut said) {
+            if !line.trim().is_empty() {
+                keep(&line);
+                let _ = to_log.send(line);
+            }
+        }
+    });
+    all_read
+}
+
 #[cfg(test)]
 mod tests {
     use super::testing::{spec, Stage};
     use super::*;
+
+    /// Its last lines were still behind those being written when the hub said why it had ended.
+    #[test]
+    fn what_an_engine_says_last_is_kept_before_a_slow_log_has_it() {
+        let said: String = (1..=400).map(|n| format!("thing {n}\n\n")).collect();
+        let (kept, logged) = (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(Vec::new())));
+        let (keep, log) = (kept.clone(), logged.clone());
+        let slow = move |line: &str| {
+            thread::sleep(Duration::from_millis(20));
+            lock(&log).push(line.to_string());
+        };
+        let all_read = hear(std::io::Cursor::new(said), move |line| lock(&keep).push(line.to_string()), slow);
+        assert_eq!(all_read.recv_timeout(Duration::from_secs(4)), Err(mpsc::RecvTimeoutError::Disconnected), "it has read to the end");
+        let kept = lock(&kept).clone();
+        assert_eq!((kept.len(), kept.last().map(String::as_str)), (400, Some("thing 400")));
+        assert!(lock(&logged).len() < 400, "the log takes 8 seconds");
+    }
 
     fn run(was_ready: bool, reopening: bool) -> Run {
         Run { why: "The engine exited (code 3)".to_string(), was_ready, reopening: reopening.then(|| "Spain".to_string()) }
