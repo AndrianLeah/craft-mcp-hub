@@ -145,6 +145,7 @@
 - **Files stay as private as they were.** On Windows, an AI client's settings file whose access you had limited was open again to everyone its folder allows, once the hub had changed it. On macOS and Linux the hub's folder and its logs, which name your folders, could be read by other users of the computer where home folders are open to them.
 - **A program that doesn't show the hub's token is let go after 5 seconds, whatever it does.** One that sent a byte now and then could stay connected for hours, and kept an unused server from stopping.
 - **No program waits for good on a token that can't be kept.** With the hub's folder missing or not writable, a chat or a command could hang using a whole processor core. It says why now.
+- **What builds a release can no longer change it.** The programs are built by a job that may only read the repository; another, which builds nothing, checks the files, signs their provenance and attaches them. Building runs code of every library the hub uses, and it did so with the right to do all three.
 
 ## 1.2.2
 

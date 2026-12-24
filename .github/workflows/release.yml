@@ -24,6 +24,8 @@ jobs:
     steps:
       # Actions are pinned to a commit, so what runs can't change under a tag.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Check that the tag is the version in Cargo.toml
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
@@ -47,10 +49,10 @@ jobs:
     needs: draft
     # A dry run has no draft to wait for.
     if: ${{ !cancelled() && (needs.draft.result == 'success' || github.event_name == 'workflow_dispatch') }}
+    # Building runs code of every dependency (build scripts, macros), so this job may only read:
+    # signing the files and attaching them to the release is another's, which builds nothing.
     permissions:
-      contents: write # attach the files to the release
-      id-token: write # sign the attestations
-      attestations: write # store them with the repository
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -65,6 +67,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install Rust
         shell: bash
         run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }} --no-self-update && rustup default stable
@@ -93,37 +97,54 @@ jobs:
         run: Compress-Archive -Path target/${{ matrix.target }}/release/crafthub.exe, target/${{ matrix.target }}/release/crafthub-panel.exe -DestinationPath crafthub-${{ matrix.name }}.zip
       # The install scripts check the download against this before installing anything.
       - name: Add the checksum
-        id: package
         shell: bash
         run: |
           file=$(ls crafthub-${{ matrix.name }}.*)
           if command -v sha256sum >/dev/null 2>&1; then sha256sum "$file" > "$file.sha256"; else shasum -a 256 "$file" > "$file.sha256"; fi
           cat "$file.sha256"
-          echo "file=$file" >> "$GITHUB_OUTPUT"
+      - name: Keep the files with the run
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crafthub-${{ matrix.name }}
+          path: crafthub-${{ matrix.name }}.*
+          if-no-files-found: error
+          overwrite: true # when the run is started again
+          retention-days: 14
+
+  attach:
+    needs: build
+    # Said in full, because in a dry run the job before the build is skipped.
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read # take the files the builds kept with the run
+      contents: write # attach the files to the release
+      id-token: write # sign the attestations
+      attestations: write # store them with the repository
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Take the files the builds made
+        run: |
+          gh run download "$GITHUB_RUN_ID" --pattern 'crafthub-*' --dir built
+          for folder in built/*/; do (cd "$folder" && sha256sum --check ./*.sha256); done
+          test "$(find built -name '*.sha256' | wc -l)" -eq 6
       # A signed record that this workflow built the file from this commit, which anyone can
       # check with `gh attestation verify` (see the Security section of TECHNICAL.md). Unlike the
       # checksum, it doesn't come from the release, so a file changed there afterwards fails it.
       - name: Attest where the file was built
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: ${{ steps.package.outputs.file }}
+          subject-path: |
+            built/*/*.zip
+            built/*/*.tar.gz
       - name: Attach to the release
         if: github.event_name == 'push'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" crafthub-${{ matrix.name }}.* --clobber
-      - name: Keep the files with the run (dry run)
-        if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: crafthub-${{ matrix.name }}
-          path: crafthub-${{ matrix.name }}.*
-          if-no-files-found: error
-          retention-days: 14
+        run: gh release upload "$GITHUB_REF_NAME" built/*/* --clobber
 
   publish:
-    needs: build
+    needs: attach
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
