@@ -1,6 +1,6 @@
 [package]
 name = "craft-mcp-hub"
-version = "1.2.2"
+version = "1.2.3"
 edition = "2021"
 # The first with file locks in its standard library. CI builds with this version too.
 rust-version = "1.89"
