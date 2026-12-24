@@ -2,6 +2,8 @@
 name = "craft-mcp-hub"
 version = "1.2.2"
 edition = "2021"
+# The first with file locks in its standard library. CI builds with this version too.
+rust-version = "1.89"
 description = "Unofficial MCP hub for the ArtCraft app suite: one shared, windowless MCP server per app, for every AI client session."
 license = "MIT"
 repository = "https://github.com/AndrianLeah/craft-mcp-hub"
@@ -19,7 +21,7 @@ path = "src/bin/crafthub.rs"
 # The control panel window. Separate so the command-line tool stays small and needs no display.
 [[bin]]
 name = "crafthub-panel"
-path = "src/bin/crafthub-panel.rs"
+path = "src/bin/crafthub-panel/main.rs"
 required-features = ["panel"]
 
 # The real crafthub against a stand-in engine. The test program is also that engine, so it is
@@ -37,12 +39,14 @@ panel = ["dep:eframe", "dep:png", "dep:rfd", "dep:sys-locale"]
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
-# preserve_order: a client's settings file is written back with its keys in the order they were in.
-serde_json = { version = "1", features = ["preserve_order"] }
+# A client's settings file is written back with its keys in the order they were in (preserve_order) and
+# its decimals as they were (float_roundtrip, which the engines' answers need too).
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 toml = "0.8"
 # Edits Codex's settings in place, keeping its comments and layout.
 toml_edit = "0.22"
-# The same for settings in JSON with comments (Zed's): reads them, and edits one entry in place.
+# The same for settings in JSON with comments (VS Code's, Gemini CLI's, Zed's): reads them, and edits
+# one entry in place.
 jsonc-parser = { version = "0.34", features = ["cst", "serde"] }
 getrandom = "0.3"
 # Checks the ArtCraft launcher catalog's signature, with the same crates as the launcher. Without
@@ -63,6 +67,11 @@ libc = "0.2"
 [build-dependencies]
 # Puts the icon and version details into the Windows programs.
 winresource = "0.1"
+
+# What the hub uses is built optimised for the tests too: the panel's draw hundreds of windows
+# with egui, which takes five times longer without. The hub's own code stays quick to build.
+[profile.dev.package."*"]
+opt-level = 2
 
 [profile.release]
 lto = true

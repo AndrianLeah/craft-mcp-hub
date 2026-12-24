@@ -2,24 +2,28 @@
 //! run the way a person or an AI client runs it, and waiting with a deadline rather than for a
 //! fixed time.
 
+use crate::common::{install_dir, isolate};
 use crate::engine;
 use crafthub::sync::lock;
 use serde_json::{json, Value};
 use std::collections::{HashSet, VecDeque};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
 /// The longest anything may take. A test that is right never comes near it: it is there so that
 /// one that is wrong fails instead of hanging, even on a slow CI machine.
 pub const DEADLINE: Duration = Duration::from_secs(30);
+
+/// The first argument with which this test program is a server that looks for updates.
+pub const SERVE_WITH_UPDATES: &str = "serve-with-updates";
 
 /// Asks `check` again and again until it gives a value. Fails the test at the deadline.
 pub fn wait_for<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
@@ -31,6 +35,15 @@ pub fn wait_for<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// Why a test didn't run here (see [`skip`]).
+pub struct Skipped(pub &'static str);
+
+/// Ends the test without a verdict: it can't be done on this computer. The runner says so, so that
+/// it isn't taken for one that passed.
+pub fn skip(why: &'static str) -> ! {
+    std::panic::resume_unwind(Box::new(Skipped(why)))
 }
 
 /// A path as an argument. The test folders are made by the tests, so they are always Unicode.
@@ -116,9 +129,50 @@ pub fn free_port() -> u16 {
     panic!("no free port between {} and {}", PORTS.start, PORTS.end);
 }
 
-/// Whether a process is running.
-pub fn alive(pid: u64) -> bool {
-    crafthub::proc::alive(pid as u32)
+/// A program of the test's own on a port: what it does with each connection, it does in a thread of
+/// that connection's. It lets go of the port when this is dropped.
+pub struct Program {
+    pub port: u16,
+    stop: Arc<AtomicBool>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl Program {
+    /// On a port the system picks: none of the tests' servers is given one of those.
+    pub fn anywhere(with: impl Fn(TcpStream) + Send + Sync + 'static) -> Program {
+        Program::on(0, with)
+    }
+
+    pub fn on(port: u16, with: impl Fn(TcpStream) + Send + Sync + 'static) -> Program {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).expect("the port is free");
+        listener.set_nonblocking(true).expect("the port can be watched without waiting");
+        let port = listener.local_addr().expect("the port it listens on").port();
+        let (stop, with) = (Arc::new(AtomicBool::new(false)), Arc::new(with));
+        let stopping = stop.clone();
+        let thread = thread::spawn(move || {
+            while !stopping.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((connection, _)) => {
+                        let with = with.clone();
+                        // On Windows a connection waits, or doesn't, as its listener does.
+                        connection.set_nonblocking(false).expect("a connection that waits");
+                        thread::spawn(move || with(connection));
+                    }
+                    Err(_) => thread::sleep(Duration::from_millis(10)),
+                }
+            }
+        });
+        Program { port, stop, thread: Some(thread) }
+    }
+}
+
+impl Drop for Program {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
 }
 
 /// The child an engine with this process id wrote down since its latest start, in the stand-in
@@ -146,7 +200,7 @@ impl Process {
 
     /// Whether it still runs: something runs under its id, and started when it did.
     pub fn runs(&self) -> bool {
-        alive(self.id) && crafthub::proc::start_mark(self.id as u32) == self.started
+        self.started.is_some() && crafthub::proc::start_mark(self.id as u32) == self.started
     }
 
     /// A process that had the same id before this one, and has ended: what a test finds when it
@@ -163,10 +217,6 @@ pub fn wait_gone(what: &str, processes: &[Process]) {
 
 /// Ends a process at once, giving it no chance to clean up: the way a crash ends it.
 pub fn kill_hard(pid: u64) {
-    kill(pid);
-}
-
-fn kill(pid: u64) {
     let pid = pid.to_string();
     let mut command = if cfg!(windows) {
         let mut taskkill = Command::new("taskkill");
@@ -193,7 +243,9 @@ pub struct TestHub {
     record: PathBuf,
     ports: Mutex<Vec<u16>>,
     /// Engines attached to a desktop app keep running when the app goes away.
-    outlives_app: std::sync::atomic::AtomicBool,
+    outlives_app: AtomicBool,
+    /// The hub is told where a `claude` program is, the stand-in.
+    claude_code: AtomicBool,
     /// How long the servers give an engine to get ready, when not the usual minute.
     start_deadline_ms: Mutex<Option<u64>>,
     bridges: AtomicUsize,
@@ -214,7 +266,8 @@ impl TestHub {
             home,
             user,
             ports: Mutex::new(Vec::new()),
-            outlives_app: std::sync::atomic::AtomicBool::new(false),
+            outlives_app: AtomicBool::new(false),
+            claude_code: AtomicBool::new(false),
             start_deadline_ms: Mutex::new(None),
             bridges: AtomicUsize::new(0),
         }
@@ -233,37 +286,33 @@ impl TestHub {
     /// `crafthub`, with everything it reads from the environment pointed at the test's folders.
     /// The servers it starts, and their engines, inherit the same.
     fn command(&self) -> Command {
-        let user = &self.user;
         let mut command = Command::new(self.program());
-        command
+        isolate(&mut command, &self.home, &self.user)
             .current_dir(&self.dir)
-            .env("CRAFTHUB_HOME", &self.home)
-            .env("HOME", user)
-            .env("USERPROFILE", user)
-            .env("APPDATA", user.join("AppData").join("Roaming"))
-            .env("LOCALAPPDATA", user.join("AppData").join("Local"))
-            .env("XDG_CONFIG_HOME", user.join(".config"))
-            .env("XDG_DATA_HOME", user.join(".local").join("share"))
-            .env("XDG_CACHE_HOME", user.join(".cache"))
-            .env("CLAUDE_CONFIG_DIR", user.join(".claude"))
-            .env("CODEX_HOME", user.join(".codex"))
-            .env("GEMINI_CLI_HOME", user)
-            .env("COPILOT_HOME", user.join(".copilot"))
-            .env_remove("FLATPAK_XDG_CONFIG_HOME")
-            .env("CRAFTHUB_NO_UPDATE_CHECK", "1")
-            .env_remove("CRAFTHUB_CLAUDE")
-            .env_remove("CRAFTHUB_INSTALL_DIR")
             .env(engine::RECORD_VAR, &self.record)
             .env_remove(engine::OUTLIVES_APP_VAR)
             .stdin(Stdio::null());
         if self.outlives_app.load(Ordering::Relaxed) {
             command.env(engine::OUTLIVES_APP_VAR, "1");
         }
-        match *lock(&self.start_deadline_ms) {
-            Some(ms) => command.env("CRAFTHUB_START_DEADLINE_MS", ms.to_string()),
-            None => command.env_remove("CRAFTHUB_START_DEADLINE_MS"),
-        };
+        if self.claude_code.load(Ordering::Relaxed) {
+            command.env("CRAFTHUB_CLAUDE", self.engine());
+        }
+        if let Some(ms) = *lock(&self.start_deadline_ms) {
+            command.env("CRAFTHUB_START_DEADLINE_MS", ms.to_string());
+        }
         command
+    }
+
+    /// Installs the stand-in for Claude Code's `claude` program (`claude.rs`), which changes
+    /// `.claude/.claude.json` in the test's home folder.
+    pub fn has_claude_code(&self) {
+        self.claude_code.store(true, Ordering::Relaxed);
+    }
+
+    /// Has Claude Code refuse from now on the servers that hold one of these words.
+    pub fn claude_code_refuses(&self, words: &str) {
+        fs::write(self.record.with_extension("claude-refuses"), words).expect("the stand-in claude can be told to refuse");
     }
 
     /// Has the engines started from now on start a program of their own, which sleeps until it is
@@ -277,6 +326,16 @@ impl TestHub {
         fs::write(self.record.with_extension("mute"), "").expect("the stand-in engine can be told to hang");
     }
 
+    /// Has the engines started from now on answer `initialize` again.
+    pub fn engines_get_ready(&self) {
+        fs::remove_file(self.record.with_extension("mute")).expect("the stand-in engine can be told to answer");
+    }
+
+    /// Has the engines started from now on take this long to answer `initialize`.
+    pub fn engines_take_to_start(&self, time: Duration) {
+        fs::write(self.record.with_extension("slow"), time.as_millis().to_string()).expect("the stand-in engine can be told to be slow");
+    }
+
     /// Has the servers started from now on give an engine this long to get ready.
     pub fn engines_must_be_ready_within(&self, ms: u64) {
         *lock(&self.start_deadline_ms) = Some(ms);
@@ -285,6 +344,22 @@ impl TestHub {
     /// Has the engines started from now on stay when their input closes.
     pub fn engines_ignore_closed_input(&self) {
         fs::write(self.record.with_extension("deaf"), "").expect("the stand-in engine can be told to stay");
+    }
+
+    /// Has the engines exit again when their input closes, those running included.
+    pub fn engines_heed_closed_input(&self) {
+        fs::remove_file(self.record.with_extension("deaf")).expect("the stand-in engine can be told to listen");
+    }
+
+    /// Has the engines started from now on take a moment to finish once their input closes, and
+    /// write down that they did.
+    pub fn engines_tidy_up(&self) {
+        fs::write(self.record.with_extension("tidy"), "").expect("the stand-in engine can be told to tidy up");
+    }
+
+    /// Whether the engine with this process id finished in its own time, when its input closed.
+    pub fn tidied_up(&self, engine: u64) -> bool {
+        fs::read_to_string(self.record.with_extension("tidied")).unwrap_or_default().lines().any(|pid| pid == engine.to_string())
     }
 
     /// The program the engine with this process id started (see `engines_start_a_child`), once it
@@ -297,6 +372,18 @@ impl TestHub {
     /// tool does once it works in the app's open window by itself.
     pub fn tools_have_the_agent_link(&self) {
         fs::write(self.record.with_extension("agent-link"), "").expect("the stand-in engine can be given the agent link");
+    }
+
+    /// Has the stand-in tool hang when it is asked for its help from now on, and what the hub knows
+    /// of its help be a day old, so that it is asked again.
+    pub fn tools_hang_on_their_help(&self) {
+        fs::write(self.record.with_extension("silent-help"), "").expect("the stand-in engine can be told not to answer");
+        let file = self.home.join("tool-help.json");
+        let mut known: Value = serde_json::from_str(&fs::read_to_string(&file).expect("its help was read before")).expect("the hub keeps JSON");
+        for answer in known.as_object_mut().expect("an answer for each tool").values_mut() {
+            answer["checked"] = json!(answer["checked"].as_u64().expect("when it was read") - 25 * 60 * 60);
+        }
+        fs::write(&file, known.to_string()).expect("what the hub knows can be made older");
     }
 
     /// Adds the stand-in engine as an app started like FigCraft whose tool has the agent link, with
@@ -337,6 +424,12 @@ impl TestHub {
         fs::write(self.record.with_extension("refuse"), "").expect("the stand-in engine can be told not to start");
     }
 
+    /// Has the engine refuse to start from now on, saying many other things before why.
+    pub fn refuse_engine_starts_at_length(&self) {
+        let lines: String = (1..=400).map(|n| format!("fake-engine: thing {n}\n")).collect();
+        fs::write(self.record.with_extension("refuse"), lines).expect("the stand-in engine can be told not to start");
+    }
+
     /// Has the engines started from now on keep running when their desktop app goes away, as
     /// FigCraft's tool does, and reach it again on each call.
     pub fn engines_outlive_their_app(&self) {
@@ -362,10 +455,23 @@ impl TestHub {
 
     /// Runs `crafthub` with these arguments, which must fail, and returns what it said.
     pub fn run_failing(&self, args: &[&str]) -> String {
-        let output = self.command().args(args).output().expect("crafthub runs");
-        let said = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-        assert!(!output.status.success(), "`crafthub {}` should have failed: {said}", args.join(" "));
+        let (worked, said) = self.ask(args);
+        assert!(!worked, "`crafthub {}` should have failed: {said}", args.join(" "));
         said
+    }
+
+    /// Runs `crafthub` with these arguments, which must do well, and returns all it said, its
+    /// warnings too.
+    pub fn said(&self, args: &[&str]) -> String {
+        let (worked, said) = self.ask(args);
+        assert!(worked, "`crafthub {}` failed: {said}", args.join(" "));
+        said
+    }
+
+    /// Runs `crafthub`: whether it did well, and what it said, on its two outputs.
+    fn ask(&self, args: &[&str]) -> (bool, String) {
+        let output = self.command().args(args).output().expect("crafthub runs");
+        (output.status.success(), format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)))
     }
 
     /// Adds the stand-in engine as a custom app, the way a person adds one, on a free port. It is
@@ -401,17 +507,37 @@ impl TestHub {
         port
     }
 
-    /// Adds an app of the catalog, as the hub finds it, on a free port. It is not turned on.
-    /// Returns its port.
-    pub fn add_catalog_app(&self, id: &str) -> u16 {
+    /// Adds an app of the catalog, as the hub finds it, or one that is there already again, on a free
+    /// port. It is not turned on. Returns its port.
+    pub fn add_on_a_free_port(&self, id: &str) -> u16 {
         let port = self.on_free_port(|port| ["add", id, "--port", port, "--off"].map(String::from).to_vec());
         lock(&self.ports).push(port);
         port
     }
 
+    /// `crafthub setup`, which gives the apps it adds their usual ports: their servers are stopped at
+    /// the end like the others. Returns what it said.
+    pub fn set_up(&self) -> Result<String, String> {
+        let outcome = self.try_run(&["setup"]);
+        let settings: toml::Table = fs::read_to_string(self.home.join("config.toml")).unwrap_or_default().parse().unwrap_or_default();
+        let apps = settings.get("apps").and_then(toml::Value::as_table).cloned().unwrap_or_default();
+        let ports = apps.values().filter_map(|app| app.get("port")?.as_integer()).filter_map(|port| u16::try_from(port).ok());
+        lock(&self.ports).extend(ports);
+        outcome
+    }
+
     pub fn add_app_at(&self, id: &str, port: u16) {
         self.run(&["add", id, "--cli", arg(self.engine()), "--port", &port.to_string(), "--off"]);
         lock(&self.ports).push(port);
+    }
+
+    /// Adds the stand-in engine's copy at `tool` as an app started like a known one, and gives its
+    /// live server a free port too. Nothing is turned on.
+    pub fn add_app_with_tool(&self, id: &str, tool: &Path, like: &str) {
+        let port = self.on_free_port(|port| ["add", id, "--cli", arg(tool), "--like", like, "--port", port, "--off"].map(String::from).to_vec());
+        let live = format!("{id}-live");
+        let live_port = self.on_free_port(|port| ["port", live.as_str(), port].map(String::from).to_vec());
+        lock(&self.ports).extend([port, live_port]);
     }
 
     /// Has the servers started from now on stop their engine after this many minutes with no
@@ -430,8 +556,10 @@ impl TestHub {
     fn set_top(&self, key: &str, minutes: f64) {
         let file = self.home.join("config.toml");
         let settings = fs::read_to_string(&file).unwrap_or_default();
+        let before = format!("{key} = ");
+        let others: String = settings.split_inclusive('\n').filter(|line| !line.starts_with(&before)).collect();
         // At the top: a setting for every app goes before the apps' tables.
-        fs::write(&file, format!("{key} = {minutes}\n{settings}")).expect("the hub's settings can be written");
+        fs::write(&file, format!("{key} = {minutes}\n{others}")).expect("the hub's settings can be written");
     }
 
     /// Moves the app's server to another free port (`crafthub port`). Returns the new port.
@@ -444,7 +572,7 @@ impl TestHub {
     /// Runs a `crafthub` command that takes a port, on a free one, and returns the port. A port
     /// can't be held from the moment it is found free to the moment `crafthub` checks it, and
     /// another program may take it in between: then the command is run again on another port.
-    fn on_free_port(&self, args: impl Fn(&str) -> Vec<String>) -> u16 {
+    pub fn on_free_port(&self, args: impl Fn(&str) -> Vec<String>) -> u16 {
         for _ in 0..5 {
             let port = free_port();
             let args = args(&port.to_string());
@@ -456,6 +584,30 @@ impl TestHub {
             }
         }
         panic!("five free ports in a row were taken by other programs before crafthub could use them");
+    }
+
+    /// Starts a server for the stand-in engine that looks for a newer version of it all the time
+    /// (see `engine_cases::serve_with_updates`): the hub's own fetches the tools of real apps only,
+    /// and looks every ten minutes. It stops the engine after `quiet` seconds without a request
+    /// (0: never). Returns its port.
+    pub fn serve_with_updates(&self, quiet: u64) -> u16 {
+        let port = free_port();
+        let mut command = Command::new(self.engine());
+        isolate(&mut command, &self.home, &self.user).env(engine::RECORD_VAR, &self.record).args([SERVE_WITH_UPDATES, &port.to_string(), &quiet.to_string()]);
+        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        let mut server = command.spawn().expect("the test program runs as a server");
+        thread::spawn(move || server.wait());
+        lock(&self.ports).push(port);
+        self.wait_for_server(port, "the server and its engine to start", |status| status["engine"]["state"] == "ready");
+        port
+    }
+
+    /// Has a newer version of the stand-in engine's program come out: the next look for one finds
+    /// it, once. Waits until it has.
+    pub fn publish_an_update(&self) {
+        let update = self.record.with_extension("update");
+        fs::write(&update, "").expect("an update can be published");
+        wait_for("the update to be found", || (!update.exists()).then_some(()));
     }
 
     /// Starts `crafthub connect <app>` as an AI client does: a session talking MCP over its stdio.
@@ -488,7 +640,7 @@ impl TestHub {
     }
 
     /// A connection to the server on the port that has presented the token, as the panel opens one.
-    fn hub_connection(&self, port: u16) -> Option<Raw> {
+    pub fn hub_connection(&self, port: u16) -> Option<Raw> {
         let token = self.token()?;
         if !port_in_use(port) {
             return None;
@@ -539,7 +691,7 @@ impl TestHub {
     /// port to be free.
     pub fn close_app(&self, control: u16) {
         let pid = self.app_starts().last().and_then(|start| start["pid"].as_u64()).expect("the app was opened");
-        kill(pid);
+        kill_hard(pid);
         wait_for("the app to close", || (!port_in_use(control)).then_some(()));
     }
 
@@ -577,7 +729,7 @@ impl TestHub {
         // test's token with the same process id. The port may be another test's by now, and the
         // process id another program's, as Windows gives them out again quickly.
         if let Some(pid) = self.status(port).filter(|now| port_in_use(port) && now["pid"] == status["pid"]).and_then(|now| now["pid"].as_u64()) {
-            kill(pid);
+            kill_hard(pid);
         }
     }
 
@@ -604,7 +756,7 @@ impl Drop for TestHub {
         for start in self.app_starts() {
             if let (Some(pid), Some(started_at)) = (start["pid"].as_u64(), start["startedAt"].as_u64()) {
                 if crafthub::proc::running(pid as u32).is_some_and(|now| now.started_at == started_at && started_at != 0) {
-                    kill(pid);
+                    kill_hard(pid);
                 }
             }
         }
@@ -735,6 +887,20 @@ impl Raw {
         }
     }
 
+    /// Every message until the end of the connection, taken in as fast as they come and read then.
+    /// `Err` with how many whole ones there were when it was cut instead of closed.
+    pub fn rest(&mut self) -> Result<Vec<Value>, usize> {
+        let mut said = Vec::new();
+        let ended = self.reader.read_to_end(&mut said);
+        let messages: Vec<Value> = said.split_inclusive(|byte| *byte == b'\n').filter_map(|line| serde_json::from_slice(line).ok()).collect();
+        let whole = ended.is_ok() && said.last().is_none_or(|last| *last == b'\n');
+        if whole {
+            Ok(messages)
+        } else {
+            Err(messages.len())
+        }
+    }
+
     /// The answer with this id, or the server's refusal.
     pub fn answer(&mut self, id: &Value) -> Option<Value> {
         loop {
@@ -743,6 +909,14 @@ impl Raw {
                 return Some(message);
             }
         }
+    }
+}
+
+impl Drop for Raw {
+    /// As the hub ends its own (`Conn`): a program another test starts as this one is made may have
+    /// inherited a copy, and would keep the connection open.
+    fn drop(&mut self) {
+        let _ = self.stream.shutdown(Shutdown::Both);
     }
 }
 
@@ -758,8 +932,144 @@ pub fn use_test_client(hub: &TestHub) -> PathBuf {
     client_file
 }
 
-/// The servers in a JSON client's settings file.
+/// The servers in a JSON client's settings file: none when there is no file.
 pub fn servers_in(file: &Path) -> Value {
-    let text = fs::read_to_string(file).unwrap_or_default();
+    let Ok(text) = fs::read_to_string(file) else { return json!({}) };
     serde_json::from_str::<Value>(&text).unwrap_or_else(|e| panic!("not JSON ({e}): {text}"))["mcpServers"].clone()
+}
+
+/// What `crafthub list <app> --json` says of the app.
+pub fn listed(hub: &TestHub, id: &str) -> Value {
+    let listed: Value = serde_json::from_str(&hub.run(&["list", id, "--json"])).expect("list --json prints JSON");
+    listed[0].clone()
+}
+
+/// An app's log (`fake`: its server's; `fake-client`: its bridges').
+pub fn log(hub: &TestHub, name: &str) -> String {
+    fs::read_to_string(hub.home.join("logs").join(format!("{name}.log"))).unwrap_or_default()
+}
+
+/// How many servers the app has had in this test's hub, as its log says: a new one may have the
+/// process id of the old.
+pub fn server_starts(hub: &TestHub, app: &str) -> usize {
+    log(hub, app).lines().filter(|line| line.contains(" started on 127.0.0.1:")).count()
+}
+
+/// Calls echo until the session has an answer again: while its bridge reconnects, it is told to come
+/// back shortly. The answer may be that its documents went with the server.
+pub fn echo_once_back(session: &mut Session) -> Value {
+    wait_for("the session to work again", || session.call("tools/call", json!({ "name": "echo", "arguments": { "text": "back" } })).get("result").cloned())
+}
+
+/// What the stand-in engine put in a tool's answer.
+pub fn content(result: &Value) -> &Value {
+    &result["structuredContent"]
+}
+
+/// The text of a tool's answer.
+pub fn text(result: &Value) -> &str {
+    result["content"][0]["text"].as_str().unwrap_or_else(|| panic!("no text in {result}"))
+}
+
+pub fn initialize_request(id: Value, client: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": client, "version": "1.0" }
+    } })
+}
+
+/// The path of a photo library with this name in the test's own `Photos`.
+pub fn library(hub: &TestHub, name: &str) -> String {
+    arg(&library_at(hub.user.join("Photos").join(name))).to_string()
+}
+
+/// A photo library's folder: the hub knows one by its catalog.
+pub fn library_at(dir: PathBuf) -> PathBuf {
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("catalog.snap"), "").unwrap();
+    dir
+}
+
+/// The text of a tool's answer, read as JSON (the hub's library tools answer that way).
+pub fn text_json(result: &Value) -> Value {
+    let text = result["content"][0]["text"].as_str().unwrap_or_else(|| panic!("no text in {result}"));
+    serde_json::from_str(text).unwrap_or_else(|e| panic!("not JSON ({e}): {text}"))
+}
+
+pub fn pid(value: &Value) -> u64 {
+    value.as_u64().unwrap_or_else(|| panic!("not a process id: {value}"))
+}
+
+/// The process whose id this is, as it is now (see `Process`): taken when the test learns the id,
+/// while it surely is the one meant.
+pub fn seen(value: &Value) -> Process {
+    Process::seen(pid(value))
+}
+
+/// A session's first call while another works in the same app is answered with the one-time
+/// notice; returns it.
+pub fn told_another_is_working(session: &mut Session) -> Value {
+    let told = session.tool("echo", json!({ "text": "anyone here?" }));
+    assert_eq!(told["isError"], true, "{told}");
+    assert!(text(&told).starts_with("Another AI session ("), "{told}");
+    told
+}
+
+/// The stand-in engine's program at `to` too: a hard link, so that it is never a file just written.
+/// On Linux a program can't start while a file it was copied to is still open for writing, and
+/// with every test running at once, another test's new process may hold it open a moment.
+pub fn place_engine(hub: &TestHub, to: &Path) {
+    if fs::hard_link(hub.engine(), to).is_err() {
+        fs::copy(hub.engine(), to).unwrap();
+        thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// Puts the stand-in engine where PdfCraft's tool is installed. ArtCraft's list has the app under
+/// `pdfcraft`, with `printcraft` as the id it had before.
+pub fn install_pdfcraft(hub: &TestHub) -> PathBuf {
+    let program = install_dir(&hub.user, "PdfCraft").join(crafthub::paths::exe_name("pdfcraft-cli"));
+    fs::create_dir_all(program.parent().unwrap()).unwrap();
+    place_engine(hub, &program);
+    program
+}
+
+/// Describes a JSON client to the hub, with its settings file there, and enables it if asked.
+pub fn add_client(hub: &TestHub, id: &str, file: &Path, enable: bool) {
+    fs::create_dir_all(file.parent().expect("a settings file has a folder")).unwrap();
+    hub.run(&["clients", "add", id, "--file", arg(file)]);
+    if enable {
+        hub.run(&["clients", "on", id]);
+    }
+}
+
+pub fn config_file(hub: &TestHub) -> PathBuf {
+    hub.home.join("config.toml")
+}
+
+/// The hub's settings, parsed.
+pub fn settings(hub: &TestHub) -> toml::Table {
+    let text = fs::read_to_string(config_file(hub)).unwrap_or_default();
+    text.parse().unwrap_or_else(|e| panic!("the settings don't parse ({e}): {text}"))
+}
+
+/// An app's settings, parsed.
+pub fn app_settings(hub: &TestHub, id: &str) -> toml::Value {
+    settings(hub).get("apps").and_then(|apps| apps.get(id)).cloned().unwrap_or_else(|| panic!("{id} isn't in the settings"))
+}
+
+/// Whether `command` is the hub's own program, though perhaps by another path (macOS's temporary
+/// folder is behind a link, and Windows may give a short name for it).
+pub fn is_hub_program(hub: &TestHub, command: &str) -> bool {
+    let real = fs::canonicalize(command).ok();
+    real.is_some() && real == fs::canonicalize(hub.program()).ok()
+}
+
+pub fn same_folder(a: &Path, b: &Path) -> bool {
+    let a = fs::canonicalize(a).ok();
+    a.is_some() && a == fs::canonicalize(b).ok()
+}
+
+/// The stand-in engine's program name on this system.
+pub fn engine_name(hub: &TestHub) -> String {
+    hub.engine().file_name().expect("a program has a name").to_string_lossy().into_owned()
 }

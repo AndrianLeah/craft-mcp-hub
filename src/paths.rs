@@ -58,46 +58,128 @@ pub fn drives() -> Vec<String> {
 /// The hub's own folder (settings, token, logs). It is in the home folder rather than the platform's
 /// app-data folder on purpose: Claude's desktop app on Windows is an MSIX package, and what its child
 /// processes write under AppData lands in a private copy that other programs can't see.
+/// `CRAFTHUB_HOME` gives another, as a full path or from the current folder.
 pub fn hub_home() -> PathBuf {
-    match std::env::var_os("CRAFTHUB_HOME") {
-        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
-        _ => home_dir().join(".crafthub"),
+    match env_dir("CRAFTHUB_HOME") {
+        Some(dir) => std::path::absolute(&dir).unwrap_or(dir),
+        None => home_dir().join(".crafthub"),
     }
 }
 
+/// The name of everything the hub keeps in its folder: what uninstalling deletes there. Each has
+/// its path from a function below; the ones beside another (a lock, a signature, a file being
+/// written) are listed too. The languages people add (`lang`) are theirs.
+pub const HUB_FILES: [&str; 16] = [
+    "config.toml",
+    "config.lock",
+    // The settings' lock up to 1.2.2: while it is there, a program of then left open waits.
+    "config.toml.lock",
+    "clients.lock",
+    "token",
+    "token.lock",
+    "logs",
+    "backup",
+    "catalog.toml",
+    "catalog.toml.sig",
+    "tools",
+    "install-dir",
+    "update-check.json",
+    "tool-help.json",
+    "live",
+    "run",
+];
+
+/// One of the hub's own files, by its name in [`HUB_FILES`].
+fn own(name: &str) -> PathBuf {
+    debug_assert!(HUB_FILES.contains(&name), "{name} isn't in HUB_FILES, so uninstalling would leave it behind");
+    hub_home().join(name)
+}
+
 pub fn config_file() -> PathBuf {
-    hub_home().join("config.toml")
+    own("config.toml")
+}
+
+/// The settings' lock (see `config::update`).
+pub fn config_lock() -> PathBuf {
+    own("config.lock")
+}
+
+/// The lock on the AI clients' settings files, held while the hub changes one.
+pub fn clients_lock() -> PathBuf {
+    own("clients.lock")
 }
 
 pub fn token_file() -> PathBuf {
-    hub_home().join("token")
+    own("token")
 }
 
 pub fn log_dir() -> PathBuf {
-    hub_home().join("logs")
+    own("logs")
 }
 
 pub fn backup_dir() -> PathBuf {
-    hub_home().join("backup")
+    own("backup")
 }
 
 pub fn catalog_cache() -> PathBuf {
-    hub_home().join("catalog.toml")
+    own("catalog.toml")
 }
 
 /// What the live servers keep: the tools each desktop app had last time, and control tokens.
 pub fn live_dir() -> PathBuf {
-    hub_home().join("live")
+    own("live")
 }
 
 /// Where the hub keeps the command-line tools it downloaded itself, one folder per app. On macOS
 /// the ArtCraft launcher installs only the desktop app, so the hub fetches the tool that goes with it.
 pub fn tools_dir() -> PathBuf {
-    hub_home().join("tools")
+    own("tools")
 }
 
-fn env_dir(var: &str) -> Option<PathBuf> {
+/// Where the Windows install script puts the hub's programs. Not among [`HUB_FILES`]: a folder of
+/// this name on another system is the person's own, and on Windows the programs run from it.
+pub fn bin_dir() -> PathBuf {
+    hub_home().join("bin")
+}
+
+/// Where the install scripts note the folder they put the programs in, when they were told another
+/// than the usual one (`CRAFTHUB_INSTALL_DIR`): the full path, in UTF-8.
+pub fn install_dir_file() -> PathBuf {
+    own("install-dir")
+}
+
+/// What the servers note about themselves for the next one of their app.
+pub fn run_dir() -> PathBuf {
+    own("run")
+}
+
+/// What each tool's help said (see `profiles::agent_link`).
+pub fn tool_help_file() -> PathBuf {
+    own("tool-help.json")
+}
+
+/// When GitHub was last asked for a newer hub, and what it answered.
+pub fn update_check_file() -> PathBuf {
+    own("update-check.json")
+}
+
+/// Language files people put there for the panel. Theirs: uninstalling keeps them.
+pub fn lang_dir() -> PathBuf {
+    hub_home().join("lang")
+}
+
+/// The folder a variable names; `None` when it isn't set, or is empty.
+pub(crate) fn env_dir(var: &str) -> Option<PathBuf> {
     std::env::var_os(var).filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+/// A folder every computer has at the same place (`/Applications`, `/usr/bin`), where apps are
+/// installed. The tests stand a folder of their own before it, with `CRAFTHUB_TEST_ROOT`.
+pub fn system_dir(place: &str) -> PathBuf {
+    match env_dir("CRAFTHUB_TEST_ROOT") {
+        Some(root) => root.join(place.trim_start_matches('/')),
+        None => PathBuf::from(place),
+    }
 }
 
 /// The per-user settings folder, where the apps keep their own settings.
@@ -141,6 +223,11 @@ pub fn file_stamp(file: &std::path::Path) -> Option<FileStamp> {
     Some((meta.modified().ok()?, meta.len()))
 }
 
+/// The name of a file or folder, to be read: the whole path when it has none, as a disk's root.
+pub fn file_name(path: &Path) -> String {
+    path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned())
+}
+
 pub fn exe_name(stem: &str) -> String {
     if cfg!(windows) {
         format!("{stem}.exe")
@@ -169,7 +256,7 @@ pub fn hub_exe() -> PathBuf {
 /// named after the app.
 pub fn panel_exe() -> PathBuf {
     let panel = sibling("crafthub-panel");
-    let in_app = panel.with_file_name(crate::macapp::APP_NAME);
+    let in_app = panel.with_file_name(crate::APP_NAME);
     if cfg!(target_os = "macos") && !panel.is_file() && in_app.is_file() {
         in_app
     } else {
@@ -179,18 +266,34 @@ pub fn panel_exe() -> PathBuf {
 
 /// A program on PATH. On Windows `name` is tried with the usual executable extensions.
 pub fn find_in_path(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
     let names: Vec<String> =
         if cfg!(windows) && !name.contains('.') { ["exe", "cmd", "bat"].iter().map(|ext| format!("{name}.{ext}")).collect() } else { vec![name.to_string()] };
-    for dir in std::env::split_paths(&path) {
-        for name in &names {
-            let candidate = dir.join(name);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
+    first_in(&std::env::var_os("PATH")?, &names)
+}
+
+/// The first file with one of these names in the folders of `path`. An empty part (`;;`, or a `;` at
+/// the end) isn't one: a file in the current folder would be taken for it.
+fn first_in(path: &std::ffi::OsStr, names: &[String]) -> Option<PathBuf> {
+    let folders = std::env::split_paths(path).filter(|dir| !dir.as_os_str().is_empty());
+    folders.flat_map(|dir| names.iter().map(move |name| dir.join(name))).find(|file| file.is_file())
+}
+
+// ---------------------------------------------------------------- paths people type
+
+/// A path as a person typed it, as a full one: from the home folder when it begins with `~`, else
+/// from the current folder, with no separator at its end.
+pub fn full(typed: &str) -> String {
+    let path = from_home(typed);
+    trim_path(&std::path::absolute(&path).unwrap_or(path).to_string_lossy()).to_string()
+}
+
+/// A path that may begin with `~`, the home folder. Not every shell puts it in: Windows PowerShell
+/// and cmd leave it to the program.
+pub fn from_home(typed: &str) -> PathBuf {
+    match typed.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => home_dir().join(rest.trim_start_matches(['/', '\\'])),
+        _ => PathBuf::from(typed),
     }
-    None
 }
 
 // ---------------------------------------------------------------- comparing paths
@@ -230,12 +333,16 @@ pub fn inside(path: &str, root: &str) -> bool {
         }
         resolved
     }
-    let (path, root) = (resolve(path), resolve(root));
+    let parts = |path: &str| resolve(path).components().map(|part| compared(&part.as_os_str().to_string_lossy())).collect::<Vec<_>>();
+    parts(path).starts_with(&parts(root))
+}
+
+/// A path's text as the system compares it: on Windows, whatever the case.
+fn compared(text: &str) -> String {
     if cfg!(windows) {
-        let lower = |path: &Path| path.components().map(|part| part.as_os_str().to_string_lossy().to_lowercase()).collect::<Vec<_>>();
-        lower(&path).starts_with(&lower(&root))
+        text.to_lowercase()
     } else {
-        path.starts_with(&root)
+        text.to_string()
     }
 }
 
@@ -251,21 +358,75 @@ pub fn same_place(a: &str, b: &str) -> bool {
 /// Whether two paths are the same as written: separators at the end aside, and on Windows whatever
 /// the case.
 pub fn same_path(a: &str, b: &str) -> bool {
-    let (a, b) = (trim_path(a), trim_path(b));
-    if cfg!(windows) {
-        a.eq_ignore_ascii_case(b)
-    } else {
-        a == b
-    }
+    compared(trim_path(a)) == compared(trim_path(b))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Folder;
+
+    #[test]
+    fn a_typed_path_is_made_whole() {
+        let (home, sep) = (home_dir().to_string_lossy().into_owned(), std::path::MAIN_SEPARATOR);
+        for (typed, whole) in [
+            ("~".to_string(), home.clone()),
+            ("~/".into(), home.clone()),
+            ("~/My photos/".into(), format!("{home}{sep}My photos")),
+            (format!("{home}{sep}a{sep}{sep}"), format!("{home}{sep}a")),
+            (home_drive(), home_drive()),
+        ] {
+            assert_eq!(full(&typed), whole, "{typed}");
+        }
+        // Another person's home folder is the shell's to know.
+        for typed in ["~me", "~me/x", "photos"] {
+            assert_eq!(Path::new(&full(typed)), std::env::current_dir().unwrap().join(typed), "{typed}");
+        }
+    }
+
+    #[test]
+    fn an_empty_part_of_path_is_no_folder() {
+        let dir = Folder::new("path");
+        let (name, here) = (exe_name("zz-cli"), exe_name("zz-here"));
+        std::fs::write(dir.join(&name), "").unwrap();
+        // The tests run in the package's folder, which has this file.
+        let path = |parts: &[&Path]| std::env::join_paths(parts).unwrap();
+        let empty = Path::new("");
+        assert_eq!(first_in(&path(&[empty, &dir, empty]), &[here, name.clone()]), Some(dir.join(&name)));
+        assert!(Path::new("Cargo.toml").is_file());
+        assert_eq!(first_in(&path(&[&dir, empty]), &["Cargo.toml".to_string()]), None);
+    }
+
+    #[test]
+    fn on_windows_paths_are_the_same_whatever_the_case() {
+        assert_eq!(same_path(r"C:\Users\Nicolò\Città\", r"c:\users\NICOLÒ\CITTÀ"), cfg!(windows));
+        assert_eq!(same_path("/Volumes/Art", "/volumes/art"), cfg!(windows));
+        assert!(same_path("/Volumes/Art/", "/Volumes/Art") && !same_path("/Volumes/Art", "/Volumes/Arte"));
+    }
+
+    /// A file written into the hub's folder without a function here would be missing from
+    /// [`HUB_FILES`], and stay behind when the hub is uninstalled.
+    #[test]
+    fn only_this_file_names_what_is_in_the_hubs_folder() {
+        fn sources(dir: &Path, found: &mut Vec<PathBuf>) {
+            for entry in std::fs::read_dir(dir).expect("a source folder").flatten().map(|entry| entry.path()) {
+                if entry.is_dir() {
+                    sources(&entry, found);
+                } else if entry.extension().is_some_and(|ext| ext == "rs") && !entry.ends_with("paths.rs") {
+                    found.push(entry);
+                }
+            }
+        }
+        let mut files = Vec::new();
+        sources(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+        assert!(files.len() > 30, "{files:?}");
+        let naming: Vec<_> = files.iter().filter(|file| std::fs::read_to_string(file).unwrap().contains("hub_home().join(")).collect();
+        assert!(naming.is_empty(), "give these files' paths a function in src/paths.rs: {naming:?}");
+    }
 
     #[test]
     fn a_library_is_inside_a_folder_only_when_it_is_in_it() {
-        let base = std::env::temp_dir().join(format!("crafthub-inside-test-{}", std::process::id()));
+        let base = Folder::new("inside");
         let photos = base.join("Photos");
         std::fs::create_dir_all(photos.join("Holidays")).unwrap();
         let text = |path: &Path| path.to_string_lossy().into_owned();
@@ -283,7 +444,6 @@ mod tests {
         if cfg!(windows) {
             assert!(inside(&text(&photos.join("Holidays")).to_uppercase(), &text(&photos)), "on Windows, whatever the case");
         }
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -308,15 +468,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_file_reached_through_a_link_is_the_same_place() {
-        let dir = std::env::temp_dir().join(format!("crafthub-same-place-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = Folder::new("same-place");
         let (file, link) = (dir.join("crafthub"), dir.join("on-path"));
         std::fs::write(&file, "").unwrap();
-        let _ = std::fs::remove_file(&link);
         std::os::unix::fs::symlink(&file, &link).unwrap();
         let text = |path: &Path| path.to_string_lossy().into_owned();
         assert!(same_place(&text(&link), &text(&file)));
         assert!(!same_path(&text(&link), &text(&file)), "as written they differ");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

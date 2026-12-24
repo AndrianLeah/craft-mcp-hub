@@ -1,95 +1,119 @@
-//! The token every connection to a hub server must present first.
+//! The token every connection to a hub server must present first, and the ones the live servers
+//! share with their desktop apps.
 //!
 //! The servers listen on 127.0.0.1, which any local program can reach, and a web page can make a
 //! browser post to it. The token (a file only this user can read) keeps both out.
 
-use crate::{files, paths};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use crate::{files, lock, paths};
+use std::fmt::Display;
+use std::fs;
+use std::path::Path;
 use std::sync::OnceLock;
+use std::time::Duration;
 
 static TOKEN: OnceLock<String> = OnceLock::new();
 
+/// The hub's token, made the first time. Says why when it can't be read or kept.
+pub fn load() -> Result<&'static str, String> {
+    // The library's own tests must neither read nor make that of whoever runs them.
+    if cfg!(test) {
+        return Ok("the token of the library's tests");
+    }
+    if let Some(token) = TOKEN.get() {
+        return Ok(token);
+    }
+    let token = load_or_create(&paths::token_file())?;
+    Ok(TOKEN.get_or_init(|| token))
+}
+
+/// The hub's token, or nothing, which no server takes, when it can't be read or kept.
 pub fn get() -> &'static str {
-    TOKEN.get_or_init(load_or_create)
+    load().unwrap_or_default()
 }
 
 /// Whether `candidate` is the hub token. Every byte is compared whatever the outcome, so how long
 /// the comparison takes says nothing about how much of a guess was right.
 pub fn matches(candidate: &str) -> bool {
-    let (token, candidate) = (get().as_bytes(), candidate.as_bytes());
+    let Ok(token) = load() else { return false };
+    let (token, candidate) = (token.as_bytes(), candidate.as_bytes());
     token.len() == candidate.len() && token.iter().zip(candidate).fold(0u8, |diff, (a, b)| diff | (a ^ b)) == 0
 }
 
-fn read() -> Option<String> {
-    let text = fs::read_to_string(paths::token_file()).ok()?;
-    let token = text.trim();
-    (token.len() >= 32).then(|| token.to_string())
-}
-
-/// Writes `token` in place of a token file that holds none, and returns the token on disk then.
-/// Programs that start together all find the file broken: one replaces it, under a lock, and the
-/// others wait for it, so that they all end up with the same token.
-fn replace(token: &str) -> Option<String> {
-    let file = paths::token_file();
-    let lock = file.with_extension("replacing");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    loop {
-        if let Some(found) = read() {
-            return Some(found);
-        }
-        match OpenOptions::new().write(true).create_new(true).open(&lock) {
-            Ok(_) => break,
-            // Another program is replacing it; one that died doing so left its lock behind.
-            Err(_) if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(25)),
-            Err(_) => {
-                let _ = fs::remove_file(&lock);
-            }
-        }
+/// The token in `file`: 64 hex characters, made and kept there, for this user only, when it holds
+/// none. Programs that start together all find it missing, or cut short: one of them makes it, under
+/// a lock, and they all return the one on disk.
+pub fn load_or_create(file: &Path) -> Result<String, String> {
+    if let Some(token) = read(file) {
+        return Ok(token);
     }
-    let replaced = read().or_else(|| {
-        // Written beside it, private from the start (the file it replaces may have let others
-        // read it), then put in its place in one step: no moment without a token file.
-        let temp = file.with_extension("new");
-        let _ = fs::remove_file(&temp);
-        let mut written = files::private_options().write(true).create_new(true).open(&temp).ok()?;
-        written.write_all(token.as_bytes()).ok()?;
-        drop(written);
-        fs::rename(&temp, &file).ok()?;
-        read()
-    });
-    let _ = fs::remove_file(&lock);
-    replaced
-}
-
-fn load_or_create() -> String {
-    if let Some(token) = read() {
-        return token;
+    let failed = |why: &dyn Display| format!("cannot keep a token in {}: {why}", file.display());
+    let _lock = lock::take(&file.with_file_name("token.lock"), Duration::from_secs(5))
+        .map_err(|e| failed(&e))?
+        .ok_or_else(|| failed(&"another program is making it, and doesn't finish"))?;
+    if let Some(token) = read(file) {
+        return Ok(token);
     }
-    let _ = fs::create_dir_all(paths::hub_home());
     let mut bytes = [0u8; 32];
-    if getrandom::fill(&mut bytes).is_err() {
-        // No system randomness: still unguessable enough for a local token, and never reused.
-        let seed = format!("{:?}{}", std::time::SystemTime::now(), std::process::id());
-        for (i, b) in seed.bytes().cycle().take(bytes.len() * 8).enumerate() {
-            bytes[i % 32] = bytes[i % 32].rotate_left(3) ^ b;
+    getrandom::fill(&mut bytes).map_err(|e| failed(&e))?;
+    let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    files::write_private(file, token.as_bytes()).map_err(|e| failed(&e))?;
+    Ok(token)
+}
+
+fn read(file: &Path) -> Option<String> {
+    let text = fs::read_to_string(file).ok()?;
+    let token = text.trim();
+    (token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit())).then(|| token.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::Folder;
+    use std::time::Instant;
+
+    #[test]
+    fn everyone_gets_the_token_on_disk_whatever_was_there() {
+        for (name, there) in [("missing", None), ("empty", Some("")), ("cut-short", Some("0123456789abcdef0123456789abcdef0123"))] {
+            let dir = Folder::new(&format!("token-{name}"));
+            let file = dir.join("hub").join("token");
+            if let Some(there) = there {
+                fs::create_dir(dir.join("hub")).unwrap();
+                fs::write(&file, there).unwrap();
+            }
+            let asked: Vec<_> = (0..12)
+                .map(|_| {
+                    let file = file.clone();
+                    std::thread::spawn(move || load_or_create(&file).unwrap())
+                })
+                .collect();
+            let tokens: Vec<String> = asked.into_iter().map(|one| one.join().unwrap()).collect();
+            let kept = fs::read_to_string(&file).unwrap();
+            assert!(kept.len() == 64 && kept.bytes().all(|b| b.is_ascii_hexdigit()), "{name}: {kept:?}");
+            assert!(tokens.iter().all(|token| *token == kept), "{name}: {tokens:?}, on disk {kept}");
+            assert_eq!(load_or_create(&file).unwrap(), kept, "the same one the next time");
         }
     }
-    let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    match files::private_options().write(true).create_new(true).open(paths::token_file()) {
-        Ok(mut file) => {
-            let _ = file.write_all(token.as_bytes());
-            token
-        }
-        // Another process created it first: use theirs (it may take a moment to be written).
-        // A file that still holds no token was cut short or emptied: a token is written in its
-        // place, then read back, so every program uses the one on disk.
-        Err(_) => read()
-            .or_else(|| {
-                std::thread::sleep(std::time::Duration::from_millis(100));
-                read()
-            })
-            .or_else(|| replace(&token))
-            .unwrap_or(token),
+
+    #[test]
+    fn a_token_that_cant_be_kept_is_said_at_once() {
+        let dir = Folder::new("token-nowhere");
+        // The hub's folder can't be made: a file has its name.
+        fs::write(dir.join("hub"), "").unwrap();
+        let began = Instant::now();
+        let why = load_or_create(&dir.join("hub").join("token")).unwrap_err();
+        assert!(why.contains("cannot keep a token in") && began.elapsed() < Duration::from_secs(2), "{why}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_token_is_the_user_s_alone_also_in_place_of_a_file_that_wasn_t() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = Folder::new("token-mode");
+        let file = dir.join("token");
+        fs::write(&file, "").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+        load_or_create(&file).unwrap();
+        assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
     }
 }

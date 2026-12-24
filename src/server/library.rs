@@ -38,31 +38,50 @@ pub(super) fn collect_library_paths(value: &Value, out: &mut Vec<String>) {
 }
 
 impl Workspace {
-    /// Restarts the engine on another library (`None`: no library). On failure the previous one is
-    /// reopened and the reason returned.
-    pub(super) fn switch_library(&self, library: Option<String>) -> Result<(), String> {
+    /// Restarts the engine on another library (`None`: no library), for a session or, with none, for
+    /// the desktop app. On failure the previous one is reopened and the reason returned. The other
+    /// sessions that worked in the engine are told so.
+    pub(super) fn switch_library(&self, library: Option<String>, by: Option<&Client>) -> Result<(), String> {
         let _one_at_a_time = lock(&self.switch_gate);
+        let restarted = |on: Option<&str>, why: &str| {
+            let on = on.map_or("without a library".to_string(), |path| format!("on the library {path}"));
+            self.gone(&format!("was started again {on}, {why}"))
+        };
+        let gone = match (&library, by) {
+            (Some(path), _) => restarted(Some(path), "which another session opened"),
+            (None, Some(_)) => restarted(None, "as another session closed it"),
+            (None, None) => restarted(None, "as it was closed for the desktop app"),
+        };
+        if let Some(by) = by {
+            self.let_go(by);
+        }
         {
             // An engine stopped for being idle has nothing open: closing its library needs no start,
             // it just starts with none next time.
             let mut engine = lock(&self.engine);
             if library.is_none() && engine.state == EngineState::Idle {
                 engine.library = None;
+                engine.gone = gone;
                 drop(engine);
                 self.log("Library closed: the engine, stopped while idle, starts with none next time");
                 return Ok(());
             }
         }
         let previous = std::mem::replace(&mut lock(&self.engine).library, library.clone());
-        // (`restart_engine` sets `switching` before it ends the engine; an engine started meanwhile
-        // sees it and goes, see `run_engine`.)
+        let asked = library.as_deref().unwrap_or("an empty session").to_string();
         self.log(&format!("Opening library: {}", library.as_deref().unwrap_or("(none, temporary session)")));
-        match self.restart_engine() {
+        match self.restart_engine(gone) {
             Ok(()) => Ok(()),
             Err(why) => {
                 self.log(&format!("Library not opened: {why}"));
-                lock(&self.engine).library = previous;
-                let _ = self.restart_engine();
+                let gone = restarted(previous.as_deref(), &format!("as {asked} could not be opened"));
+                lock(&self.engine).library = previous.clone();
+                if let (Err(why), Some(previous)) = (self.restart_engine(gone), previous) {
+                    // Nor could that one, any more. An engine with none is better than no engine.
+                    self.go_without_library(&previous, &why);
+                    let gone = lock(&self.engine).gone.clone();
+                    let _ = self.restart_engine(gone);
+                }
                 Err(why)
             }
         }
@@ -98,89 +117,100 @@ impl Workspace {
         libraries
     }
 
-    /// `held_elsewhere`: the workspace that has a library open, when it is another one.
-    pub(super) fn call_library_tool(&self, tool: &str, arguments: &Value, held_elsewhere: &dyn Fn(&str) -> Option<String>) -> Value {
+    /// `library_list`.
+    pub(super) fn call_library_list(&self) -> Result<String, String> {
         let open = lock(&self.engine).library.clone();
-        match tool {
-            "library_list" => {
-                let libraries: Vec<Value> = self
-                    .known_libraries()
-                    .iter()
-                    .map(|path| {
-                        let name = Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                        json!({ "name": name, "path": path, "available": Path::new(path).is_dir() })
-                    })
-                    .collect();
-                tool_result(false, &json!({ "open": open, "libraries": libraries }).to_string())
-            }
-            "library_close" => {
-                if open.is_none() {
-                    return tool_result(false, "No library was open: the engine is on an empty, temporary session.");
-                }
-                match self.switch_library(None) {
-                    Ok(()) => tool_result(false, "Library closed: the engine is on an empty, temporary session."),
-                    Err(why) => tool_result(true, &why),
-                }
-            }
-            _ => {
-                let Some(path) = arguments.get("path").and_then(Value::as_str).filter(|p| !p.is_empty()) else {
-                    return tool_result(true, "path is required");
-                };
-                let create = arguments.get("create").and_then(Value::as_bool).unwrap_or(false);
-                let mut path = PathBuf::from(path);
-                if path.is_file() {
-                    path.pop();
-                }
-                let path = trim_path(&path.to_string_lossy()).to_string();
-                // An engine kept to some folders keeps its libraries there too.
-                let roots = &self.common.spec.roots;
-                if !roots.is_empty() && !roots.iter().any(|root| inside(&path, root)) {
-                    return tool_result(
-                        true,
-                        &format!(
-                            "{path} is outside the folders this app may use ({}). Choose a library in one of them, or let the app use that folder in the hub's panel (Change… next to its folders).",
-                            roots.join(", ")
-                        ),
-                    );
-                }
-                if !create && !Path::new(&path).is_dir() {
-                    return tool_result(true, &format!("This folder does not exist: {path}"));
-                }
-                if !create && !is_library(Path::new(&path)) {
-                    return tool_result(
-                        true,
-                        &format!("This folder is not a library (no catalog.snap or .lccat): {path}. Pass create: true to make a new library there."),
-                    );
-                }
-                let ready = lock(&self.engine).state == EngineState::Ready;
-                if ready && open.as_deref().is_some_and(|open| same_path(open, &path)) {
-                    return tool_result(false, &format!("Already open: {path}"));
-                }
-                // Two engines writing one catalog would spoil it.
-                if let Some(holder) = held_elsewhere(&path) {
-                    return tool_result(true, &library_held(&path, &holder));
-                }
-                match self.switch_library(Some(path.clone())) {
-                    Ok(()) => tool_result(false, &format!("Library open: {path}")),
-                    Err(why) => tool_result(true, &format!("Could not open {path}: {why}")),
-                }
-            }
+        let libraries: Vec<Value> = self
+            .known_libraries()
+            .iter()
+            .map(|path| {
+                let name = Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                json!({ "name": name, "path": path, "available": Path::new(path).is_dir() })
+            })
+            .collect();
+        Ok(json!({ "open": open, "libraries": libraries }).to_string())
+    }
+
+    /// `library_close`.
+    pub(super) fn call_library_close(&self, client: &Client) -> Result<String, String> {
+        if lock(&self.engine).library.is_none() {
+            return Ok("No library was open: the engine is on an empty, temporary session.".to_string());
         }
+        self.switch_library(None, Some(client))?;
+        Ok("Library closed: the engine is on an empty, temporary session.".to_string())
     }
 }
 
 impl Server {
-    pub(super) fn call_library_tool(&self, workspace: &Arc<Workspace>, tool: &str, arguments: &Value) -> Value {
+    /// `library_open`, in the session's workspace.
+    pub(super) fn call_library_open(&self, client: &Client, workspace: &Workspace, arguments: &Value) -> Result<String, String> {
         // One opening at a time, so two workspaces can't both find a library free and open it.
-        let _one_at_a_time = (tool == "library_open").then(|| lock(&self.library_gate));
-        let held_elsewhere = |path: &str| {
-            self.workspaces()
-                .into_iter()
-                .filter(|other| other.name != workspace.name)
-                .find(|other| lock(&other.engine).library.as_deref().is_some_and(|open| same_place(open, path)))
-                .map(|other| other.name.clone())
+        let _one_at_a_time = lock(&self.library_gate);
+        let open = lock(&workspace.engine).library.clone();
+        let path = arguments.get("path").and_then(Value::as_str).filter(|p| !p.is_empty()).ok_or("path is required")?;
+        let create = arguments.get("create").and_then(Value::as_bool).unwrap_or(false);
+        let mut path = PathBuf::from(path);
+        if path.is_file() {
+            path.pop();
+        }
+        let path = trim_path(&path.to_string_lossy()).to_string();
+        // An engine kept to some folders keeps its libraries there too.
+        let roots = &self.common.spec.roots;
+        if !roots.is_empty() && !roots.iter().any(|root| inside(&path, root)) {
+            return Err(format!(
+                "{path} is outside the folders this app may use ({}). Choose a library in one of them, or let the app use that folder in the hub's panel (Change… next to its folders).",
+                roots.join(", ")
+            ));
+        }
+        if !create && !Path::new(&path).is_dir() {
+            return Err(format!("This folder does not exist: {path}"));
+        }
+        if !create && !is_library(Path::new(&path)) {
+            return Err(format!("This folder is not a library (no catalog.snap or .lccat): {path}. Pass create: true to make a new library there."));
+        }
+        let ready = {
+            let engine = lock(&workspace.engine);
+            (engine.state == EngineState::Ready).then_some(engine.generation)
         };
-        workspace.call_library_tool(tool, arguments, &held_elsewhere)
+        if let Some(generation) = ready.filter(|_| open.as_deref().is_some_and(|open| same_path(open, &path))) {
+            workspace.stands_on(client, generation);
+            return Ok(format!("Already open: {path}"));
+        }
+        // Two engines writing one catalog would spoil it.
+        let holder = self.workspaces().into_iter().filter(|other| other.name != workspace.name).find(|other| {
+            let open = lock(&other.engine).library.clone();
+            open.is_some_and(|open| same_place(&open, &path))
+        });
+        if let Some(holder) = holder {
+            return Err(library_held(&path, &holder.name));
+        }
+        self.wait_for_retiring(|open| same_place(open, &path))?;
+        workspace.switch_library(Some(path.clone()), Some(client)).map_err(|why| format!("Could not open {path}: {why}"))?;
+        // Its next call is for this library: if another session changes it first, it hears so.
+        let generation = lock(&workspace.engine).generation;
+        workspace.stands_on(client, generation);
+        Ok(format!("Library open: {path}"))
+    }
+
+    /// Waits until no private engine that is ending has a library, as `wanted` picks it, any more.
+    /// (Looked for after the open workspaces: one that ends goes from those to these.)
+    pub(super) fn wait_for_retiring(&self, wanted: impl Fn(&str) -> bool) -> Result<(), String> {
+        // Longer than an engine has to exit, and then takes to be ended.
+        let deadline = Instant::now() + 2 * EXIT_GRACE;
+        loop {
+            let retiring = lock(&self.common.retiring).clone();
+            let held = retiring.iter().find_map(|workspace| {
+                let library = lock(&workspace.engine).library.clone();
+                library.filter(|library| wanted(library)).map(|library| (library, &workspace.name))
+            });
+            match held {
+                None => return Ok(()),
+                Some((library, name)) if Instant::now() >= deadline => {
+                    return Err(format!("`{library}` is still being closed by workspace `{name}`, which has ended. Try again in a moment."));
+                }
+                Some(_) => thread::sleep(Duration::from_millis(20)),
+            }
+        }
     }
 }
 

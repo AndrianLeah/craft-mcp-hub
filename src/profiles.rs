@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::OnceLock;
+use std::thread;
+use std::time::Duration;
 
 const BUILTIN: &str = include_str!("../assets/profiles.toml");
 
@@ -12,6 +14,7 @@ const BUILTIN: &str = include_str!("../assets/profiles.toml");
 pub const FIRST_FREE_PORT: u16 = 7830;
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Profile {
     #[serde(default)]
     pub port: Option<u16>,
@@ -94,6 +97,65 @@ impl Default for Profile {
     }
 }
 
+/// How to start an app's tool, as it is kept in the settings: everything of a [`Profile`] but the
+/// port and the settings folders, which are the app's own. What isn't set is the profile's.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Start {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_flags: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multi_root: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub single_write_root: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_required: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub any_args: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attach: Option<LiveProfile>,
+}
+
+// Both ways name every field, so that one added to `Profile` doesn't compile until it is kept too.
+impl Start {
+    pub fn of(profile: &Profile) -> Start {
+        let Profile { port: _, args, library, settings: _, root_flags, multi_root, single_write_root, root_required, any_args, probe: _, live } =
+            profile.clone();
+        Start {
+            args: Some(args),
+            library: Some(library),
+            root_flags: Some(root_flags),
+            multi_root: Some(multi_root),
+            single_write_root: single_write_root.then_some(true),
+            root_required: Some(root_required),
+            any_args: (!any_args.is_empty()).then_some(any_args),
+            attach: live,
+        }
+    }
+
+    pub fn apply(self, profile: &mut Profile) {
+        let Start { args, library, root_flags, multi_root, single_write_root, root_required, any_args, attach } = self;
+        fn set<T>(kept: Option<T>, field: &mut T) {
+            if let Some(kept) = kept {
+                *field = kept;
+            }
+        }
+        // With its arguments known, there is nothing left to work out from its help.
+        profile.probe &= args.is_none();
+        set(args, &mut profile.args);
+        set(library, &mut profile.library);
+        set(root_flags, &mut profile.root_flags);
+        set(multi_root, &mut profile.multi_root);
+        set(single_write_root, &mut profile.single_write_root);
+        set(root_required, &mut profile.root_required);
+        set(any_args, &mut profile.any_args);
+        profile.live = attach.or(profile.live.take());
+    }
+}
+
 fn all() -> &'static BTreeMap<String, Profile> {
     static ALL: OnceLock<BTreeMap<String, Profile>> = OnceLock::new();
     ALL.get_or_init(|| toml::from_str(BUILTIN).expect("assets/profiles.toml is valid"))
@@ -103,80 +165,98 @@ pub fn builtin(id: &str) -> Option<&'static Profile> {
     all().get(id)
 }
 
+/// The apps the hub knows how to start, each with a verified profile: the ones another can be
+/// started like.
+pub fn verified() -> impl Iterator<Item = (&'static str, &'static Profile)> {
+    all().iter().filter(|(_, profile)| !profile.probe).map(|(id, profile)| (id.as_str(), profile))
+}
+
 /// The default ports of every known app, which a new app must not be given.
 pub fn reserved_ports() -> Vec<u16> {
     all().values().filter_map(|p| p.port).collect()
 }
 
-/// Works out how to start a tool we have no profile for, from what its help says. Refused when
+/// Works out how to start a tool we have no profile for, from what its help says. `None` when
 /// its help names no `mcp` command (a program that isn't such a tool, one that won't start, or
 /// one that hangs): it couldn't run as an engine, and a profile made from nothing would be kept.
-pub fn probe(cli: &[String]) -> Result<Profile, String> {
-    let Some((program, prefix)) = cli.split_first() else { return Err("no program to start".to_string()) };
-    let help = |extra: &[&str]| {
-        let args: Vec<String> = prefix.iter().cloned().chain(extra.iter().map(|s| s.to_string())).collect();
-        proc::run_for(Path::new(program), &args, std::time::Duration::from_secs(20)).text
-    };
-    let general = help(&["--help"]);
+pub fn probe(cli: &[String]) -> Option<Profile> {
+    let general = help(cli, &["--help"], HELP_WITHIN).text;
     if !lists_mcp(&general) {
-        let name = Path::new(program).file_name().map_or_else(|| program.clone(), |name| name.to_string_lossy().into_owned());
-        return Err(format!("{name}'s help lists no `mcp` command, so it can't run as an MCP engine. Is it the app's command-line tool?"));
+        return None;
     }
-    Ok(from_help(&format!("{general}\n{}", help(&["mcp", "--help"]))))
+    Some(from_help(&format!("{general}\n{}", help(cli, &["mcp", "--help"], HELP_WITHIN).text)))
+}
+
+/// How long a tool has to say its help when a person asked for it. It is only asked what it can do,
+/// so it isn't waited for as an engine is.
+const HELP_WITHIN: Duration = Duration::from_secs(20);
+
+/// How long it has when it is asked for [`agent_link`]. An app's server asks before it listens on
+/// its port, and a chat waits 20 seconds for that.
+const AGENT_LINK_WITHIN: Duration = Duration::from_secs(12);
+
+/// Asks a tool for its help.
+fn help(cli: &[String], ask: &[&str], within: Duration) -> proc::Output {
+    let Some((program, prefix)) = cli.split_first() else { return proc::Output::default() };
+    let args: Vec<&str> = prefix.iter().map(String::as_str).chain(ask.iter().copied()).collect();
+    proc::run_for(Path::new(program), &args, within)
 }
 
 /// Whether a tool has an `mcp` command, which the hub needs to run it: its help lists one.
 pub fn has_mcp(cli: &[String]) -> bool {
-    let Some((program, prefix)) = cli.split_first() else { return false };
-    let args: Vec<String> = prefix.iter().cloned().chain(["--help".to_string()]).collect();
-    lists_mcp(&proc::run(Path::new(program), &args).text)
+    lists_mcp(&help(cli, &["--help"], HELP_WITHIN).text)
 }
 
 fn lists_mcp(help: &str) -> bool {
-    help.split(|c: char| c.is_whitespace() || matches!(c, ',' | '|' | '[' | ']' | '{' | '}' | '(' | ')' | ':')).any(|word| word == "mcp")
+    names(help, "mcp")
+}
+
+/// Whether the help names this command or flag, as a word of its own: `--connect-timeout` isn't
+/// `--connect`.
+fn names(help: &str, word: &str) -> bool {
+    let between = |c: char| c.is_whitespace() || ",;:|=[](){}<>`'\"".contains(c);
+    help.split(between).any(|one| one.trim_end_matches('.') == word)
 }
 
 /// The flag that keeps a tool with the agent link in its session without a window.
 pub const HEADLESS: &str = "--headless";
 
-/// How long a tool's help may take: the tool is only asked what it can do.
-const HELP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-
 /// Whether the tool has the Craft suite's agent link (December 2026): its plain `mcp` sends each
 /// call to the app's open window while the person lets agents use the app, and works without a
 /// window otherwise; `--headless` keeps it there. Its help names `--when-closed` and `--headless`.
-/// The help is read once per version of the tool.
+/// The help is read once per version of the tool, which can take a while: see [`known_agent_link`].
 pub fn agent_link(cli: &[String]) -> bool {
-    let Some((program, prefix)) = cli.split_first() else { return false };
-    // A program given by its name alone (`flatpak`) is the one on PATH.
-    let stamp = crate::paths::file_stamp(Path::new(program)).or_else(|| crate::paths::find_in_path(program).and_then(|found| crate::paths::file_stamp(&found)));
-    let key = cli.join(" ");
-    let cache = help_cache::file();
-    if let Some(known) = stamp.and_then(|stamp| help_cache::get(&cache, &key, stamp)) {
+    let Some(program) = cli.first() else { return false };
+    if let Some(known) = known_agent_link(cli) {
         return known;
     }
-    let help = |extra: &[&str]| {
-        let args: Vec<String> = prefix.iter().cloned().chain(extra.iter().map(|s| s.to_string())).collect();
-        proc::run_for(Path::new(program), &args, HELP_TIMEOUT)
-    };
     // Some tools (LightCraft, MaterialCraft) refuse `mcp --help` and describe `mcp` in their help.
-    let mcp = help(&["mcp", "--help"]);
-    let (linked, read) = if names_agent_link(&mcp.text) {
-        (true, true)
-    } else {
-        let general = help(&["--help"]);
-        (names_agent_link(&general.text), mcp.ok || general.ok)
-    };
-    // A help that couldn't be read (a tool that hangs or crashes) is asked again a few minutes later
-    // rather than taken for an old tool for a day, and isn't run on every listing meanwhile.
-    if let Some(stamp) = stamp {
-        help_cache::put(&cache, &key, stamp, linked, !read);
+    // Both are asked at once, so that one that hangs is waited for once.
+    let (mcp, general) = thread::scope(|scope| {
+        let general = scope.spawn(|| help(cli, &["--help"], AGENT_LINK_WITHIN));
+        (help(cli, &["mcp", "--help"], AGENT_LINK_WITHIN), general.join().expect("a tool is asked without panicking"))
+    });
+    let linked = names_agent_link(&mcp.text) || names_agent_link(&general.text);
+    let answer = (linked || mcp.ok || general.ok).then_some(linked);
+    match stamp_of(program) {
+        Some(stamp) => help_cache::put(&crate::paths::tool_help_file(), &cli.join(" "), stamp, answer),
+        None => answer.unwrap_or(false),
     }
-    linked
+}
+
+/// What [`agent_link`] found for this version of the tool, without running it; `None` when its
+/// help is still to be read.
+pub fn known_agent_link(cli: &[String]) -> Option<bool> {
+    help_cache::get(&crate::paths::tool_help_file(), &cli.join(" "), stamp_of(cli.first()?)?)
+}
+
+/// The stamp of a tool's program; one given by its name alone (`flatpak`) is the one on PATH.
+fn stamp_of(program: &str) -> Option<crate::paths::FileStamp> {
+    crate::paths::file_stamp(Path::new(program)).or_else(|| crate::paths::file_stamp(&crate::paths::find_in_path(program)?))
 }
 
 fn names_agent_link(help: &str) -> bool {
-    takes(help, "--when-closed") && takes(help, HEADLESS)
+    names(help, "--when-closed") && names(help, HEADLESS)
 }
 
 /// What each tool's help said, kept in the hub's folder by the tool's command line and the stamp of
@@ -185,13 +265,17 @@ fn names_agent_link(help: &str) -> bool {
 /// be read after ten minutes.
 mod help_cache {
     use crate::paths::{self, FileStamp};
+    use crate::sync;
     use serde::{Deserialize, Serialize};
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     const MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
     const UNREAD_MAX_AGE: Duration = Duration::from_secs(10 * 60);
+    /// Answers about tools that are gone (an app uninstalled, or moved) leave the file after this.
+    const FORGOTTEN_AFTER: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
     #[derive(Serialize, Deserialize)]
     pub(super) struct Entry {
@@ -199,65 +283,92 @@ mod help_cache {
         pub(super) len: u64,
         pub(super) checked: u64,
         pub(super) agent_link: bool,
-        /// The help couldn't be read: `agent_link` is a guess.
+        /// The help couldn't be read: `agent_link` is what it said before, or a guess.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         pub(super) unread: bool,
-    }
-
-    pub(super) fn file() -> PathBuf {
-        paths::hub_home().join("tool-help.json")
     }
 
     fn since_epoch(time: SystemTime) -> Duration {
         time.duration_since(UNIX_EPOCH).unwrap_or_default()
     }
 
-    pub(super) fn load(file: &Path) -> BTreeMap<String, Entry> {
+    type Entries = BTreeMap<String, Entry>;
+
+    /// The answers as they were last read or written, with the file's stamp then: the panel asks
+    /// about every app, every other second. One that couldn't be written is remembered here.
+    static READ: Mutex<Option<(PathBuf, Option<FileStamp>, Entries)>> = Mutex::new(None);
+
+    pub(super) fn load(file: &Path) -> Entries {
         std::fs::read_to_string(file).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
     }
 
     pub(super) fn get(file: &Path, key: &str, (modified, len): FileStamp) -> Option<bool> {
-        let entries = load(file);
-        let entry = entries.get(key)?;
+        let now = paths::file_stamp(file);
+        let mut read = sync::lock(&READ);
+        if !read.as_ref().is_some_and(|(path, stamp, _)| path == file && *stamp == now) {
+            *read = Some((file.to_path_buf(), now, load(file)));
+        }
+        let entry = read.as_ref()?.2.get(key)?;
         let modified = since_epoch(modified);
         let max_age = if entry.unread { UNREAD_MAX_AGE } else { MAX_AGE };
         let fresh = since_epoch(SystemTime::now()).as_secs().saturating_sub(entry.checked) < max_age.as_secs();
         (entry.modified == (modified.as_secs(), modified.subsec_nanos()) && entry.len == len && fresh).then_some(entry.agent_link)
     }
 
-    pub(super) fn put(file: &Path, key: &str, (modified, len): FileStamp, agent_link: bool, unread: bool) {
-        let mut entries = load(file);
+    /// Keeps what a tool's help said, and returns what counts from now on. A help that couldn't be
+    /// read (`None`: a tool that hangs, crashes, or is held up by an antivirus right after an
+    /// update) is asked again a few minutes later, and what it said the last time counts until
+    /// then: an engine started without `--headless` meanwhile would work in the app's open window.
+    pub(super) fn put(file: &Path, key: &str, (modified, len): FileStamp, answer: Option<bool>) -> bool {
+        // One answer at a time: several tools' helps are read at once.
+        let mut read = sync::lock(&READ);
+        let mut entries = match read.take() {
+            Some((path, stamp, entries)) if path == file && stamp == paths::file_stamp(file) => entries,
+            _ => load(file),
+        };
         let modified = since_epoch(modified);
         let checked = since_epoch(SystemTime::now()).as_secs();
+        entries.retain(|_, entry| checked.saturating_sub(entry.checked) < FORGOTTEN_AFTER.as_secs());
+        let agent_link = answer.or_else(|| entries.get(key).map(|known| known.agent_link)).unwrap_or(false);
+        let unread = answer.is_none();
         entries.insert(key.to_string(), Entry { modified: (modified.as_secs(), modified.subsec_nanos()), len, checked, agent_link, unread });
         if let Ok(text) = serde_json::to_string_pretty(&entries) {
             // Only a cache: an answer that can't be kept is worked out again next time.
             let _ = crate::files::write_atomic(file, text.as_bytes());
         }
+        *read = Some((file.to_path_buf(), paths::file_stamp(file), entries));
+        agent_link
     }
 }
 
 fn from_help(help: &str) -> Profile {
     let mut profile = Profile { probe: false, ..Profile::default() };
+    let takes = |flag: &str| names(help, flag);
     // Some tools look for the desktop app first unless told to run on their own.
-    if help.contains("--headless") {
-        profile.args.push("--headless".to_string());
+    if takes(HEADLESS) {
+        profile.args.push(HEADLESS.to_string());
     }
     profile.library = help.contains("--library DIR") || help.contains("--library <");
-    if profile.library && help.contains("--compact") {
+    if profile.library && takes("--compact") {
         profile.args.push("--compact".to_string());
     }
-    if help.contains("--automation-read-root") && help.contains("--automation-write-root") {
+    if takes("--automation-read-root") && takes("--automation-write-root") {
         profile.root_flags = vec!["--automation-read-root".to_string(), "--automation-write-root".to_string()];
         // How the tools that take several folders say so.
         profile.multi_root = ["more than once", "Repeat either flag", "repeatable"].iter().any(|phrase| help.contains(phrase));
+        // Or each flag says so for itself: PhotoCraft's reads from several folders, and writes to one.
+        let repeats = |flag: &str| describes(help, flag).contains("repeat for more");
+        if repeats("--automation-read-root") {
+            profile.multi_root = true;
+            profile.single_write_root = !repeats("--automation-write-root");
+        }
         profile.root_required = help.contains("an omitted root denies");
-    } else if takes(help, "--allow-path") {
+    } else if takes("--allow-path") {
         // One flag for both directions, given once per folder. Without it the tool keeps to
         // folders of its own, and another flag lifts that.
         profile.root_flags = vec!["--allow-path".to_string()];
         profile.multi_root = true;
-        if takes(help, "--allow-any-path") {
+        if takes("--allow-any-path") {
             profile.any_args = vec!["--allow-any-path".to_string()];
         }
     }
@@ -265,15 +376,18 @@ fn from_help(help: &str) -> Profile {
     profile
 }
 
-/// Whether the help names this flag, as a word of its own.
-fn takes(help: &str, flag: &str) -> bool {
-    help.split(|c: char| c.is_whitespace() || matches!(c, '[' | ']' | '|' | ',' | '=')).any(|word| word == flag)
+/// What the help says of a flag where it lists the options: from its line to the next empty one.
+fn describes<'a>(help: &'a str, flag: &str) -> &'a str {
+    let line = help.split_inclusive('\n').find(|line| line.trim_start().starts_with(flag));
+    let Some(line) = line else { return "" };
+    let from = &help[line.as_ptr() as usize - help.as_ptr() as usize..];
+    from.split("\n\n").next().unwrap_or(from)
 }
 
 /// How a tool attaches to its running desktop app, from the way its help names the option. The
 /// desktop app's own options are not known, so it is opened without folders.
 fn live_from_help(help: &str) -> Option<LiveProfile> {
-    let takes = |flag: &str| takes(help, flag);
+    let takes = |flag: &str| names(help, flag);
     let args = if takes("--attach") {
         vec!["mcp", "--attach", "{port}"]
     } else if takes("--bridge") {
@@ -290,6 +404,7 @@ fn live_from_help(help: &str) -> Option<LiveProfile> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Folder;
 
     #[test]
     fn a_program_without_an_mcp_command_is_refused() {
@@ -298,8 +413,20 @@ mod tests {
         } else {
             vec!["sh".into(), "-c".into(), "echo usage: tool --verbose".into()]
         };
-        let refused = probe(&cli).unwrap_err();
-        assert!(refused.contains("lists no `mcp` command"), "{refused}");
+        assert!(probe(&cli).is_none());
+    }
+
+    /// A key written wrong in assets/profiles.toml would leave the app without what it says, such as
+    /// the flags that keep its engine to its folders.
+    #[test]
+    fn every_key_of_a_built_in_profile_is_one_the_hub_knows() {
+        assert!(toml::from_str::<Profile>("port = 7801\nmulti_rot = true").is_err());
+        let written: BTreeMap<String, toml::Table> = toml::from_str(BUILTIN).unwrap();
+        for (id, profile) in &written {
+            // `live` is read from people's settings too, where a key of a newer hub stops nothing.
+            let Some(live) = &builtin(id).unwrap().live else { continue };
+            assert_eq!(toml::Value::try_from(live).unwrap(), profile["live"], "{id}");
+        }
     }
 
     #[test]
@@ -341,6 +468,38 @@ mod tests {
         assert_eq!(vector.live.unwrap().args_for(7702), ["mcp", "--connect", "127.0.0.1:7702"]);
     }
 
+    /// PhotoCraft 0.24's help: a build of it is confined as it is.
+    #[test]
+    fn probes_a_tool_that_reads_from_several_folders_and_writes_to_one() {
+        let help = "With --headless, it runs headless: each automation root grants that direction of file access; an omitted root denies it.
+
+Usage: photocraft-cli mcp [OPTIONS]
+
+Options:
+      --automation-read-root <DIR>
+          Ordered folders automation may read from; repeat for more roots (none without it)
+
+      --automation-write-root <DIR>
+          The folder automation may write to (none without it)
+
+  -h, --help
+          Print help";
+        let photo = from_help(help);
+        assert!(photo.multi_root && photo.single_write_root && photo.root_required, "{photo:?}");
+        let both = from_help(&help.replace("The folder automation may write to", "Folders it may write to; repeat for more roots"));
+        assert!(both.multi_root && !both.single_write_root, "{both:?}");
+    }
+
+    #[test]
+    fn what_is_kept_of_how_a_tool_is_started_is_all_of_it() {
+        for (id, profile) in verified() {
+            let mut back = Profile { port: profile.port, settings: profile.settings.clone(), ..Profile::default() };
+            Start::of(profile).apply(&mut back);
+            assert_eq!(&back, profile, "{id}");
+        }
+        assert!(verified().any(|(_, profile)| profile.single_write_root));
+    }
+
     #[test]
     fn probes_how_a_tool_attaches_to_its_app() {
         let attach = from_help(
@@ -361,6 +520,12 @@ mod tests {
         assert_eq!(connect.live.unwrap().args, ["mcp", "--connect", "127.0.0.1:{port}"]);
         // A word that only contains the flag's name is not the flag.
         assert_eq!(from_help("--connect-timeout <S>  how long to wait").live, None);
+        let near = from_help("--headless-gpu  --library DIR  --compact-view  --automation-read-roots DIR  --automation-write-roots DIR");
+        assert_eq!((near.args, near.root_flags), (vec!["mcp".to_string()], Vec::new()));
+        // Nor does it have to stand between spaces.
+        for help in ["(--headless)", "It runs with --headless.", "Pass `--headless`: no window", "{--headless}", "\"--headless\";"] {
+            assert_eq!(from_help(help).args, ["mcp", "--headless"], "{help}");
+        }
     }
 
     #[test]
@@ -390,10 +555,10 @@ mod tests {
 
     #[test]
     fn a_tools_help_is_read_again_for_another_version() {
-        let file = std::env::temp_dir().join(format!("crafthub-tool-help-{}.json", std::process::id()));
-        let _ = std::fs::remove_file(&file);
+        let dir = Folder::new("tool-help");
+        let file = dir.join("tool-help.json");
         let then = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000);
-        help_cache::put(&file, "figcraft-cli", (then, 100), true, false);
+        assert!(help_cache::put(&file, "figcraft-cli", (then, 100), Some(true)));
         assert_eq!(help_cache::get(&file, "figcraft-cli", (then, 100)), Some(true));
         // An update changes the program's size or time: its help is read again.
         assert_eq!(help_cache::get(&file, "figcraft-cli", (then, 101)), None);
@@ -404,14 +569,17 @@ mod tests {
         entries.get_mut("figcraft-cli").unwrap().checked -= 25 * 60 * 60;
         std::fs::write(&file, serde_json::to_string(&entries).unwrap()).unwrap();
         assert_eq!(help_cache::get(&file, "figcraft-cli", (then, 100)), None);
+        // One that can't be read right after an update still says what it said before it.
+        assert!(help_cache::put(&file, "figcraft-cli", (then, 102), None));
+        assert_eq!(help_cache::get(&file, "figcraft-cli", (then, 102)), Some(true));
+        assert!(help_cache::put(&file, "figcraft-cli", (then, 103), None), "also the time after");
         // A help that couldn't be read counts for ten minutes only.
-        help_cache::put(&file, "hangs-cli", (then, 7), false, true);
+        assert!(!help_cache::put(&file, "hangs-cli", (then, 7), None), "nothing known, nothing assumed");
         assert_eq!(help_cache::get(&file, "hangs-cli", (then, 7)), Some(false));
         let mut entries = help_cache::load(&file);
         entries.get_mut("hangs-cli").unwrap().checked -= 11 * 60;
         std::fs::write(&file, serde_json::to_string(&entries).unwrap()).unwrap();
         assert_eq!(help_cache::get(&file, "hangs-cli", (then, 7)), None);
-        let _ = std::fs::remove_file(&file);
     }
 
     #[test]

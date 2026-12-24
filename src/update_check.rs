@@ -5,7 +5,8 @@
 //! about this computer is sent beyond the request itself. The answer is kept in
 //! `~/.crafthub/update-check.json`. `CRAFTHUB_NO_UPDATE_CHECK=1` turns the check off.
 
-use crate::{files, paths, proc, timefmt, VERSION};
+use crate::download::{self, plain_version};
+use crate::{files, paths, timefmt, VERSION};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::fs;
@@ -29,10 +30,6 @@ struct Checked {
     latest: String,
 }
 
-fn cache_file() -> std::path::PathBuf {
-    paths::hub_home().join("update-check.json")
-}
-
 /// Whether the check is turned off (`CRAFTHUB_NO_UPDATE_CHECK` set to anything but empty or `0`).
 pub fn disabled() -> bool {
     std::env::var("CRAFTHUB_NO_UPDATE_CHECK").is_ok_and(|v| !v.is_empty() && v != "0")
@@ -54,11 +51,6 @@ pub fn compare(a: &str, b: &str) -> Ordering {
     x.cmp(&y).then(y_pre.cmp(&x_pre))
 }
 
-/// A version as it may appear in a URL: digits, letters, `.`, `-`.
-fn plain(version: &str) -> bool {
-    !version.is_empty() && version.len() < 40 && version.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
-}
-
 /// The version the `releases/latest` redirect points to, from the response's headers.
 fn latest_from_headers(headers: &str) -> Option<String> {
     let location = headers.lines().find_map(|line| {
@@ -67,17 +59,12 @@ fn latest_from_headers(headers: &str) -> Option<String> {
     })?;
     let tag = location.rsplit_once("/tag/")?.1;
     let version = tag.trim_end_matches('/').trim_start_matches('v').to_string();
-    plain(&version).then_some(version)
+    plain_version(&version).then_some(version)
 }
 
 fn ask_github() -> Result<String, String> {
-    let curl = paths::find_in_path("curl").ok_or("curl was not found on this computer")?;
-    let url = format!("{RELEASES_URL}/latest");
-    let out = proc::run(&curl, &["-sSI", "--proto", "=https", "--max-time", "10", &url]);
-    if !out.ok {
-        return Err(format!("could not reach GitHub: {}", out.text));
-    }
-    latest_from_headers(&out.stdout).ok_or_else(|| "GitHub's answer did not name a release".to_string())
+    let headers = download::headers(&format!("{RELEASES_URL}/latest"), "could not reach GitHub")?;
+    latest_from_headers(&headers).ok_or_else(|| "GitHub's answer did not name a release".to_string())
 }
 
 fn newer_than_this(latest: &str) -> Option<Newer> {
@@ -85,7 +72,13 @@ fn newer_than_this(latest: &str) -> Option<Newer> {
 }
 
 fn read_cache() -> Option<Checked> {
-    serde_json::from_str(&fs::read_to_string(cache_file()).ok()?).ok()
+    serde_json::from_str(&fs::read_to_string(paths::update_check_file()).ok()?).ok()
+}
+
+/// Whether an answer of then still holds: for a day. One from a time still to come was noted with the
+/// clock wrong, and would hold until then.
+fn is_fresh(checked: &Checked, now: u64) -> bool {
+    now.checked_sub(checked.at).is_some_and(|age| age < CHECK_EVERY_SECS)
 }
 
 /// A newer release, asking GitHub when the last answer is more than a day old (or always, with
@@ -94,7 +87,7 @@ pub fn newer(now: bool) -> Result<Option<Newer>, String> {
     if disabled() {
         return Ok(None);
     }
-    let fresh = read_cache().filter(|c| !now && timefmt::now_secs().saturating_sub(c.at) < CHECK_EVERY_SECS && plain(&c.latest));
+    let fresh = read_cache().filter(|c| !now && is_fresh(c, timefmt::now_secs()) && plain_version(&c.latest));
     let latest = match fresh {
         Some(checked) => checked.latest,
         None => {
@@ -102,7 +95,7 @@ pub fn newer(now: bool) -> Result<Option<Newer>, String> {
             // Kept only where the hub already has its folder: a check alone doesn't create it.
             if paths::hub_home().is_dir() {
                 let checked = serde_json::to_string(&Checked { at: timefmt::now_secs(), latest: latest.clone() }).unwrap_or_default();
-                let _ = files::write_atomic(&cache_file(), checked.as_bytes());
+                let _ = files::write_atomic(&paths::update_check_file(), checked.as_bytes());
             }
             latest
         }
@@ -115,7 +108,7 @@ pub fn known_newer() -> Option<Newer> {
     if disabled() {
         return None;
     }
-    read_cache().filter(|c| plain(&c.latest)).and_then(|c| newer_than_this(&c.latest))
+    read_cache().filter(|c| plain_version(&c.latest)).and_then(|c| newer_than_this(&c.latest))
 }
 
 /// How to update on this system: the install command again.
@@ -140,6 +133,14 @@ mod tests {
         assert_eq!(compare("0.6.0", "0.6.0"), Ordering::Equal);
         assert_eq!(compare("1.0.0-beta.1", "1.0.0"), Ordering::Less);
         assert_eq!(compare("0.5.1", "0.6.0"), Ordering::Less);
+    }
+
+    #[test]
+    fn github_is_asked_once_a_day() {
+        let now = 1_800_000_000;
+        let day = 24 * 60 * 60;
+        let fresh = |at: u64| is_fresh(&Checked { at, latest: "1.2.2".to_string() }, now);
+        assert_eq!([now, now - 60, now - day + 1, now - day, now + 60, now + day].map(fresh), [true, true, true, false, false, false]);
     }
 
     #[test]

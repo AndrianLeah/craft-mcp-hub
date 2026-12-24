@@ -52,14 +52,18 @@ pub fn ago(since: u64) -> String {
     }
 }
 
+/// How many of something there are: `1 minute`, `5 minutes`.
+pub fn count(n: u64, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
 /// A length of time in words: `10 minutes`, `1 minute`, `90 seconds`, `600 ms`.
 pub fn span(length: Duration) -> String {
     let s = length.as_secs();
-    let plural = |n: u64, one: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") };
     if s >= 60 && s.is_multiple_of(60) {
-        plural(s / 60, "minute")
+        count(s / 60, "minute", "minutes")
     } else if s >= 1 {
-        plural(s, "second")
+        count(s, "second", "seconds")
     } else {
         format!("{} ms", length.as_millis())
     }

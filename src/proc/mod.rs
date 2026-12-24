@@ -1,9 +1,12 @@
 //! Running other programs: quietly, captured, owned with everything they start, or detached.
 
+use crate::{paths, sync};
+#[cfg(windows)]
+use std::ffi::c_void;
 use std::io::{self, Read};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -31,6 +34,7 @@ thread_local! {
     static PAUSE_BEFORE_JOB: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
 }
 
+#[derive(Default)]
 pub struct Output {
     pub ok: bool,
     pub stdout: String,
@@ -67,29 +71,51 @@ pub fn run_for<S: AsRef<std::ffi::OsStr>>(program: &Path, args: &[S], timeout: D
     owned.end_tree();
     let Some(status) = status else {
         let _ = owned.child.wait();
-        let name = program.file_name().map_or_else(|| program.display().to_string(), |name| name.to_string_lossy().into_owned());
+        let name = paths::file_name(program);
         return Output { ok: false, stdout: String::new(), text: format!("{name} did not finish within {}: it was ended", crate::timefmt::span(timeout)) };
     };
-    // Its output is what came by then; a pipe still held open somewhere is not waited for.
-    let left = deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(200));
-    let stdout = String::from_utf8_lossy(&stdout.recv_timeout(left).unwrap_or_default()).into_owned();
-    let stderr = String::from_utf8_lossy(&stderr.recv_timeout(Duration::from_millis(200)).unwrap_or_default()).into_owned();
+    let (stdout, stderr) = (stdout.text(), stderr.text());
     let text = format!("{stdout}{stderr}").trim().to_string();
     Output { ok: status.success(), stdout, text }
 }
 
+/// What a program prints on a pipe, as it comes.
+struct Printed {
+    bytes: Arc<Mutex<Vec<u8>>>,
+    /// Hung up at the end of the pipe.
+    reading: mpsc::Receiver<()>,
+}
+
 /// Reads a pipe to its end on a thread of its own, so a program that fills one pipe can't block on
 /// it while the other is read.
-fn read_all(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<Vec<u8>> {
-    let (done, read) = mpsc::channel();
-    thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(mut pipe) = pipe {
-            let _ = pipe.read_to_end(&mut bytes);
-        }
-        let _ = done.send(bytes);
-    });
-    read
+fn read_all(pipe: Option<impl Read + Send + 'static>) -> Printed {
+    let bytes = Arc::new(Mutex::new(Vec::new()));
+    let (until_the_end, reading) = mpsc::channel();
+    if let Some(mut pipe) = pipe {
+        let bytes = Arc::clone(&bytes);
+        thread::spawn(move || {
+            let _until_the_end: mpsc::Sender<()> = until_the_end;
+            let mut chunk = [0; 8192];
+            loop {
+                match pipe.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(read) => sync::lock(&bytes).extend_from_slice(&chunk[..read]),
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    Err(_) => break,
+                }
+            }
+        });
+    }
+    Printed { bytes, reading }
+}
+
+impl Printed {
+    /// What it printed, once it has ended. Its pipe ends then too, unless something it left behind
+    /// still holds it: that isn't waited for past a moment, and what came by then is what there is.
+    fn text(&self) -> String {
+        let _ = self.reading.recv_timeout(Duration::from_secs(2));
+        String::from_utf8_lossy(&sync::lock(&self.bytes)).into_owned()
+    }
 }
 
 /// A program the hub runs and owns, with every program it starts: they end together. On Unix it
@@ -101,6 +127,18 @@ pub struct Owned {
     pub child: Child,
     #[cfg(windows)]
     job: Option<job::Job>,
+}
+
+/// Held by each thread that starts an owned program, until the program is ours, and by [`exit`].
+static STARTING: RwLock<()> = RwLock::new(());
+
+/// Ends this program, once every program it is starting is its own and so ends with it, and starts
+/// no more. (On Windows one that isn't yet is paused, and nobody else would ever let it run: it would
+/// stay for good, with its file in use.)
+pub fn exit(code: i32) -> ! {
+    let _none_starting = sync::write(&STARTING);
+    #[allow(clippy::disallowed_methods, reason = "nothing is being started now")]
+    std::process::exit(code)
 }
 
 impl Owned {
@@ -124,6 +162,7 @@ impl Owned {
         // paused until it is in its job.
         #[cfg(windows)]
         std::os::windows::process::CommandExt::creation_flags(command, CREATE_NO_WINDOW | CREATE_SUSPENDED);
+        let _starting = sync::read(&STARTING);
         #[allow(unused_mut)]
         let mut child = command.spawn()?;
         #[cfg(windows)]
@@ -235,15 +274,30 @@ pub fn running(pid: u32) -> Option<Running> {
 /// When the process under this id started, as finely as the system says, in a unit of its own
 /// (hundreds of nanoseconds on Windows, clock ticks on Linux, microseconds on macOS): to tell it
 /// from a later process given the same id, as Windows does within a second. `None` when nothing
-/// runs under the id, or it can't be looked at.
+/// runs under the id (a program that has ended isn't running, also while its parent still holds
+/// it), or it can't be looked at. Asked of the system directly, so it answers at once.
 pub fn start_mark(pid: u32) -> Option<u64> {
     os::start_mark(pid)
 }
 
 /// The processes in a process group (the leader's id), the leader too.
 #[cfg(unix)]
-fn group_members(group: u32) -> Vec<u32> {
+pub(crate) fn group_members(group: u32) -> Vec<u32> {
     os::group_members(group)
+}
+
+/// The session a process is in (`setsid`), if it is there.
+#[cfg(unix)]
+pub(crate) fn session_of(pid: u32) -> Option<u32> {
+    // SAFETY: a plain value; it fails for a process that isn't there.
+    let session = unsafe { libc::getsid(pid as libc::pid_t) };
+    u32::try_from(session).ok().filter(|session| *session > 0)
+}
+
+/// What tells this run of the system from the others: another one each time it starts.
+#[cfg(unix)]
+pub(crate) fn boot_id() -> Option<String> {
+    os::boot_id()
 }
 
 #[cfg(windows)]
@@ -272,42 +326,72 @@ pub fn display_command(args: &[String]) -> String {
 
 /// Starts a program that outlives us and shares nothing with us: no console, no stdio, its own
 /// process group.
-pub fn spawn_detached(program: &Path, args: &[String]) -> io::Result<()> {
+pub fn spawn_detached(program: &Path, args: &[String]) -> io::Result<Detached> {
     spawn_detached_in(program, args, &[], &crate::paths::hub_home())
 }
 
 /// Opens a desktop app the way [`spawn_detached`] starts a program, in the app's own folder.
 pub fn open_app(program: &Path, args: &[String], env: &[(String, String)]) -> io::Result<()> {
     let folder = program.parent().filter(|dir| dir.is_dir()).map_or_else(crate::paths::hub_home, Path::to_path_buf);
-    spawn_detached_in(program, args, env, &folder)
+    spawn_detached_in(program, args, env, &folder).map(|_| ())
 }
 
-fn spawn_detached_in(program: &Path, args: &[String], env: &[(String, String)], dir: &Path) -> io::Result<()> {
+fn spawn_detached_in(program: &Path, args: &[String], env: &[(String, String)], dir: &Path) -> io::Result<Detached> {
     let mut command = Command::new(program);
     command.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     command.envs(env.iter().map(|(name, value)| (name, value)));
+    // As a full path: given from the current folder, it would be another one from `dir`.
+    if std::env::var_os("CRAFTHUB_HOME").is_some() {
+        command.env("CRAFTHUB_HOME", crate::paths::hub_home());
+    }
     if dir.is_dir() {
         command.current_dir(dir);
     }
-    detach(command)
+    Ok(Detached(Some(detach(command)?)))
 }
 
-/// Whether a program by this file name is running, as far as the system's process list tells.
-pub fn is_running(file_name: &str) -> bool {
-    if cfg!(windows) {
-        // As CSV: the table cuts names longer than 25 characters.
-        let filter = format!("IMAGENAME eq {file_name}");
-        let listed = run(Path::new("tasklist"), &["/FI", filter.as_str(), "/FO", "CSV", "/NH"]);
-        listed.ok && listed.stdout.to_ascii_lowercase().contains(&format!("\"{}\"", file_name.to_ascii_lowercase()))
-    } else {
-        // `pgrep -x` matches the first 15 characters of the name on Linux.
-        let short: String = file_name.chars().take(15).collect();
-        run(Path::new("pgrep"), &["-x", short.as_str()]).ok
+/// A program started on its own, which goes on after whoever started it.
+pub struct Detached(Option<Child>);
+
+impl Detached {
+    /// Whether it has ended.
+    pub fn ended(&mut self) -> bool {
+        self.0.as_mut().is_some_and(|child| matches!(child.try_wait(), Ok(Some(_))))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn id(&self) -> u32 {
+        self.0.as_ref().map_or(0, Child::id)
     }
 }
 
+#[cfg(unix)]
+impl Drop for Detached {
+    /// If it ends while we are still running, someone has to take note of it.
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+    }
+}
+
+/// Whether a program by this file name is running. The system is asked directly: `tasklist` takes
+/// a second, and on a busy computer many, while the app's first call waits; `pgrep` takes the name
+/// for a pattern, and on macOS leaves out the programs that started it.
+pub fn is_running(file_name: &str) -> bool {
+    os::is_running(file_name)
+}
+
+/// Whether `kept`, a program's name of which the system keeps at most so many bytes, is this file's.
+#[cfg(any(unix, test))]
+fn is_name_of(kept: &[u8], file_name: &str, at_most: usize) -> bool {
+    kept == &file_name.as_bytes()[..file_name.len().min(at_most)]
+}
+
 #[cfg(windows)]
-fn detach(mut command: Command) -> io::Result<()> {
+fn detach(mut command: Command) -> io::Result<Child> {
     use std::os::windows::process::CommandExt;
     const DETACHED_PROCESS: u32 = 0x0000_0008;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
@@ -316,21 +400,26 @@ fn detach(mut command: Command) -> io::Result<()> {
     // Out of the client's job object when it allows that, so closing the client doesn't take the server along.
     let base = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
     match command.creation_flags(base | CREATE_BREAKAWAY_FROM_JOB).spawn() {
-        Ok(_) => Ok(()),
-        Err(_) => command.creation_flags(base).spawn().map(|_| ()),
+        Ok(child) => Ok(child),
+        Err(_) => command.creation_flags(base).spawn(),
     }
+}
+
+#[cfg(windows)]
+const HANDLE_FLAG_INHERIT: u32 = 1;
+
+#[cfg(windows)]
+extern "system" {
+    fn SetHandleInformation(handle: *mut c_void, mask: u32, flags: u32) -> i32;
 }
 
 /// Children inherit every inheritable handle, and ours include the pipes the AI client talks to us
 /// through: a server holding those open would keep the client waiting after we exit.
 #[cfg(windows)]
 fn keep_std_handles_private() {
-    use std::ffi::c_void;
     extern "system" {
         fn GetStdHandle(std_handle: u32) -> *mut c_void;
-        fn SetHandleInformation(handle: *mut c_void, mask: u32, flags: u32) -> i32;
     }
-    const HANDLE_FLAG_INHERIT: u32 = 1;
     const STD_HANDLES: [i32; 3] = [-10, -11, -12];
     for std_handle in STD_HANDLES {
         // SAFETY: both calls take plain values and fail harmlessly on a handle that isn't valid.
@@ -344,7 +433,7 @@ fn keep_std_handles_private() {
 }
 
 #[cfg(unix)]
-fn detach(mut command: Command) -> io::Result<()> {
+fn detach(mut command: Command) -> io::Result<Child> {
     use std::os::unix::process::CommandExt;
     // SAFETY: setsid is async-signal-safe and touches nothing of ours.
     unsafe {
@@ -353,50 +442,52 @@ fn detach(mut command: Command) -> io::Result<()> {
             Ok(())
         });
     }
-    let mut child = command.spawn()?;
-    // Reap it if it ends while we are still running.
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
-    Ok(())
+    command.spawn()
 }
 
-/// Ends a process by id, for a server that doesn't answer a shutdown request. On Unix it is asked
-/// first (SIGTERM), so a server stops its engines, and ended after 3 seconds if it is still there;
-/// on Windows it is ended at once, and its engines with it (they run in jobs it holds).
-pub fn kill(pid: u32) {
-    #[cfg(unix)]
-    {
-        let pid = pid as libc::pid_t;
-        // SAFETY: plain values; signal 0 only asks whether the process is there.
-        unsafe {
-            libc::kill(pid, libc::SIGTERM);
+/// A running program as it was seen, told apart from another that is given its number once it has
+/// ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Seen {
+    pub pid: u32,
+    /// Its [`start_mark`].
+    started: u64,
+}
+
+impl Seen {
+    /// The program with this number, if it runs.
+    pub fn now(pid: u32) -> Option<Seen> {
+        start_mark(pid).map(|started| Seen { pid, started })
+    }
+
+    pub fn runs(&self) -> bool {
+        Seen::now(self.pid) == Some(*self)
+    }
+
+    /// Ends it, if it still runs, for a server that doesn't answer a shutdown request. On Unix it
+    /// is asked first (SIGTERM), so a server stops its engines, and ended after 3 seconds if it is
+    /// still there; on Windows it is ended at once, and its engines with it (they run in jobs it
+    /// holds).
+    pub fn end(&self) {
+        #[cfg(windows)]
+        os::end(self.pid, self.started);
+        #[cfg(unix)]
+        {
+            let tell = |signal| {
+                if self.runs() {
+                    // SAFETY: plain values.
+                    unsafe {
+                        libc::kill(self.pid as libc::pid_t, signal);
+                    }
+                }
+            };
+            tell(libc::SIGTERM);
             let deadline = Instant::now() + Duration::from_secs(3);
-            while libc::kill(pid, 0) == 0 && Instant::now() < deadline {
+            while self.runs() && Instant::now() < deadline {
                 thread::sleep(Duration::from_millis(50));
             }
-            libc::kill(pid, libc::SIGKILL);
+            tell(libc::SIGKILL);
         }
-    }
-    #[cfg(windows)]
-    {
-        let pid = pid.to_string();
-        let _ = quiet(Command::new("taskkill").args(["/F", "/PID", &pid]).stdout(Stdio::null()).stderr(Stdio::null())).status();
-    }
-}
-
-/// Whether a process by this id is running (a Unix process that ended but isn't reaped yet isn't).
-pub fn alive(pid: u32) -> bool {
-    #[cfg(unix)]
-    {
-        let out = run_for(Path::new("ps"), &["-o", "stat=", "-p", &pid.to_string()], Duration::from_secs(10));
-        out.ok && !out.stdout.trim().is_empty() && !out.stdout.trim().starts_with('Z')
-    }
-    #[cfg(windows)]
-    {
-        let filter = format!("PID eq {pid}");
-        let listed = run_for(Path::new("tasklist"), &["/FI", filter.as_str(), "/NH", "/FO", "CSV"], Duration::from_secs(10));
-        listed.ok && listed.stdout.contains(&format!("\"{pid}\""))
     }
 }
 
@@ -421,6 +512,40 @@ mod tests {
     }
 
     #[test]
+    fn a_program_is_ended_only_as_the_one_that_was_seen() {
+        let (program, args) = hanging(60);
+        // (The one the shell started goes on for its minute: with an output of its own, nobody waits for it.)
+        let mut child = quiet(Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())).spawn().unwrap();
+        let seen = Seen::now(child.id()).unwrap();
+        // Another one had its number before.
+        let before = Seen { started: seen.started - 1, ..seen };
+        before.end();
+        assert!(seen.runs() && !before.runs(), "it isn't the one that was seen");
+        assert!(child.try_wait().unwrap().is_none());
+        seen.end();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while child.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < deadline, "it still runs");
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!seen.runs());
+        assert_eq!(Seen::now(seen.pid).filter(|now| *now == seen), None);
+    }
+
+    #[test]
+    fn a_program_started_on_its_own_is_known_to_have_ended() {
+        let (program, args) = hanging(60);
+        let mut long = spawn_detached(&program, &args).unwrap();
+        assert!(!long.ended());
+        Seen::now(long.id()).unwrap().end();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !long.ended() {
+            assert!(Instant::now() < deadline, "it isn't known to have ended");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
     fn a_program_that_hangs_is_ended_with_what_it_started() {
         let (program, args) = hanging(60);
         let began = Instant::now();
@@ -436,6 +561,54 @@ mod tests {
         let out = run_for(Path::new(program), &args, Duration::from_secs(20));
         assert!(out.ok, "{}", out.text);
         assert_eq!(out.stdout.trim(), "hello");
+    }
+
+    /// A helper it started, out of reach of what ends its other programs, keeps its output open.
+    #[test]
+    fn what_a_program_printed_is_there_though_something_still_holds_its_pipe() {
+        let (pipe, mut held) = std::io::pipe().unwrap();
+        let printed = read_all(Some(pipe));
+        std::io::Write::write_all(&mut held, b"figcraft-cli 0.21.0\n").unwrap();
+        let began = Instant::now();
+        assert_eq!(printed.text(), "figcraft-cli 0.21.0\n");
+        assert!(began.elapsed() < Duration::from_secs(10), "{:?}", began.elapsed());
+        drop(held);
+        assert_eq!(printed.text(), "figcraft-cli 0.21.0\n");
+    }
+
+    #[test]
+    fn a_running_program_is_found_by_its_file_name() {
+        let me = std::env::current_exe().unwrap().file_name().unwrap().to_string_lossy().into_owned();
+        assert!(is_running(&me), "{me} runs this test");
+        assert!(!is_running("no-such-craft.exe"));
+        assert!(!is_running(&me[1..]), "the whole name");
+        if cfg!(windows) {
+            assert!(is_running(&me.to_uppercase()), "on Windows, whatever the case");
+        }
+    }
+
+    #[test]
+    fn a_name_longer_than_the_system_keeps_is_known_by_its_start() {
+        let long = "texturecraft-desktop";
+        assert!(is_name_of(b"texturecraft-de", long, 15));
+        assert!(is_name_of(long.as_bytes(), long, 31));
+        assert!(!is_name_of(b"texturecraft-de", long, 31), "all of it is kept: that is another program");
+        assert!(!is_name_of(b"texturecraft", long, 15));
+        assert!(!is_name_of(b"", long, 15));
+    }
+
+    /// Its handle, or on Unix its entry until it is reaped, is still there: that is no program running.
+    #[test]
+    fn a_program_that_has_ended_is_not_running_while_its_parent_still_holds_it() {
+        let (program, args) = if cfg!(windows) { ("cmd", vec!["/C", "exit 0"]) } else { ("sh", vec!["-c", "exit 0"]) };
+        let mut child = quiet(&mut Command::new(program)).args(args).stdin(Stdio::null()).stdout(Stdio::null()).spawn().expect("the shell starts");
+        let gone = (0..200).any(|_| {
+            thread::sleep(Duration::from_millis(50));
+            start_mark(child.id()).is_none()
+        });
+        let _ = child.wait();
+        assert!(gone, "the program {} has ended and still counts as running", child.id());
+        assert!(start_mark(std::process::id()).is_some(), "this test runs");
     }
 
     #[test]
@@ -456,7 +629,7 @@ mod tests {
         let _ = owned.child.wait();
         let gone = (0..200).any(|_| {
             thread::sleep(Duration::from_millis(50));
-            !alive(started)
+            start_mark(started).is_none()
         });
         assert!(gone, "the program {started} started by {leader} is still running");
     }
@@ -485,9 +658,42 @@ mod tests {
         assert!(in_job.contains(&started), "the program {started} began outside the job, which holds {in_job:?}");
         let gone = (0..200).any(|_| {
             thread::sleep(Duration::from_millis(50));
-            !alive(started)
+            start_mark(started).is_none()
         });
         assert!(gone, "the program {started} is still running");
+    }
+
+    /// A server told to stop as it starts its engine: the engine, paused until it is in its job, would
+    /// stay so for good, with its program's file in use. The test starts itself again to be the server.
+    #[cfg(windows)]
+    #[test]
+    fn a_program_being_started_as_we_end_ends_with_us() {
+        const ENDING: &str = "CRAFTHUB_TEST_ENDS_AS_IT_STARTS";
+        if std::env::var_os(ENDING).is_some() {
+            thread::spawn(|| {
+                let (program, args) = hanging(60);
+                PAUSE_BEFORE_JOB.with(|pause| pause.set(Duration::from_secs(3)));
+                let started = Owned::spawn(quiet(Command::new(program).args(args)));
+                thread::sleep(Duration::from_secs(60));
+                drop(started);
+            });
+            thread::sleep(Duration::from_secs(1));
+            exit(0);
+        }
+        let mut ending = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "proc::tests::a_program_being_started_as_we_end_ends_with_us"])
+            .env(ENDING, "1")
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        ending.wait().unwrap();
+        let mut left = Vec::new();
+        let gone = (0..10).any(|_| {
+            left = children_of(ending.id());
+            left.is_empty()
+        });
+        left.iter().filter_map(|pid| Seen::now(*pid)).for_each(|program| program.end());
+        assert!(gone, "left behind: {left:?}");
     }
 
     #[test]

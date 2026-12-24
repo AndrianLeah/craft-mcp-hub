@@ -18,8 +18,24 @@ pub fn line_text(mut buf: Vec<u8>) -> String {
     while matches!(buf.last(), Some(b'\n' | b'\r')) {
         buf.pop();
     }
-    String::from_utf8_lossy(&buf).into_owned()
+    // Without a second copy of the lines that are text, as they all should be: some carry whole images.
+    String::from_utf8(buf).unwrap_or_else(|not_text| String::from_utf8_lossy(not_text.as_bytes()).into_owned())
 }
+
+/// A line as it is sent: with its ending.
+pub fn framed(line: &str) -> Vec<u8> {
+    let mut data = Vec::with_capacity(line.len() + 1);
+    data.extend_from_slice(line.as_bytes());
+    data.push(b'\n');
+    data
+}
+
+/// The request failed (the first of the codes JSON-RPC leaves to servers).
+pub const FAILED: i64 = -32000;
+/// There is no such method, or whoever was asked can't do it.
+pub const NO_METHOD: i64 = -32601;
+/// The line isn't JSON.
+pub const NOT_JSON: i64 = -32700;
 
 pub fn result(id: &Value, result: Value) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "result": result })
@@ -44,5 +60,25 @@ pub fn clip(text: &str, max: usize) -> String {
         let mut cut: String = text.chars().take(max).collect();
         cut.push('…');
         cut
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lines_are_read_as_they_were_sent_whatever_is_in_them() {
+        let mut sent = framed("{\"text\":\"perché\"}");
+        sent.extend(b"\r\nwindows\r\n\xff\xfe not text\nno ending");
+        let mut reader = sent.as_slice();
+        let read: Vec<String> = std::iter::from_fn(|| read_line(&mut reader)).collect();
+        assert_eq!(read, ["{\"text\":\"perché\"}", "", "windows", "\u{fffd}\u{fffd} not text", "no ending"]);
+    }
+
+    #[test]
+    fn a_text_is_cut_by_its_characters() {
+        assert_eq!(clip("perché", 6), "perché");
+        assert_eq!(clip("perché no", 6), "perché…");
     }
 }

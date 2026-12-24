@@ -4,26 +4,13 @@ use super::*;
 
 /// The server name of an app's live server: `figcraft-live`.
 pub fn live_id(base: &str) -> String {
-    format!("{base}{LIVE_SUFFIX}")
+    ServerId { app: base.to_string(), live: true }.to_string()
 }
 
 /// The control token a live server gives its desktop app and the tool in their environment: the
 /// one in its file, or a new one, 64 hex characters, kept there (private) for the next time.
 pub(super) fn live_token(base: &str) -> Option<String> {
-    token_in(&live_token_file(base))
-}
-
-/// The token in `file`, or a new one written there when it holds none.
-pub(super) fn token_in(file: &Path) -> Option<String> {
-    let valid = |text: &str| text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit());
-    if let Some(token) = std::fs::read_to_string(file).ok().map(|text| text.trim().to_string()).filter(|text| valid(text)) {
-        return Some(token);
-    }
-    let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes).ok()?;
-    let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    crate::files::write_atomic(file, token.as_bytes()).ok()?;
-    Some(token)
+    crate::token::load_or_create(&live_token_file(base)).ok()
 }
 
 /// Where a live server keeps the control token of its desktop app (the app makes it when missing).
@@ -45,55 +32,49 @@ pub(super) fn preferred_live_ports(base_port: u16) -> (Option<u16>, Option<u16>)
 
 /// Gives an app's live server its ports, keeping the ones it has unless others are asked for. The
 /// app must have been added. Returns the live server.
-pub(super) fn set_up_live(base: &str, port: Option<u16>, control: Option<u16>) -> Result<App, String> {
-    let lock = config::lock()?;
-    let hub = Hub::load();
-    let app = hub.app(base).ok_or_else(|| unknown(base))?;
+pub(super) fn set_up_live(base: &str, port: Option<u16>, control: Option<u16>) -> Result<App, ActionError> {
+    // Asked before the settings are locked: the answer may have to wait for the tool's help.
+    let app = known(base)?;
     if !app.drives_window() {
-        return Err(cannot_go_live(&app));
+        return Err(cannot_go_live(&app).into());
     }
     let id = live_id(base);
-    let mut config = hub.config;
-    let saved = config.apps.get(base).ok_or_else(|| format!("{base} has not been added yet: `crafthub add {base}`."))?;
-    let had = saved.live;
-    let (preferred_port, preferred_control) = preferred_live_ports(saved.port);
-    let port = match port.or(had.map(|live| live.port)) {
-        Some(port) => port,
-        None => free_port(&config, preferred_port.filter(|port| !control::port_in_use(*port))),
-    };
-    if let Some(conflict) = port_taken(&config, &id, port) {
-        return Err(conflict);
-    }
-    // Given out before the control port is chosen, so that the two can't be the same.
-    let keep = |config: &mut Config, live: LiveConfig| {
-        if let Some(saved) = config.apps.get_mut(base) {
-            saved.live = Some(live);
+    config::update_or::<_, ActionError>(|config| {
+        let saved = config.apps.get(base).ok_or_else(|| Problem::NotAdded { id: base.to_string(), live: false })?;
+        let had = saved.live;
+        let desktop = PortOwner::Desktop(base.to_string());
+        let (preferred_port, preferred_control) = preferred_live_ports(saved.port);
+        let port = match port.or(had.map(|live| live.port)) {
+            Some(port) => port,
+            None => free_port(config, preferred_port),
+        };
+        if let Some(conflict) = port_taken(config, &PortOwner::Server(ServerId { app: base.to_string(), live: true }), port) {
+            return Err(conflict.into());
         }
-    };
-    keep(&mut config, LiveConfig { port, control: had.map_or(0, |live| live.control) });
-    let control = match control.or(had.map(|live| live.control)) {
-        Some(control) => control,
-        // The desktop app may already be open on that port: being in use doesn't rule it out.
-        None => free_port(&config, preferred_control),
-    };
-    if let Some(conflict) = port_taken(&config, &format!("{id} control"), control) {
-        return Err(conflict);
-    }
-    let live = LiveConfig { port, control };
-    keep(&mut config, live);
-    if had != Some(live) {
-        config.save()?;
-    }
-    drop(lock);
-    Hub::load().app(&id).ok_or_else(|| unknown(&id))
+        // Given out before the control port is chosen, so that the two can't be the same.
+        let keep = |config: &mut Config, live: LiveConfig| {
+            if let Some(saved) = config.apps.get_mut(base) {
+                saved.live = Some(live);
+            }
+        };
+        keep(config, LiveConfig { port, control: had.map_or(0, |live| live.control) });
+        let control = match control.or(had.map(|live| live.control)) {
+            Some(control) => control,
+            // The desktop app may already be open on that port: being in use doesn't rule it out.
+            None => preferred_control.filter(|port| port_taken(config, &desktop, *port).is_none()).unwrap_or_else(|| free_port(config, None)),
+        };
+        if let Some(conflict) = port_taken(config, &desktop, control) {
+            return Err(Problem::ControlPort(conflict).into());
+        }
+        keep(config, LiveConfig { port, control });
+        Ok(())
+    })?;
+    known(&id)
 }
 
 /// Why an app has no live server.
-pub(super) fn cannot_go_live(app: &App) -> String {
-    format!(
-        "{}'s command-line tool can't drive the open app: its `mcp` command has no option to attach to it. Its windowless engine (`{}`) is all there is.",
-        app.name, app.id
-    )
+fn cannot_go_live(app: &App) -> Problem {
+    Problem::NoLive { app: app.name.clone(), id: app.id.clone() }
 }
 
 /// What sessions of an app's windowless server are told about its live server, once it is set up.
@@ -113,18 +94,18 @@ pub fn live_base(id: &str) -> Option<String> {
 
 /// Sets the port of the desktop app's control server, which the live server opens it with and
 /// attaches to. `id` is the app or its live server. The live server is set up if it wasn't, but
-/// not turned on.
-pub fn set_control(id: &str, port: u16) -> Result<(), String> {
-    Config::load().writable()?;
-    let base = live_base(id).unwrap_or_else(|| id.to_string());
-    let app = Hub::load().app(&base).ok_or_else(|| unknown(&base))?;
+/// not turned on. An app whose window the tool finds by itself has no such port.
+pub fn set_control(id: &str, port: u16) -> Result<(), ActionError> {
+    config::ensure_writable()?;
+    let app = known(&live_base(id).unwrap_or_else(|| id.to_string()))?;
     if !app.drives_window() {
-        return Err(cannot_go_live(&app));
+        return Err(cannot_go_live(&app).into());
     }
-    set_up(&base)?;
-    let changed = set_up_live(&base, None, Some(port))?;
-    if was_running(&changed) {
-        start_server(&changed)?;
+    if app.agent_link() {
+        return Err(Problem::NoControl { app: app.name, id: app.id }.into());
     }
-    Ok(())
+    set_up(&app.id)?;
+    let changed = set_up_live(&app.id, None, Some(port))?;
+    let restarted = runs(&changed).map_err(ActionError::from).and_then(|running| if running { start_server(&changed) } else { Ok(()) });
+    restarted.map_err(|error| error.after(Done::Changed))
 }

@@ -32,16 +32,27 @@ jobs:
         if: runner.os == 'Linux' && runner.arch == 'X64'
         run: rustup component add rustfmt && cargo fmt --check
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # Built before what the panel needs is installed, as on a computer with no display.
+      - name: Check the command-line tool without the panel
+        if: runner.os == 'Linux' && runner.arch == 'X64'
+        run: cargo clippy --locked --no-default-features -- -D warnings
       - name: Install what the panel needs to build (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
       - run: cargo build --locked
       # Also the end-to-end tests (tests/e2e): the real crafthub, its server and the bridge AI
       # clients launch, against a stand-in engine. They start programs of their own, so a hang
-      # is cut short rather than left to run for hours.
-      - run: cargo test --locked
+      # is cut short rather than left to run for hours. All of them, also when one fails: what
+      # fails on a system nobody here has is then seen at once.
+      - run: cargo test --locked --no-fail-fast
         timeout-minutes: 15
       - run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Check with the oldest Rust that Cargo.toml allows
+        if: runner.os == 'Linux' && runner.arch == 'X64'
+        run: |
+          oldest=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
+          rustup toolchain install "$oldest" --profile minimal --no-self-update
+          cargo "+$oldest" check --locked
       # Into a folder of its own: the runner's own app menu and programs are left alone.
       - name: Check the app menu entry (Linux)
         if: runner.os == 'Linux'

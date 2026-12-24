@@ -6,11 +6,10 @@
 //! it, as the panel expects. `crafthub install-app --link <dir>` also points `<dir>/crafthub` and
 //! `<dir>/crafthub-panel` at them, so there is one copy of each and an update replaces both.
 
-use crate::{paths, proc, VERSION};
+use crate::{paths, proc, APP_NAME, VERSION};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const APP_NAME: &str = "Craft MCP Hub";
 const BUNDLE_ID: &str = "io.github.andrianleah.craft-mcp-hub";
 const ICON: &[u8] = include_bytes!("../assets/icons/macos/craft-mcp-hub.icns");
 /// Each program: its usual name, and its name inside the app.
@@ -20,9 +19,9 @@ fn bundle_name() -> String {
     format!("{APP_NAME}.app")
 }
 
-/// The folders the app may be installed in: /Applications, else ~/Applications.
-fn app_dirs() -> [PathBuf; 2] {
-    [PathBuf::from("/Applications"), paths::home_dir().join("Applications")]
+/// The folders apps are installed in, this one too: /Applications, else ~/Applications.
+pub fn app_dirs() -> [PathBuf; 2] {
+    [paths::system_dir("/Applications"), paths::home_dir().join("Applications")]
 }
 
 /// Every copy of this app in the Applications folders, told apart from another app of the same name
@@ -88,6 +87,7 @@ fn info_plist() -> String {
     )
 }
 
+#[allow(clippy::disallowed_methods, reason = "nobody opens the app before it is whole")]
 fn write_bundle(bundle: &Path, programs: &[(PathBuf, &str)]) -> Result<(), String> {
     let contents = bundle.join("Contents");
     let macos = contents.join("MacOS");

@@ -13,15 +13,24 @@
 //! Every answer says which id the engine saw, its process id and the library it has open.
 //!
 //! While a file named like its record with the extension `refuse` exists, it won't start: it says
-//! so and exits with code 3. With one named `child`, it starts a program of its own that sleeps
-//! until it is ended (this test program again, with `SLEEP_VAR` set), as an engine may start
-//! helpers, and writes it down as `{"child": pid, "of": its own pid}`. With one named `deaf`, it
-//! doesn't exit when its input closes, as an engine that hangs wouldn't. With one named `mute`, it
-//! never answers `initialize`, as an engine that hangs at start.
+//! so, after what the file holds, and exits with code 3. With one named `child`, it starts a program
+//! of its own that sleeps until it is ended, as an engine may start helpers (this test program
+//! again, with `SLEEP_VAR` set; on macOS and Linux `sleep`, another program than the engine), and
+//! writes it down as `{"child": pid, "of": its own pid}`. With one named `deaf`, it doesn't exit
+//! when its input closes, as an engine that hangs wouldn't. With one named `mute`, it never answers
+//! `initialize`, as an engine that hangs at start; with one named `slow`, it answers after the
+//! milliseconds in it. With one named `tidy`, it takes half a second once its input has closed, as
+//! an engine that saves on its way out, and then writes its process id down in a file with the
+//! extension `tidied`. With one named `silent-help`, it doesn't answer `--help` either, as a tool an
+//! antivirus holds up right after an update.
 //!
-//! One more tool, not listed: `ask` puts a request to its client (`method`, with `params`) and
+//! A library with a file named `in-use` in it is another program's: started on it, the engine says
+//! so and exits.
+//!
+//! Not listed: `ask` puts a request to its client (`method`, with `params`) and
 //! answers with the client's answer, as an engine asks for a model's answer (sampling), a question
-//! to the person (elicitation) or the folders it may use.
+//! to the person (elicitation) or the folders it may use. `leave`, not listed either, answers, then
+//! closes the engine's output at once and exits four seconds later.
 //!
 //! Started with `mcp --attach PORT`, it is attached to a desktop app instead, as FigCraft's tool
 //! is: it ends at once when nothing listens on the port, and when the app goes away later. Started
@@ -36,15 +45,18 @@
 //! the real tools do; started without consent, it works without a window for its whole run, as
 //! FigCraft's tool does. Its answers say whether they came from the window, and it lists
 //! `agent_folders` too.
+//!
+//! It is Claude Code's `claude` program too (see `claude.rs`), for a hub that is told so.
 
+use crate::claude;
 use serde_json::{json, Value};
-use std::fs::OpenOptions;
+use std::fs::{self, OpenOptions};
 use std::io::{BufRead, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Set to a file, it makes the test program the engine, which records its starts in that file.
 pub const RECORD_VAR: &str = "CRAFTHUB_E2E_ENGINE";
@@ -79,9 +91,30 @@ fn value_of<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
     args.iter().position(|arg| arg == flag).and_then(|i| args.get(i + 1)).map(String::as_str)
 }
 
+/// Asked for its help while there is a `hold` file beside it, this program says so in an `asked`
+/// file and answers once the first is gone, as a tool that is slow to start does.
+fn hold_help() {
+    let Ok(program) = std::env::current_exe() else { return };
+    let hold = program.with_extension("hold");
+    if hold.exists() {
+        let _ = std::fs::write(program.with_extension("asked"), "");
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while hold.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
 pub fn run(record: PathBuf) -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if claude::is_for_it(&args) {
+        return claude::run(&record, &args);
+    }
     if args.iter().any(|arg| arg == "--help") {
+        hold_help();
+        if record.with_extension("silent-help").exists() {
+            sleep_forever();
+        }
         let link = if record.with_extension("agent-link").exists() { AGENT_LINK_HELP } else { "" };
         print!("{HELP}{link}");
         return ExitCode::SUCCESS;
@@ -112,9 +145,14 @@ pub fn run(record: PathBuf) -> ExitCode {
             }
         }
     }
-    if record.with_extension("refuse").exists() {
-        eprintln!("fake-engine: told not to start");
+    if let Ok(first) = fs::read_to_string(record.with_extension("refuse")) {
+        eprintln!("{first}fake-engine: told not to start");
         return ExitCode::from(3);
+    }
+    let library = value_of(&args, "--library").map(str::to_string);
+    if library.as_ref().is_some_and(|library| PathBuf::from(library).join("in-use").exists()) {
+        eprintln!("fake-engine: the library is already open in another program");
+        return ExitCode::from(5);
     }
     let start = json!({ "pid": std::process::id(), "args": args });
     let written = OpenOptions::new().create(true).append(true).open(&record).and_then(|mut file| file.write_all(format!("{start}\n").as_bytes()));
@@ -127,9 +165,11 @@ pub fn run(record: PathBuf) -> ExitCode {
         start_child(&record);
     }
 
-    let library = args.iter().position(|arg| arg == "--library").and_then(|i| args.get(i + 1)).cloned();
     let attached = value_of(&args, "--attach").and_then(|port| port.parse::<u16>().ok());
     let mute = record.with_extension("mute").exists();
+    if let Some(ms) = std::fs::read_to_string(record.with_extension("slow")).ok().and_then(|ms| ms.parse().ok()) {
+        thread::sleep(Duration::from_millis(ms));
+    }
     let window = args.iter().any(|arg| arg == "--when-closed").then(|| window_folder(&record)).flatten();
     let window = window.map(|folder| Window { folder, consent_at_start: record.with_extension("consent").exists() });
     let mut engine = Engine { library, held: None, attached, mute, asking: None, asked: 0, window, in_window: None };
@@ -138,6 +178,11 @@ pub fn run(record: PathBuf) -> ExitCode {
         if let Ok(message) = serde_json::from_str::<Value>(&line) {
             engine.handle(&message);
         }
+    }
+    if record.with_extension("tidy").exists() {
+        thread::sleep(Duration::from_millis(500));
+        let tidied = OpenOptions::new().create(true).append(true).open(record.with_extension("tidied"));
+        let _ = tidied.and_then(|mut file| writeln!(file, "{}", std::process::id()));
     }
     if record.with_extension("deaf").exists() {
         eprintln!("fake-engine: input closed, staying anyway");
@@ -149,7 +194,11 @@ pub fn run(record: PathBuf) -> ExitCode {
 /// Starts a program that sleeps until it is ended, and writes it down.
 fn start_child(record: &std::path::Path) {
     let Ok(program) = std::env::current_exe() else { return };
-    let started = std::process::Command::new(program)
+    let mut command = std::process::Command::new(if cfg!(unix) { "sleep".into() } else { program });
+    if cfg!(unix) {
+        command.arg("3600");
+    }
+    let started = command
         .env_remove(RECORD_VAR)
         .env(SLEEP_VAR, "1")
         .stdin(std::process::Stdio::null())
@@ -159,6 +208,22 @@ fn start_child(record: &std::path::Path) {
     if let Ok(child) = started {
         let line = json!({ "child": child.id(), "of": std::process::id() });
         let _ = OpenOptions::new().append(true).open(record).and_then(|mut file| file.write_all(format!("{line}\n").as_bytes()));
+    }
+}
+
+/// Closes this program's output for good, as it is once a program has ended.
+fn close_output() {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        // SAFETY: nothing writes to it from here on: the engine only waits to exit.
+        drop(unsafe { OwnedHandle::from_raw_handle(std::io::stdout().as_raw_handle()) });
+    }
+    #[cfg(unix)]
+    {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        // SAFETY: as above.
+        drop(unsafe { OwnedFd::from_raw_fd(std::io::stdout().as_raw_fd()) });
     }
 }
 
@@ -377,6 +442,12 @@ impl Engine {
             "crash" => {
                 eprintln!("fake-engine: crashing, as asked");
                 std::process::exit(3);
+            }
+            "leave" => {
+                answer(&id, self.reply(&id, "leaving"));
+                close_output();
+                thread::sleep(Duration::from_secs(4));
+                std::process::exit(0);
             }
             "ask" => {
                 self.asked += 1;

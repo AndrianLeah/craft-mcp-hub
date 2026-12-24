@@ -4,7 +4,9 @@
 //! for good, another session hurt, an answer to a request the client gave up on.
 
 use crate::scenarios::Test;
-use crate::support::{kill_hard, port_in_use, use_test_client, wait_for, Session, TestHub, DEADLINE};
+use crate::support::{
+    content, echo_once_back, initialize_request, kill_hard, log, port_in_use, server_starts, use_test_client, wait_for, Program, Session, TestHub, DEADLINE,
+};
 use serde_json::{json, Value};
 use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
@@ -17,12 +19,21 @@ use std::time::{Duration, Instant};
 pub const ALL: &[Test] = &[
     ("a_token_file_left_empty_is_replaced_and_everything_connects", a_token_file_left_empty_is_replaced_and_everything_connects),
     ("a_token_file_cut_short_is_replaced_and_everything_connects", a_token_file_cut_short_is_replaced_and_everything_connects),
+    ("a_token_that_cant_be_kept_is_said_and_nothing_waits_for_it", a_token_that_cant_be_kept_is_said_and_nothing_waits_for_it),
     ("bridges_that_start_together_on_a_broken_token_file_all_connect", bridges_that_start_together_on_a_broken_token_file_all_connect),
     ("a_request_cancelled_before_a_restart_gets_no_answer", a_request_cancelled_before_a_restart_gets_no_answer),
+    ("a_request_cancelled_while_it_waits_for_the_engine_never_runs", a_request_cancelled_while_it_waits_for_the_engine_never_runs),
+    ("a_session_that_starts_as_the_server_restarts_gets_the_next_ones_answer", a_session_that_starts_as_the_server_restarts_gets_the_next_ones_answer),
     ("an_engines_answer_to_a_cancelled_request_reaches_nobody", an_engines_answer_to_a_cancelled_request_reaches_nobody),
     ("a_session_open_when_the_app_is_turned_off_doesnt_turn_it_on_again", a_session_open_when_the_app_is_turned_off_doesnt_turn_it_on_again),
     ("a_server_that_dies_while_the_app_is_on_is_started_again_by_its_session", a_server_that_dies_while_the_app_is_on_is_started_again_by_its_session),
     ("a_session_that_arrives_as_its_server_stops_starts_a_new_one", a_session_that_arrives_as_its_server_stops_starts_a_new_one),
+    ("a_check_made_as_the_server_stops_waits_for_the_next_one", a_check_made_as_the_server_stops_waits_for_the_next_one),
+    ("a_server_whose_port_is_another_programs_gives_up_on_it", a_server_whose_port_is_another_programs_gives_up_on_it),
+    ("a_server_slow_to_answer_is_still_the_apps_own", a_server_slow_to_answer_is_still_the_apps_own),
+    ("a_status_question_left_open_does_not_keep_an_unused_server", a_status_question_left_open_does_not_keep_an_unused_server),
+    ("an_unused_server_writes_what_it_has_answered_before_it_stops", an_unused_server_writes_what_it_has_answered_before_it_stops),
+    ("a_server_told_to_stop_is_heard_out", a_server_told_to_stop_is_heard_out),
     ("a_session_that_leaves_mid_request_leaves_nothing_pending", a_session_that_leaves_mid_request_leaves_nothing_pending),
     ("a_session_that_stops_reading_is_disconnected_and_the_others_carry_on", a_session_that_stops_reading_is_disconnected_and_the_others_carry_on),
     ("lines_that_are_not_json_get_a_parse_error_and_the_connection_goes_on", lines_that_are_not_json_get_a_parse_error_and_the_connection_goes_on),
@@ -32,33 +43,6 @@ pub const ALL: &[Test] = &[
     ("the_doctor_checks_a_running_app_end_to_end", the_doctor_checks_a_running_app_end_to_end),
     ("the_doctor_names_another_program_on_the_port_and_a_free_one", the_doctor_names_another_program_on_the_port_and_a_free_one),
 ];
-
-/// What the stand-in engine put in a tool's answer.
-fn content(result: &Value) -> &Value {
-    &result["structuredContent"]
-}
-
-/// An app's log (`fake`: its server's; `fake-client`: its bridges').
-fn log(hub: &TestHub, name: &str) -> String {
-    fs::read_to_string(hub.home.join("logs").join(format!("{name}.log"))).unwrap_or_default()
-}
-
-/// How many times a server for the stand-in app started in this test's hub, as its log says.
-fn server_starts(hub: &TestHub) -> usize {
-    log(hub, "fake").lines().filter(|line| line.contains(" started on 127.0.0.1:")).count()
-}
-
-/// Calls echo until the session works again: while its bridge reconnects, a request is told to
-/// come back shortly.
-fn echo_once_back(session: &mut Session, text: &str) -> Value {
-    wait_for("the session to work again", || session.call("tools/call", json!({ "name": "echo", "arguments": { "text": text } })).get("result").cloned())
-}
-
-fn initialize_request(id: Value, client: &str) -> Value {
-    json!({ "jsonrpc": "2.0", "id": id, "method": "initialize", "params": {
-        "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": client, "version": "1.0" }
-    } })
-}
 
 /// A connection of the test's own to a server, which can send what no client would: lines that
 /// aren't JSON, bytes that aren't text, a first line with no end. (The harness's `Raw` sends JSON
@@ -209,6 +193,23 @@ fn bridges_that_start_together_on_a_broken_token_file_all_connect() {
     }
 }
 
+/// The hub's folder can't be written (a full disk, a drive that has gone), and something listens on
+/// an app's port: whatever asks it who it is needs the token, and used to wait for it for good.
+fn a_token_that_cant_be_kept_is_said_and_nothing_waits_for_it() {
+    let hub = TestHub::new("a_token_that_cant_be_kept_is_said_and_nothing_waits_for_it");
+    let port = hub.add_app("fake");
+    // A folder in its place can be neither read nor replaced.
+    let _ = fs::remove_file(hub.home.join("token"));
+    fs::create_dir(hub.home.join("token")).unwrap();
+    let _listening = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+    let listed = hub.run(&["list"]);
+    assert!(listed.contains("fake"), "{listed}");
+    for args in [["connect", "fake"], ["serve", "fake"]] {
+        let said = hub.run_failing(&args);
+        assert!(said.contains("cannot keep a token in"), "{args:?}: {said}");
+    }
+}
+
 // ------------------------------------------------------------ cancelled requests
 
 fn cancel(session: &mut Session, id: &Value) {
@@ -232,11 +233,57 @@ fn a_request_cancelled_before_a_restart_gets_no_answer() {
 
     hub.run(&["restart", "fake"]);
     hub.wait_for_server(port, "the bridge to reconnect", |status| status["sessions"] == 1 && status["pid"] != before["pid"]);
-    let again = echo_once_back(&mut a, "again");
+    // Which hears first that its documents went with the server.
+    echo_once_back(&mut a);
+    let again = a.tool("echo", json!({ "text": "again" }));
     assert_eq!(content(&again)["text"], "again");
     // An answer to it would have come before the answer to the call that worked.
     let answered: Vec<Value> = a.unclaimed().into_iter().filter(|message| message.get("id") == Some(&held)).collect();
     assert_eq!(answered, Vec::<Value>::new(), "the cancelled request was answered");
+}
+
+/// A request that arrives while the engine starts waits for it. What else its session says is heard
+/// meanwhile: a ping is answered, and the request it gives up on is never made.
+fn a_request_cancelled_while_it_waits_for_the_engine_never_runs() {
+    let hub = TestHub::new("a_request_cancelled_while_it_waits_for_the_engine_never_runs");
+    let port = hub.add_app("fake");
+    hub.stop_quiet_engines_after(0.05);
+    let mut a = hub.connect("fake");
+    a.initialize("client-a");
+    let mut b = hub.connect("fake");
+    b.initialize("client-b");
+    hub.wait_for_server(port, "the engine to stop", |status| status["engine"]["state"] == "idle" && status["engine"]["pid"] == 0);
+    // Long enough for what follows to happen meanwhile on a slow computer.
+    hub.engines_take_to_start(Duration::from_secs(4));
+
+    // Every session hears an announcement, when it is made.
+    let given_up = a.request("tools/call", json!({ "name": "announce", "arguments": { "text": "never said" } }));
+    let kept = a.request("tools/call", json!({ "name": "announce", "arguments": { "text": "said" } }));
+    assert!(a.call("ping", json!({})).get("result").is_some());
+    assert_eq!(a.unclaimed(), Vec::<Value>::new(), "the ping didn't wait for the engine");
+    cancel(&mut a, &given_up);
+    assert_eq!(content(&a.answer(&kept)["result"])["text"], "said");
+    let announced = b.expect("the announcement", |message| message["method"] == "notifications/message");
+    assert_eq!(announced["params"]["data"], "said", "{announced}");
+    assert!(a.unclaimed().iter().all(|message| message["id"] != given_up), "{:?}", a.unclaimed());
+}
+
+/// An AI client that starts while the server is being restarted, its engine still loading, is
+/// answered by the next server, not told that this one has failed.
+fn a_session_that_starts_as_the_server_restarts_gets_the_next_ones_answer() {
+    let hub = TestHub::new("a_session_that_starts_as_the_server_restarts_gets_the_next_ones_answer");
+    hub.engines_never_get_ready();
+    let port = hub.add_app("fake");
+    let mut a = hub.connect("fake");
+    let initialize = initialize_request(json!("start"), "client-a");
+    a.send(&initialize);
+    hub.wait_for_server(port, "the engine to be starting", |status| status["engine"]["state"] == "starting" && status["engine"]["pid"] != 0);
+    // Until its `initialize` has surely arrived.
+    thread::sleep(Duration::from_millis(500));
+    hub.engines_get_ready();
+    hub.run(&["restart", "fake"]);
+    let answer = a.answer(&json!("start"));
+    assert_eq!(answer["result"]["serverInfo"]["name"], "fake-engine", "{answer}");
 }
 
 /// An engine that answers a request after it was cancelled (it had finished, or ignores
@@ -277,7 +324,7 @@ fn a_session_open_when_the_app_is_turned_off_doesnt_turn_it_on_again() {
 
     hub.run(&["off", "fake"]);
     assert!(!port_in_use(port), "the server still runs");
-    assert_eq!(server_starts(&hub), 1);
+    assert_eq!(server_starts(&hub, "fake"), 1);
     wait_for("the bridge to see the server go", || log(&hub, "fake-client").contains("reconnecting").then_some(()));
     let gone = Instant::now();
     // The bridge would start a server 2 seconds in; it looks for 20, then gives up. The port stays
@@ -286,7 +333,7 @@ fn a_session_open_when_the_app_is_turned_off_doesnt_turn_it_on_again() {
     loop {
         let said = log(&hub, "fake-client");
         // Counted in its log, not by its port: once free, the port may be given to another test.
-        assert_eq!(server_starts(&hub), 1, "a server runs again for an app turned off: {said}");
+        assert_eq!(server_starts(&hub, "fake"), 1, "a server runs again for an app turned off: {said}");
         if said.contains("The server is gone: closing") {
             break;
         }
@@ -323,12 +370,24 @@ fn a_server_that_dies_while_the_app_is_on_is_started_again_by_its_session() {
         status["sessions"] == 1 && status["startedAt"].as_u64() > before["startedAt"].as_u64()
     });
     assert_eq!(after["sessionNames"], json!(["client-a 1.0"]), "{after}");
-    let again = echo_once_back(&mut a, "after");
+    // Which hears first that its documents went with the server.
+    echo_once_back(&mut a);
+    let again = a.tool("echo", json!({ "text": "after" }));
     assert_eq!(content(&again)["text"], "after");
     assert!(content(&again)["pid"].as_u64().is_some(), "{again}");
     assert_eq!(hub.engine_starts().len(), 2, "a new engine, with the new server");
     let said = log(&hub, "fake-client");
     assert!(said.contains("The server has not come back, and the app is on: starting it"), "{said}");
+}
+
+/// A server that is stopping: for a moment its port is still held, and connections are let go
+/// unanswered.
+fn a_server_on_its_way_out(port: u16) -> thread::JoinHandle<()> {
+    let stopping = Program::on(port, drop);
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(1500));
+        drop(stopping);
+    })
 }
 
 /// A session that arrives just as the app's idle server stops finds the port still held, for an
@@ -341,25 +400,167 @@ fn a_session_that_arrives_as_its_server_stops_starts_a_new_one() {
     hub.stop_idle_engines_after(0.02);
     hub.run(&["on", "fake"]);
     wait_for("the unused server to stop", || (hub.status(port).is_none() && !port_in_use(port)).then_some(()));
+    // The one the session starts waits for it, however long it takes to connect.
+    hub.stop_idle_engines_after(10.0);
 
-    // A server on its way out: its port is still held, and connections are let go unanswered.
-    let held = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).expect("the port is free once the server stopped");
-    held.set_nonblocking(true).expect("the port can be watched without waiting");
-    let stopping = thread::spawn(move || {
-        let until = Instant::now() + Duration::from_millis(1500);
-        while Instant::now() < until {
-            match held.accept() {
-                Ok((conn, _)) => drop(conn),
-                Err(_) => thread::sleep(Duration::from_millis(10)),
-            }
-        }
-    });
+    let stopping = a_server_on_its_way_out(port);
     let mut a = hub.connect("fake");
     let init = a.initialize("client-a");
     assert_eq!(init["serverInfo"]["name"], "fake-engine", "{init}");
     let _ = stopping.join();
     assert_eq!(content(&a.tool("echo", json!({ "text": "hello" })))["text"], "hello");
-    assert_eq!(server_starts(&hub), 2, "{}", log(&hub, "fake"));
+    assert_eq!(server_starts(&hub, "fake"), 2, "{}", log(&hub, "fake"));
+}
+
+/// So does a check made as the server stops. With no server, there is no library to close.
+fn a_check_made_as_the_server_stops_waits_for_the_next_one() {
+    let hub = TestHub::new("a_check_made_as_the_server_stops_waits_for_the_next_one");
+    let port = hub.add_app("fake");
+    let stopping = a_server_on_its_way_out(port);
+    let said = hub.run(&["close-library", "fake"]);
+    assert!(said.contains("fake: library closed"), "{said}");
+    let _ = stopping.join();
+    let stopping = a_server_on_its_way_out(port);
+    let said = hub.run(&["check", "fake"]);
+    assert!(said.contains("fake-engine 1.0"), "{said}");
+    let _ = stopping.join();
+    assert_eq!(server_starts(&hub, "fake"), 1, "{}", log(&hub, "fake"));
+}
+
+/// Another program took the port in the moment between the look at it and the server's start. The
+/// server doesn't stay to take the port over whenever that program ends, long after whoever asked
+/// for it was told that it couldn't start.
+fn a_server_whose_port_is_another_programs_gives_up_on_it() {
+    let hub = TestHub::new("a_server_whose_port_is_another_programs_gives_up_on_it");
+    let port = hub.add_app("fake");
+    // It takes connections and says nothing, so each look at the port takes seconds.
+    let _other = Program::on(port, |connection| {
+        BufReader::new(connection).lines().count();
+    });
+    let began = Instant::now();
+    hub.run_failing(&["serve", "fake"]);
+    assert!(log(&hub, "fake").contains(&format!("Cannot use port {port}")), "{}", log(&hub, "fake"));
+    assert!(began.elapsed() < Duration::from_secs(40), "it went on trying for {:?}", began.elapsed());
+}
+
+/// On a busy computer the app's own server can take seconds to say that it is there. It is given
+/// as long as it has for what it is asked, and never called another program.
+fn a_server_slow_to_answer_is_still_the_apps_own() {
+    let hub = TestHub::new("a_server_slow_to_answer_is_still_the_apps_own");
+    let port = hub.add_app("fake");
+    let _slow = Program::on(port, |connection| {
+        let mut lines = BufReader::new(connection.try_clone().expect("a second handle")).lines().map_while(Result::ok);
+        // The token, then what is asked.
+        lines.next();
+        for line in lines {
+            let asked: Value = serde_json::from_str(&line).expect("the hub speaks JSON");
+            let result = match asked["method"].as_str().unwrap_or_default() {
+                "hub/status" => {
+                    thread::sleep(Duration::from_millis(4500));
+                    json!({ "app": "fake", "engine": { "state": "ready" } })
+                }
+                "initialize" => json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": { "name": "slow-engine", "version": "1.0" } }),
+                "tools/list" => json!({ "tools": [{ "name": "echo" }] }),
+                "hub/closeLibrary" => json!({ "ok": true }),
+                _ => continue,
+            };
+            let _ = writeln!(&connection, "{}", json!({ "jsonrpc": "2.0", "id": asked["id"], "result": result }));
+        }
+    });
+    thread::scope(|scope| {
+        for (command, done) in [("check", "slow-engine 1.0"), ("close-library", "fake: library closed")] {
+            let hub = &hub;
+            scope.spawn(move || {
+                let said = hub.run(&[command, "fake"]);
+                assert!(said.contains(done), "`crafthub {command} fake`: {said}");
+            });
+        }
+    });
+}
+
+/// Asking a server's status isn't using it, however long whoever asked stays connected: on a busy
+/// computer the server may hear only seconds later that they have left. A session on the same
+/// connection is.
+fn a_status_question_left_open_does_not_keep_an_unused_server() {
+    let hub = TestHub::new("a_status_question_left_open_does_not_keep_an_unused_server");
+    let port = hub.add_app("fake");
+    // 1.2 seconds instead of 10 minutes.
+    hub.stop_idle_engines_after(0.02);
+    // This session keeps the server until the two connections are made, however long that takes.
+    let mut first = hub.connect("fake");
+    first.initialize("client-first");
+    let ask = |port: u16| {
+        let mut asking = hub.hub_connection(port).expect("the server takes connections");
+        asking.send(&json!({ "jsonrpc": "2.0", "id": "status", "method": "hub/status" }));
+        assert_eq!(asking.answer(&json!("status")).expect("the server answers")["result"]["app"], "fake");
+        asking
+    };
+    let mut session = ask(port);
+    session.send(&initialize_request(json!(1), "client-a"));
+    assert!(session.answer(&json!(1)).expect("the server answers").get("result").is_some());
+    let _asking = ask(port);
+    drop(first);
+    hub.wait_for_server(port, "the first session to leave", |status| status["sessionNames"] == json!(["client-a 1.0"]));
+    thread::sleep(Duration::from_secs(3));
+    assert!(port_in_use(port), "a session is connected: {}", log(&hub, "fake"));
+
+    drop(session);
+    wait_for("the unused server to stop", || (!port_in_use(port)).then_some(()));
+    assert!(log(&hub, "fake").contains("Nothing has used this server for 1 second: it stops."), "{}", log(&hub, "fake"));
+}
+
+/// What the server has answered reaches who asked, even when nothing else keeps it: it doesn't stop
+/// with an answer still to be written.
+fn an_unused_server_writes_what_it_has_answered_before_it_stops() {
+    let hub = TestHub::new("an_unused_server_writes_what_it_has_answered_before_it_stops");
+    let port = hub.add_app("fake");
+    // 1.2 seconds instead of 10 minutes.
+    hub.stop_idle_engines_after(0.02);
+    let mut session = hub.connect("fake");
+    session.initialize("client-a");
+    // Far more than a connection holds by itself, as an answer repeats its request's id: until who
+    // asked reads, most of it waits in the server.
+    let mut asking = hub.hub_connection(port).expect("the server takes connections");
+    let ids: Vec<Value> = (0..24).map(|n| json!(format!("{n} {}", "x".repeat(1 << 20)))).collect();
+    for id in &ids {
+        asking.send(&json!({ "jsonrpc": "2.0", "id": id, "method": "hub/status" }));
+    }
+    drop(session);
+    thread::sleep(Duration::from_secs(3));
+    let answered = ids.iter().take_while(|id| asking.answer(id).is_some_and(|answer| answer["result"]["app"] == "fake")).count();
+    assert_eq!(answered, ids.len(), "the server stopped with answers still to write: {}", log(&hub, "fake"));
+    wait_for("the unused server to stop", || (!port_in_use(port)).then_some(()));
+}
+
+/// What a server had answered when it was told to stop, by a restart or by a click in the panel,
+/// still arrives: a client that is reading it isn't cut off in the middle.
+fn a_server_told_to_stop_is_heard_out() {
+    let hub = TestHub::new("a_server_told_to_stop_is_heard_out");
+    let port = hub.add_app("fake");
+    let mut other = hub.connect("fake");
+    other.initialize("client-b");
+    let mut asking = hub.hub_connection(port).expect("the server takes connections");
+    asking.send(&initialize_request(json!("start"), "client-a"));
+    asking.answer(&json!("start")).expect("the server answers");
+    // As above: most of it waits in the server until who asked reads.
+    let ids: Vec<Value> = (0..24).map(|n| json!(format!("{n} {}", "x".repeat(1 << 20)))).collect();
+    for id in &ids {
+        asking.send(&json!({ "jsonrpc": "2.0", "id": id, "method": "hub/status" }));
+    }
+    // Every session hears this: by then the server has answered what was asked before it.
+    let announce = json!({ "name": "announce", "arguments": { "text": "all answered" } });
+    asking.send(&json!({ "jsonrpc": "2.0", "id": "last", "method": "tools/call", "params": announce }));
+    other.expect("the announcement", |message| message["method"] == "notifications/message");
+    let mut stopping = hub.hub_connection(port).expect("the server takes connections");
+    stopping.send(&json!({ "jsonrpc": "2.0", "id": "stop", "method": "hub/shutdown" }));
+    assert_eq!(stopping.answer(&json!("stop")).expect("the server answers")["result"]["stopping"], true);
+    drop(stopping);
+    thread::sleep(Duration::from_millis(600));
+    let said = asking.rest().unwrap_or_else(|whole| panic!("cut off after {whole} messages: {}", log(&hub, "fake")));
+    let answered: Vec<&Value> = said.iter().filter(|message| message["result"]["app"] == "fake").map(|answer| &answer["id"]).collect();
+    assert_eq!(answered, ids.iter().collect::<Vec<_>>());
+    drop(asking);
+    wait_for("the server to stop", || (!port_in_use(port)).then_some(()));
 }
 
 // ------------------------------------------------------------ sessions that misbehave
@@ -545,8 +746,9 @@ fn a_hello_past_the_limit_is_refused_even_with_the_right_token() {
     assert_eq!(content(&a.tool("echo", json!({ "text": "unharmed" })))["text"], "unharmed");
 }
 
-/// A connection that never presents the token (a program that connects and waits) is refused
-/// after a few seconds, so it doesn't hold the server's resources for good.
+/// A connection that never presents the token (a program that connects and waits, or that sends a
+/// byte now and then) is refused after a few seconds, so it doesn't hold the server's resources for
+/// good.
 fn a_connection_that_never_shows_the_token_is_let_go() {
     let hub = TestHub::new("a_connection_that_never_shows_the_token_is_let_go");
     let port = hub.add_app("fake");
@@ -555,11 +757,24 @@ fn a_connection_that_never_shows_the_token_is_let_go() {
     let server = hub.status(port).expect("the server answers")["pid"].clone();
 
     let mut silent = Wire::open(port);
+    let mut trickling = Wire::open(port);
     let opened = Instant::now();
+    let mut writer = trickling.stream.try_clone().unwrap();
+    let trickle = thread::spawn(move || {
+        while opened.elapsed() < DEADLINE && writer.write_all(b"x").is_ok() {
+            thread::sleep(Duration::from_millis(500));
+        }
+    });
     assert_eq!(silent.read(), Some(json!({ "hub": "denied" })));
     assert_eq!(silent.read(), None);
+    // The refusal, unless a reset for the last byte arrived first.
+    if let Some(said) = trickling.read() {
+        assert_eq!(said, json!({ "hub": "denied" }));
+        assert_eq!(trickling.read(), None);
+    }
     // 5 seconds, with room for a slow machine.
     assert!(opened.elapsed() < Duration::from_secs(20), "let go after {:?}", opened.elapsed());
+    trickle.join().expect("the writer ends");
 
     assert_eq!(hub.status(port).expect("the server answers")["pid"], server);
     assert_eq!(content(&a.tool("echo", json!({ "text": "unharmed" })))["text"], "unharmed");
@@ -616,7 +831,7 @@ fn the_doctor_names_another_program_on_the_port_and_a_free_one() {
         Err(RecvTimeoutError::Timeout) => panic!("`crafthub doctor` was still waiting for the program on port {port} after 60 seconds"),
         Err(RecvTimeoutError::Disconnected) => panic!("`crafthub doctor` failed"),
     };
-    assert!(report.contains(&format!("[XX]  Port {port}  used by another program")), "{report}");
+    assert!(report.contains(&format!("[XX]  Port {port}  used by a program that does not answer")), "{report}");
     // The command that moves it, with a port that is free.
     let suggested = report
         .split("crafthub port fake ")

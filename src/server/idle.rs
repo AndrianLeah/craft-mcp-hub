@@ -72,16 +72,20 @@ pub(super) enum Idle {
 
 /// Whether to stop the engine: only a ready one, after `limit` (the one for the sessions connected,
 /// see [`IdleLimits`]; `None`: never) with no request in flight (a session's to the engine, or the
-/// engine's waiting on a session's answer) and no restart under way. One that is starting, failing
-/// or already stopped is left to the engine loop.
-pub(super) fn idle_decision(limit: Option<Duration>, state: EngineState, in_flight: usize, switching: bool, quiet: Duration) -> Idle {
+/// engine's waiting on a session's answer). One that is starting, or being started again, failing or
+/// already stopped is left to the engine loop.
+pub(super) fn idle_decision(limit: Option<Duration>, state: EngineState, in_flight: usize, quiet: Duration) -> Idle {
     if in_flight > 0 {
         return Idle::InUse;
     }
     let Some(limit) = limit else { return Idle::InUse };
-    if state != EngineState::Ready || switching {
+    if state != EngineState::Ready {
         return Idle::NotYet(limit);
     }
+    due(limit, quiet)
+}
+
+fn due(limit: Duration, quiet: Duration) -> Idle {
     match limit.checked_sub(quiet) {
         Some(left) if !left.is_zero() => Idle::NotYet(left),
         _ => Idle::Stop,
@@ -98,10 +102,7 @@ pub(super) fn retire_decision(limit: Duration, starting: bool, sessions: usize, 
     if starting {
         return Idle::NotYet(limit);
     }
-    match limit.checked_sub(quiet) {
-        Some(left) if !left.is_zero() => Idle::NotYet(left),
-        _ => Idle::Stop,
-    }
+    due(limit, quiet)
 }
 
 /// How often the idle watcher looks while it has nothing better to go by: a tenth of the limit,
@@ -146,23 +147,23 @@ mod tests {
 
     #[test]
     fn a_ready_engine_nobody_used_for_the_limit_is_stopped() {
-        assert_eq!(idle_decision(LIMIT, EngineState::Ready, 0, false, quiet_for(600)), Idle::Stop);
-        assert_eq!(idle_decision(LIMIT, EngineState::Ready, 0, false, quiet_for(4000)), Idle::Stop);
+        assert_eq!(idle_decision(LIMIT, EngineState::Ready, 0, quiet_for(600)), Idle::Stop);
+        assert_eq!(idle_decision(LIMIT, EngineState::Ready, 0, quiet_for(4000)), Idle::Stop);
     }
 
     #[test]
     fn a_quiet_engine_is_left_running_until_the_limit() {
-        assert_eq!(idle_decision(LIMIT, EngineState::Ready, 0, false, quiet_for(0)), Idle::NotYet(TEN_MINUTES));
-        assert_eq!(idle_decision(LIMIT, EngineState::Ready, 0, false, quiet_for(599)), Idle::NotYet(quiet_for(1)));
+        assert_eq!(idle_decision(LIMIT, EngineState::Ready, 0, quiet_for(0)), Idle::NotYet(TEN_MINUTES));
+        assert_eq!(idle_decision(LIMIT, EngineState::Ready, 0, quiet_for(599)), Idle::NotYet(quiet_for(1)));
     }
 
     #[test]
     fn a_request_in_flight_or_no_limit_keeps_it_running() {
         // A long request, or one of the engine's waiting on a session's answer (a question to the
         // person, say), which counts the same.
-        assert_eq!(idle_decision(LIMIT, EngineState::Ready, 1, false, quiet_for(4000)), Idle::InUse);
+        assert_eq!(idle_decision(LIMIT, EngineState::Ready, 1, quiet_for(4000)), Idle::InUse);
         // Set to never.
-        assert_eq!(idle_decision(None, EngineState::Ready, 0, false, quiet_for(4000)), Idle::InUse);
+        assert_eq!(idle_decision(None, EngineState::Ready, 0, quiet_for(4000)), Idle::InUse);
     }
 
     #[test]
@@ -173,17 +174,15 @@ mod tests {
         assert!(!IdleLimits { alone: None, quiet: None }.any());
         // 20 minutes without a request stop an engine nobody is connected to, not one whose
         // sessions are still connected.
-        assert_eq!(idle_decision(limits.alone, EngineState::Ready, 0, false, quiet_for(1200)), Idle::Stop);
-        assert_eq!(idle_decision(limits.quiet, EngineState::Ready, 0, false, quiet_for(1200)), Idle::NotYet(quiet_for(600)));
+        assert_eq!(idle_decision(limits.alone, EngineState::Ready, 0, quiet_for(1200)), Idle::Stop);
+        assert_eq!(idle_decision(limits.quiet, EngineState::Ready, 0, quiet_for(1200)), Idle::NotYet(quiet_for(600)));
     }
 
     #[test]
     fn only_a_ready_engine_is_stopped() {
         for state in [EngineState::Starting, EngineState::Failed, EngineState::Idle, EngineState::Stopped] {
-            assert_eq!(idle_decision(LIMIT, state, 0, false, quiet_for(4000)), Idle::NotYet(TEN_MINUTES), "{state:?}");
+            assert_eq!(idle_decision(LIMIT, state, 0, quiet_for(4000)), Idle::NotYet(TEN_MINUTES), "{state:?}");
         }
-        // Nor one a library change or an update is restarting.
-        assert_eq!(idle_decision(LIMIT, EngineState::Ready, 0, true, quiet_for(4000)), Idle::NotYet(TEN_MINUTES));
     }
 
     #[test]

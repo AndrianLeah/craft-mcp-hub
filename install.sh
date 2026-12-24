@@ -3,14 +3,22 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/AndrianLeah/craft-mcp-hub/main/install.sh | sh
 #
-# The programs go to ~/.local/bin (set CRAFTHUB_INSTALL_DIR for another folder). On macOS the control
-# panel is also installed as the app "Craft MCP Hub" in /Applications (or ~/Applications), where
-# Launchpad and Spotlight find it, and the programs in that folder point into it. On Linux it gets an
-# entry in the desktop's app menu, with its icon, in ~/.local/share.
+# The programs go to ~/.local/bin (set CRAFTHUB_INSTALL_DIR for another folder, which an update finds
+# by itself). On macOS the control panel is also installed as the app "Craft MCP Hub" in /Applications
+# (or ~/Applications), where Launchpad and Spotlight find it, and the programs in that folder point
+# into it. On Linux it gets an entry in the desktop's app menu, with its icon, in ~/.local/share.
 set -eu
 
 REPO="AndrianLeah/craft-mcp-hub"
-BIN_DIR="${CRAFTHUB_INSTALL_DIR:-$HOME/.local/bin}"
+HUB_DIR="${CRAFTHUB_HOME:-$HOME/.crafthub}"
+
+# An update goes where the programs are: a folder of one's choice was noted as they were put there.
+BIN_DIR="${CRAFTHUB_INSTALL_DIR:-}"
+if [ -z "$BIN_DIR" ] && [ -f "$HUB_DIR/install-dir" ]; then
+  BIN_DIR=$(cat "$HUB_DIR/install-dir")
+  [ -d "$BIN_DIR" ] || BIN_DIR=
+fi
+BIN_DIR="${BIN_DIR:-$HOME/.local/bin}"
 
 case "$(uname -s)" in
   Darwin) os=macos ;;
@@ -22,11 +30,15 @@ case "$(uname -m)" in
   arm64 | aarch64) arch=aarch64 ;;
   *) echo "Unsupported processor: $(uname -m). Build from source: https://github.com/$REPO#build-from-source" >&2; exit 1 ;;
 esac
+# On Apple silicon, a terminal opened with Rosetta says x86_64 too.
+if [ "$os" = macos ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null)" = 1 ]; then
+  arch=aarch64
+fi
 
 asset="crafthub-$os-$arch.tar.gz"
 base="https://github.com/$REPO/releases/latest/download"
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'rm -rf "$tmp" "$BIN_DIR/.crafthub.new" "$BIN_DIR/.crafthub-panel.new"' EXIT
 
 echo "Downloading $asset..."
 for file in "$asset" "$asset.sha256"; do
@@ -58,13 +70,28 @@ if [ -x "$BIN_DIR/crafthub" ]; then
   updating=yes
 fi
 mkdir -p "$BIN_DIR"
+# In full: it may have been given from this folder (not from one in CDPATH, where cd looks first).
+BIN_DIR=$(CDPATH='' cd -- "$BIN_DIR" >/dev/null && pwd)
+# Copied beside the ones there first: a full disk stops it here, with those still in place.
 for bin in crafthub crafthub-panel; do
   if [ -f "$tmp/$bin" ]; then
-    # Removed first: on macOS it may be a link into the app, which must not be written through.
-    rm -f "$BIN_DIR/$bin"
-    install -m 755 "$tmp/$bin" "$BIN_DIR/$bin"
+    install -m 755 "$tmp/$bin" "$BIN_DIR/.$bin.new"
   fi
 done
+for bin in crafthub crafthub-panel; do
+  if [ -f "$BIN_DIR/.$bin.new" ]; then
+    # On macOS the one there may be a link into the app: this replaces the link, and doesn't write
+    # through it.
+    mv -f "$BIN_DIR/.$bin.new" "$BIN_DIR/$bin"
+  fi
+done
+
+# The next update and uninstalling look for the programs in the usual folder: another one is noted.
+if [ -n "${CRAFTHUB_INSTALL_DIR:-}" ]; then
+  # As the hub makes it: for this user only.
+  (umask 077 && mkdir -p "$HUB_DIR")
+  printf '%s\n' "$BIN_DIR" > "$HUB_DIR/install-dir"
+fi
 
 app=no
 if [ "$os" = macos ]; then

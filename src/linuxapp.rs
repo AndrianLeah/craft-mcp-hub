@@ -7,8 +7,7 @@
 //! takes the same name as its app id (Wayland) and class (X11): that is how the desktop knows the
 //! window belongs to the entry, and shows the entry's icon for it.
 
-use crate::macapp::APP_NAME;
-use crate::{paths, proc};
+use crate::{files, paths, proc, APP_NAME};
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -109,15 +108,7 @@ StartupWMClass={APP_ID}
 
 /// Writes a file in one step, since the desktop may read it at any moment.
 fn write(file: &Path, content: &[u8]) -> Result<(), String> {
-    let dir = file.parent().unwrap_or(Path::new("."));
-    fs::create_dir_all(dir).map_err(|e| format!("could not create {}: {e}", dir.display()))?;
-    let name = file.file_name().unwrap_or_default().to_string_lossy();
-    let temporary = dir.join(format!(".{name}.new-{}", std::process::id()));
-    let written = fs::write(&temporary, content).and_then(|()| fs::rename(&temporary, file));
-    if written.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    written.map_err(|e| format!("could not write {}: {e}", file.display()))
+    files::write_shared(file, content).map_err(|e| format!("could not write {}: {e}", file.display()))
 }
 
 /// Tells the desktop about the icons now. A theme folder whose date changes is looked at again. An
@@ -169,12 +160,12 @@ pub fn installed_files() -> Vec<PathBuf> {
 }
 
 /// Takes the entry out of the app menu, with its icons. It carries on past a file that can't be
-/// deleted, and says which (the last one, if there are several).
-pub fn uninstall() -> Result<(), String> {
+/// deleted, and says which and why (the last one, if there are several).
+pub fn uninstall() -> Result<(), (PathBuf, String)> {
     let mut outcome = Ok(());
     for file in installed_files() {
         if let Err(e) = fs::remove_file(&file) {
-            outcome = Err(format!("could not delete {}: {e}", file.display()));
+            outcome = Err((file, e.to_string()));
         }
     }
     refresh_icons(&paths::local_data_dir());

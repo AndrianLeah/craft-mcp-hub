@@ -13,48 +13,69 @@ pub fn apps_in(folders: &[String]) -> Vec<String> {
 /// Sets the folders the hub also looks in for apps (portable apps, apps installed somewhere
 /// unusual), kept as full paths. A folder that isn't there any more can stay or go, but a new one
 /// must be there. Returns the names of the apps found in them.
-pub fn set_app_folders(folders: &[String]) -> Result<Vec<String>, String> {
-    Config::load().writable()?;
+pub fn set_app_folders(folders: &[String]) -> Result<Vec<String>, ActionError> {
+    config::ensure_writable()?;
     let saved = Config::load().app_folders;
     let mut kept: Vec<String> = Vec::new();
     for folder in folders {
-        let full = if saved.iter().any(|old| old == folder) { folder.clone() } else { absolute(folder) };
-        if !saved.iter().any(|old| paths::same_path(old, &full)) && !Path::new(&full).is_dir() {
-            return Err(format!("There is no folder at {full}."));
+        let full = if saved.contains(folder) { folder.clone() } else { paths::full(folder) };
+        if !holds(&saved, &full) {
+            must_be_there(&full)?;
         }
-        if !kept.iter().any(|other| paths::same_path(other, &full)) {
+        if !holds(&kept, &full) {
             kept.push(full);
         }
     }
-    {
-        let _lock = config::lock()?;
-        let mut config = Config::load();
-        config.app_folders = kept.clone();
-        config.save()?;
-    }
-    discover::forget_all();
+    change_app_folders(|folders| {
+        folders.clone_from(&kept);
+        Ok(())
+    })?;
     Ok(apps_in(&kept))
 }
 
-/// Adds a folder the hub also looks in for apps. Returns the names of the apps found in it.
-pub fn add_app_folder(folder: &str) -> Result<Vec<String>, String> {
-    let full = absolute(folder);
-    if !Path::new(&full).is_dir() {
-        return Err(format!("There is no folder at {full}."));
+/// Whether a folder is one of these, however it is written.
+fn holds(folders: &[String], folder: &str) -> bool {
+    folders.iter().any(|other| paths::same_path(other, folder))
+}
+
+fn must_be_there(folder: &str) -> Result<(), Problem> {
+    if Path::new(folder).is_dir() {
+        Ok(())
+    } else {
+        Err(Problem::NoFolder(folder.to_string()))
     }
-    let mut folders = Config::load().app_folders;
-    folders.push(full.clone());
-    set_app_folders(&folders)?;
+}
+
+/// Changes the folders the hub also looks in for apps, from the ones it looks in now. `change`
+/// doesn't look at the disk: a folder on a drive that doesn't answer would keep the settings locked.
+fn change_app_folders(change: impl FnOnce(&mut Vec<String>) -> Result<(), ActionError>) -> Result<(), ActionError> {
+    config::update_or(|config| change(&mut config.app_folders))?;
+    discover::forget_all();
+    Ok(())
+}
+
+/// Adds a folder the hub also looks in for apps. Returns the names of the apps found in it.
+pub fn add_app_folder(folder: &str) -> Result<Vec<String>, ActionError> {
+    let full = paths::full(folder);
+    must_be_there(&full)?;
+    change_app_folders(|folders| {
+        if !holds(folders, &full) {
+            folders.push(full.clone());
+        }
+        Ok(())
+    })?;
     Ok(apps_in(&[full]))
 }
 
 /// Stops looking for apps in a folder, as written or as a full path.
-pub fn remove_app_folder(folder: &str) -> Result<(), String> {
-    let full = absolute(folder);
-    let folders = Config::load().app_folders;
-    let kept: Vec<String> = folders.iter().filter(|saved| !paths::same_path(saved, folder) && !paths::same_path(saved, &full)).cloned().collect();
-    if kept.len() == folders.len() {
-        return Err(format!("The hub doesn't look for apps in {folder}: `crafthub app-folders` lists the folders it looks in."));
-    }
-    set_app_folders(&kept).map(|_| ())
+pub fn remove_app_folder(folder: &str) -> Result<(), ActionError> {
+    let full = paths::full(folder);
+    change_app_folders(|folders| {
+        let before = folders.len();
+        folders.retain(|saved| !paths::same_path(saved, folder) && !paths::same_path(saved, &full));
+        if folders.len() == before {
+            return Err(Problem::NotLookedIn(folder.to_string()).into());
+        }
+        Ok(())
+    })
 }
