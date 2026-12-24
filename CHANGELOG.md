@@ -1,6 +1,15 @@
 # Changelog
 
-## Unreleased
+## 1.3.0
+
+The octopus of the icon comes to life in the control panel, and the hub knows how to start four more apps.
+
+**When you update:**
+
+- Close the control panel and open it again: one left open keeps the old look.
+- The servers that are running stay on the old version until they're restarted, and the panel asks for it. Nothing changes in them for the apps you already have, so it can wait until your chats are done: save what they have open, then run `crafthub restart all`.
+
+**What's new:**
 
 - **The control panel has a new look, with the octopus of the icon in it.** It comes out of the water under the band, and each chat is one of its arms, from the assistant that opened it to the app it uses: thick, with suckers, while it works, thin when it's idle, dashed when the app has a problem. The arms move while their chats work, reach out for a new one, and go back into the water when it's closed; the octopus looks at the pointer, or at what needs you, and sleeps when nobody uses the apps. If your system is set to show fewer animations, nothing moves. The band is night green in the dark theme, and the news of a version is at the foot of the window, out of the arms' way.
 - **Four more apps: StencilCraft, NoteCraft, LoopCraft and BoxCraft.** The ArtCraft launcher lists them now, and the hub knows how to start each: NoteCraft couldn't be added, because its tool doesn't say in its help that it works with assistants, LoopCraft and BoxCraft didn't start, because they want to be given folders, and StencilCraft couldn't work with its window open. They were added from what their tools say of themselves, and not tried with the real apps yet; LoopCraft and BoxCraft have only test versions so far. An assistant can look at BoxCraft's virtual machines, not change them.
