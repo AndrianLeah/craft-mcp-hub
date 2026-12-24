@@ -1,4 +1,4 @@
-"""Makes the mockup of the control panel's next look, panel.figcraft, from nothing.
+"""Makes the design of the control panel, panel.figcraft, from nothing.
 
     python docs/mockups/panel.py <work folder>
 
@@ -8,10 +8,10 @@ panel's own (src/bin/crafthub-panel: theme.rs, band.rs, overview.rs, model.rs, d
 
 What is drawn here is only what egui draws: flat shapes, lines, text, pictures, and bands of small
 triangles for what narrows (the arms) or has a wavy edge (the band). `Arm`, `water` and `Map` are the
-measures to bring into the panel's code.
-Pages: Foundations, Components, Versions (the shapes to choose from), Screens and States. It also makes
-panel-motion.html, the first version moving, from panel-motion.template, and a picture of each of the last
-three pages.
+measures the panel's own arms.rs, water.rs and octopus.rs follow.
+Pages: Foundations, Components, Screens and States. It also makes panel-motion.html, the overview moving,
+from panel-motion.template, and a picture of each of the last two
+pages, which aren't kept.
 """
 
 import base64
@@ -431,13 +431,11 @@ def components(k, page):
 
 
 class Panel:
-    """The window at a size, in a theme, with one of the versions of its map:
-    "water": the octopus at the water line, its arms down to the assistants and the apps;
-    "sea": the same, with the map in the landing's dark sea in both themes;
-    "porthole": the octopus in the middle of the map, where the hub's icon is today."""
+    """The window at a size and in a theme: the octopus at the water line, its arms down to the
+    assistants and the apps."""
 
-    def __init__(self, k, c, parent, name, x, y, scene="main", dark=False, size=(1000, 804), version="water", tab="Overview", focus=None):
-        self.k, self.c, self.scene, self.dark, self.version, self.tab, self.focus = k, c, SCENES[scene], dark, version, tab, focus
+    def __init__(self, k, c, parent, name, x, y, scene="main", dark=False, size=(1000, 804), tab="Overview", focus=None):
+        self.k, self.c, self.scene, self.dark, self.tab, self.focus = k, c, SCENES[scene], dark, tab, focus
         self.w, self.h = size
         inner = self.w - 58 if self.w >= 560 else self.w - 42
         self.room = "Wide" if inner >= 1150 else "Normal" if inner >= 850 else "Narrow" if inner >= 560 else "Small"
@@ -474,20 +472,18 @@ class Panel:
             self.head = 96
             if self.room == "Small":
                 self.hub = self.w - 92
-        elif self.version == "porthole" or self.tab == "Details":
+        elif self.tab == "Details":
             self.level = 148
         elif self.low:
             self.level, self.head = 180, 76
         else:
             self.level, self.head = 208, 112
-        if self.version == "porthole":
-            self.head = None
 
     # ------------------------------------------------ the band
 
     def band(self):
         k, w, level = self.k, self.w, self.level
-        under = not self.starting and self.tab == "Overview" and self.version != "porthole" and self.room != "Small"  # the arms go under here
+        under = not self.starting and self.tab == "Overview" and self.room != "Small"  # the arms go under here
         calm = self.hub if self.head or under else None
         edge = [(x, water(x, level, calm)) for x in range(0, w + 1, 6)] + [(w, water(w, level, calm))]
         k.node("vector", self.root, "Sky", extra={"path": closed([(0, 0), (w, 0), *edge[::-1]])}, fill="sky")
@@ -509,12 +505,10 @@ class Panel:
                     y = water(x, level, calm) + 9 + row * 8
                     foam.append(f"M{x:.1f} {y:.1f} q{long / 2:.1f} 2.6 {long:.1f} 0")
                 x += long + 40 + r.random() * 60
-        foam = k.node("vector", self.root, "Foam", extra={"path": " ".join(foam)}, fill="none", stroke="foam", strokeWeight=1.6, strokeCap="round")
-        if self.version == "sea":
-            k.mode(foam, "Colour", DARK)
+        k.node("vector", self.root, "Foam", extra={"path": " ".join(foam)}, fill="none", stroke="foam", strokeWeight=1.6, strokeCap="round")
         if under and self.scene["apps"]:
             rings = " ".join(f"M{self.hub - a:.1f} {level + y:.1f} Q{self.hub:.1f} {level + y + d:.1f} {self.hub + a:.1f} {level + y:.1f}" for a, y, d in ((self.trunk + 12, 1.5, 9), (self.trunk + 26, 4, 15)))
-            self.still.append(k.node("vector", self.root, "Rings", extra={"path": rings}, fill="none", stroke="window" if self.version != "sea" else INK, strokeWeight=1.8, strokeCap="round"))
+            self.still.append(k.node("vector", self.root, "Rings", extra={"path": rings}, fill="none", stroke="window", strokeWeight=1.8, strokeCap="round"))
             self.rings = rings
         side = self.side
         k.picture(self.root, ROOT / "assets/icons/linux/hicolor/64x64/apps/craft-mcp-hub.png", 30, 30, "Icon", x=0, y=0)
@@ -685,15 +679,9 @@ class Panel:
         gap = 10 if len(assistants) > 4 else 18
         cards_top = y + 22
         tall = max(len(apps) * 68 - 8, len(assistants) * (62 + gap) - gap + 40, 262)
-        if self.version == "sea":
-            ground = k.frame(self.root, "Sea", self.w, cards_top + tall + 28, fill=INK, clip=True)
-            k.mode(ground, "Colour", DARK)
         self.caption("ASSISTANTS", side, y, ground)
         self.caption("APPS IN USE", self.apps_at, y, ground)
-        first = cards_top
-        if self.version == "porthole":
-            first += (tall - (len(assistants) * (62 + gap) - gap + 40)) / 2
-        lines = {ident: first + i * (62 + gap) for i, (ident, _) in enumerate(assistants)}
+        lines = {ident: cards_top + i * (62 + gap) for i, (ident, _) in enumerate(assistants)}
         near = {one for one in self.focus and [self.focus] or []}
         dim = lambda who: bool(near) and who not in near  # noqa: E731
         for ident, line in assistants:
@@ -702,7 +690,7 @@ class Panel:
             self.painted(node, "Dot", f"assistant/{ident}")
             if self.room == "Narrow":
                 k.set(R(k.do("node.find", {"root": node, "name": "Name", "type": "text", "limit": 1})["$ref"], "ids/0"), fontSize=14)
-        k.text(ground, "+ Add an assistant", "Line", "jade-text", x=side + 6, y=round(first + len(assistants) * (62 + gap) - gap + 9))
+        k.text(ground, "+ Add an assistant", "Line", "jade-text", x=side + 6, y=round(cards_top + len(assistants) * (62 + gap) - gap + 9))
         if not apps:
             empty = k.row(ground, "Nothing in use", self.cards, tall - 40, x=self.apps_at, y=cards_top, mainAlign="center", crossAlign="center", fill="surface", cornerRadius=12)
             k.text(empty, "No chat is working in an app right now.", "Body", "muted")
@@ -713,9 +701,7 @@ class Panel:
         self.still.append(k.frame(ground, "Arms", self.w, self.h, clip=False))
         self.arms(self.still[0], lines, cards_top, tall, dim)
         self.places = {ident: (side, round(y), self.lines, 62) for ident, y in lines.items()}
-        if self.version == "porthole":
-            self.porthole(ground, cards_top + tall / 2 - 14)
-        return cards_top + tall + (28 if self.version != "sea" else 54)
+        return cards_top + tall + 28
 
     def arms(self, parent, lines, cards_top, tall, dim):
         """One arm per chat, twice: from the octopus to the assistant that opened it, and to the app it
@@ -748,14 +734,8 @@ class Panel:
                     room = min(16, 44 / max(1, len(group) - 1))
                     end = (self.apps_at - 1, cards_top + i * 68 + 30 + (group.index(one) - (len(group) - 1) / 2) * room)
                 handle = min(74, reach * 0.26)
-                if self.version == "porthole":
-                    turn = math.radians(-14 + 66 * mid / max(at, wide * fit))
-                    cy = cards_top + tall / 2 - 14
-                    start = (self.hub + way * 56 * math.cos(turn), cy + 56 * math.sin(turn))
-                    lead = (start[0] + way * math.cos(turn) * reach * 0.2, start[1] + math.sin(turn) * reach * 0.2)
-                else:
-                    start = (self.hub + way * (trunk + 3 - mid), self.level - 10)
-                    lead = (start[0] - way * 2, start[1] + max(34, (end[1] - start[1]) * 0.72))
+                start = (self.hub + way * (trunk + 3 - mid), self.level - 10)
+                lead = (start[0] - way * 2, start[1] + max(34, (end[1] - start[1]) * 0.72))
                 late = (end[0] - way * handle, end[1] + 3)
                 points = bent(start, lead, late, end)
                 thin = 0.55 + 0.45 * fit if fit < 1 else 1
@@ -774,15 +754,7 @@ class Panel:
             if state == WORKING:
                 spots = arm.suckers(way)
                 if spots:
-                    k.node("vector", parent, "Suckers", extra={"path": discs(spots)}, fill="window" if self.version != "sea" else INK, opacity=see)
-
-    def porthole(self, parent, cy):
-        k, r, hw = self.k, 64, 112
-        hh, level = hw * 230 / 300, cy + 30
-        ring = [(self.hub + r * math.cos(a / 120 * math.tau), cy + r * math.sin(a / 120 * math.tau)) for a in range(120)]
-        k.node("ellipse", parent, "Sky", 2 * r, 2 * r, x=self.hub - r, y=cy - r, fill=JADE)
-        k.copy(self.c["octopus 112"][self.scene["look"]], parent, "Octopus", x=round(self.hub - hw * 0.47, 1), y=round(level - hh + 1.5, 1))
-        k.node("vector", parent, "Sea", extra={"path": closed([(x, max(y, water(x * 1.6, level) if abs(x - self.hub) > 40 else level + 1)) for x, y in ring])}, fill=INK)
+                    k.node("vector", parent, "Suckers", extra={"path": discs(spots)}, fill="window", opacity=see)
 
 
 # ---------------------------------------------------------------- the file
@@ -796,13 +768,13 @@ def contrast(a, b):
 
 
 def motion(k, screens):
-    """panel-motion.html: the first version, moving. The window without its arms is a picture; the page draws them as the panel would."""
+    """panel-motion.html: the overview, moving. The window without its arms is a picture; the page draws them as the panel would."""
     work, pictures = landing.WORK, []
     k.do("node.set", {"ids": [node for screen in screens for node in screen.still], "visible": False})
     k.run()
     for screen in screens:
         out = work / f"still-{'dark' if screen.dark else 'light'}.webp"
-        subprocess.run([landing.CLI, "export", "-o", str(out), "--page", "Versions", "--node", f"1 At the water line, {'dark' if screen.dark else 'light'}", "--scale", "2", str(k.file)], capture_output=True, timeout=60, check=True)
+        subprocess.run([landing.CLI, "export", "-o", str(out), "--page", "Screens", "--node", f"Overview, {'dark' if screen.dark else 'light'}", "--scale", "2", str(k.file)], capture_output=True, timeout=60, check=True)
         pictures.append("data:image/webp;base64," + base64.b64encode(out.read_bytes()).decode())
     one = screens[0]
     facts = {"arms": one.moving, "eye": one.eye, "rings": one.rings, "level": one.level, "places": one.places, "size": [one.w, one.h], "grounds": COLOURS["window"][:2], "pictures": pictures}
@@ -812,7 +784,7 @@ def motion(k, screens):
 
 
 def picture(file, page):
-    out = HERE / f"panel-{page.lower()}.webp"
+    out = HERE / f"panel-{page.lower()}.png"
     subprocess.run([landing.CLI, "render", "-o", str(out), "--page", page, str(file)], capture_output=True, timeout=60, check=True)
     return out.name
 
@@ -824,7 +796,7 @@ def main():
     k = Sketch()
     k.do("file.rename", {"name": "Craft MCP Hub panel"})
     k.do("page.rename", {"id": 1, "name": "Foundations"})
-    pages = {name: k.do("page.add", {"name": name}, f"page_{name}") for name in ("Components", "Versions", "Screens", "States")}
+    pages = {name: k.do("page.add", {"name": name}, f"page_{name}") for name in ("Components", "Screens", "States")}
     k.do("page.select", {"id": 1})
     tokens(k)
     foundations(k)
@@ -837,16 +809,10 @@ def main():
         k.text(pages[page], name, "Name", INK, name=f"Title: {name}", x=x, y=y - 30)
         return Panel(k, c, pages[page], name, x, y, **what)
     moves = []
-    k.do("page.select", {"id": pages["Versions"]})
-    k.node("rectangle", pages["Versions"], "Ground", 3160, 1748, x=-40, y=-60, fill="#FFFFFF")
-    for i, (name, version) in enumerate((("1 At the water line", "water"), ("2 At the water line, dark sea", "sea"), ("3 In the middle", "porthole"))):
-        both = [show("Versions", f"{name}, {mode}", i * 1040, j * 844, version=version, dark=bool(j)) for j, mode in enumerate(("light", "dark"))]
-        moves += both if version == "water" else []
-    k.run()
     k.do("page.select", {"id": pages["Screens"]})
     for i, dark in enumerate((False, True)):
         mode, y = "dark" if dark else "light", i * 860
-        show("Screens", f"Overview, {mode}", 0, y, dark=dark)
+        moves.append(show("Screens", f"Overview, {mode}", 0, y, dark=dark))
         show("Screens", f"Details, {mode}", 1040, y, dark=dark, tab="Details")
         show("Screens", f"Narrow, {mode}", 2080, y, dark=dark, size=(700, 804))
         show("Screens", f"Small, {mode}", 2820, y, dark=dark, size=(480, 804))
@@ -858,8 +824,7 @@ def main():
     k.do("page.select", {"id": pages["States"]})
     for i, (name, what) in enumerate((("Nothing in use: asleep", {"scene": "quiet"}), ("Every app in use", {"scene": "many"}), ("Claude Code pointed at", {"focus": CC}), ("The hub at work", {"scene": "working"}),
                                       ("Looking for the apps", {"scene": "looking"}), ("No apps yet", {"scene": "none"}), ("Apps found", {"scene": "found"}), ("A new version, and a note", {"scene": "news"}),
-                                      ("Nothing in use, dark", {"scene": "quiet", "dark": True}), ("Every app in use, dark", {"scene": "many", "dark": True}), ("Every app in use, dark sea", {"scene": "many", "version": "sea"}),
-                                      ("Apps found, dark", {"scene": "found", "dark": True}))):
+                                      ("Nothing in use, dark", {"scene": "quiet", "dark": True}), ("Every app in use, dark", {"scene": "many", "dark": True}), ("Apps found, dark", {"scene": "found", "dark": True}))):
         show("States", name, i % 4 * 1040, i // 4 * 860, **what)
     k.do("page.select", {"id": 1})
     k.run()
@@ -867,8 +832,8 @@ def main():
     print("wrote", HERE / "panel.figcraft", k.file.stat().st_size // 1024, "KB")
     file = k.file
     motion(k, moves)
-    with ThreadPoolExecutor(3) as pool:
-        print(*pool.map(lambda page: picture(file, page), ("Versions", "Screens", "States")))
+    with ThreadPoolExecutor(2) as pool:
+        print(*pool.map(lambda page: picture(file, page), ("Screens", "States")))
 
 
 if __name__ == "__main__":
