@@ -28,7 +28,7 @@ Craft MCP Hub connects the ArtCraft apps (PhotoCraft, VectorCraft, FigCraft, Wor
 >
 > **Your assistant:** Done: badge.svg is on your Desktop. Shall I make a version for print too?
 
-![The control panel: your assistants on the left, the apps they work in on the right, one line per chat](docs/panel.webp)
+![The control panel: an octopus at the water line, one of its arms for each chat, from the assistants on the left to the apps they work in on the right](docs/panel.webp)
 
 ## Is it for you?
 
@@ -82,7 +82,7 @@ Ask your assistant as you would ask a person, and name the app: *"In PhotoCraft,
 
 At the top it says what is happening in words, for example *"3 assistants are working in 4 apps"*, and what needs you, if anything.
 
-**Overview** shows who is using what. Your assistants are on the left, each in a colour of its own, and the apps they work in are on the right, with one line for each chat: thick while it works (a request under way or in the last two minutes), thin when it used the app recently (half an hour, or the `quiet_stop_minutes` you set), dashed when the app has a problem. Each app shows how busy it was in the last hour. An app with a problem is tinted, and its one button fixes it, for example **Restart** or **Add to Codex**. The apps nobody is using wait below, grouped by what they wait for, in alphabetical order: **Turn off** the ready ones you don't need, **Turn on** or **Add** the others.
+**Overview** shows who is using what. Your assistants are on the left, each in a colour of its own, and the apps they work in are on the right. The octopus between them is the hub, and each chat is one of its arms, on both sides: thick and moving while it works (a request under way or in the last two minutes), thin when it used the app recently (half an hour, or the `quiet_stop_minutes` you set), dashed when the app has a problem. When nobody uses the apps, the octopus sleeps; if your system is set to show fewer animations, nothing moves. Each app shows how busy it was in the last hour. An app with a problem is tinted, and its one button fixes it, for example **Restart** or **Add to Codex**. The apps nobody is using wait below, grouped by what they wait for, in alphabetical order: **Turn off** the ready ones you don't need, **Turn on** or **Add** the others.
 
 **+ Add an assistant** adds the apps to another assistant; click an assistant to take them out of it.
 

@@ -221,7 +221,7 @@ fn the_overview_fits_at_every_width() {
             // With room, the notice's links stay on its line, at the right.
             let title = panel.bounds(Role::Label, &tr!("Craft MCP Hub {version} is available", version = "0.7.0")).expect("the notice");
             let later = panel.bounds(Role::Link, &tr!("Later")).expect("Later");
-            assert!((later.y0 - title.y0).abs() < 6.0, "at {width}: Later at {later:?}, the notice at {title:?}");
+            assert!((later.y0 + later.y1 - title.y0 - title.y1).abs() < 3.0, "at {width}: Later at {later:?}, the notice at {title:?}");
         }
     }
 }
@@ -241,11 +241,8 @@ fn no_words_run_under_links_at_any_width_in_italian() {
 fn the_band_leaves_room_in_a_small_window() {
     for (width, height) in [(480.0, 320.0), (600.0, 360.0), (760.0, 400.0)] {
         let panel = Driver::new(Scene::Main, width, height);
-        // The update notice is the first thing under the band: its words start 28 points below it
-        // (20 of the body's margin, 8 of the notice's).
-        let notice = panel.bounds(Role::Label, &tr!("Craft MCP Hub {version} is available", version = "0.7.0")).expect("the update notice");
-        let band = notice.y0 - 28.0;
-        assert!(band < f64::from(height) / 2.0, "at {width}×{height} the band reaches {band:.0}");
+        let band = panel.panel.octopus.level;
+        assert!(band > 60.0 && band < height / 2.0, "at {width}×{height} the band reaches {band:.0}");
         for tab in [tr!("Overview"), tr!("Details")] {
             assert!(panel.names().contains(&tab), "at {width}×{height}: {tab}");
         }

@@ -66,10 +66,10 @@ pub enum Look {
     Raised,
     /// Uninstalling, once asked: solid red.
     Danger,
-    /// On the jade band: a shade deeper than it.
+    /// On the band: a shade apart from it.
     OnBand,
-    /// The band's main button: ink, as the icon's lines.
-    Ink,
+    /// The band's main button: ink by day, as the icon's lines, and jade by night.
+    Go,
 }
 
 impl Look {
@@ -87,10 +87,10 @@ impl Look {
             (Look::Raised, true) => (p.raised_hover, p.strong),
             (Look::Danger, false) => (p.red, p.window),
             (Look::Danger, true) => (p.red_hover, p.window),
-            (Look::OnBand, false) => (theme::BAND_SOFT, theme::INK),
-            (Look::OnBand, true) => (theme::BAND_SOFT_HOVER, theme::INK),
-            (Look::Ink, false) => (theme::INK, theme::IVORY),
-            (Look::Ink, true) => (Color32::from_rgb(0x22, 0x22, 0x24), theme::IVORY),
+            (Look::OnBand, false) => (p.sky_soft, p.on_sky),
+            (Look::OnBand, true) => (p.sky_soft_hover, p.on_sky),
+            (Look::Go, false) => (p.go, p.on_go),
+            (Look::Go, true) => (p.go_hover, p.on_go),
         }
     }
 }

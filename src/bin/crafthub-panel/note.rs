@@ -14,8 +14,9 @@ pub const NOTE_LASTS: Duration = Duration::from_secs(8);
 
 impl Panel {
     /// The note after an action, at the bottom for a few seconds; one about a problem stays until
-    /// the next, or until it is put away.
-    pub fn note(&mut self, ctx: &egui::Context, note: Option<&Note>) {
+    /// the next, or until it is put away. `foot` is the height of what is at the window's foot, for
+    /// it to float over.
+    pub fn note(&mut self, ctx: &egui::Context, note: Option<&Note>, foot: f32) {
         let Some(note) = note else { return };
         // It goes by itself, unless it is about a problem.
         let lasts = note.tone != Tone::Problem;
@@ -28,7 +29,8 @@ impl Panel {
         }
         // On one line when it fits; otherwise what happened over what to do, both after the mark.
         let (mut follow, mut close) = (false, false);
-        egui::Area::new(egui::Id::new("note")).order(egui::Order::Foreground).anchor(egui::Align2::CENTER_BOTTOM, vec2(0.0, -22.0)).show(ctx, |ui| {
+        let up = 10.0 + foot.max(12.0);
+        egui::Area::new(egui::Id::new("note")).order(egui::Order::Foreground).anchor(egui::Align2::CENTER_BOTTOM, vec2(0.0, -up)).show(ctx, |ui| {
             egui::Frame::new()
                 .fill(th().toast)
                 .corner_radius(21)
