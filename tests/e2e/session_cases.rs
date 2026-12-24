@@ -621,9 +621,8 @@ fn a_session_that_stops_reading_is_disconnected_and_the_others_carry_on() {
     let mut flooder = Wire::hello(&hub, port);
     let text = "x".repeat(16 * 1024);
     let mut sent = 0u64;
-    while !log(&hub, "fake").contains("stopped reading what it was sent") {
-        let status = hub.status(port).unwrap_or_default();
-        assert!(sent < 4096, "after {sent} announcements of 16 KB the session that doesn't read is still connected: {status}");
+    let given_up = || log(&hub, "fake").contains("stopped reading what it was sent");
+    while sent < 4096 && !given_up() {
         let first = sent + 1;
         for _ in 0..64 {
             sent += 1;
@@ -637,6 +636,8 @@ fn a_session_that_stops_reading_is_disconnected_and_the_others_carry_on() {
         }
     }
 
+    // (It says so once the session's own thread finds it, up to a second later.)
+    wait_for("the server to give up on the session that doesn't read", || given_up().then_some(()));
     // It was the one that doesn't read, and only that one.
     let said = log(&hub, "fake");
     let stalled_id = said

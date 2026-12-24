@@ -435,7 +435,7 @@ pub fn update_or<T, E: From<SettingsError>>(change: impl FnOnce(&mut Config) -> 
 }
 
 fn update_in<T, E: From<SettingsError>>(file: &Path, lock: &Path, change: impl FnOnce(&mut Config) -> Result<T, E>) -> Result<T, E> {
-    let _lock = lock::take(lock, Duration::from_secs(10))
+    let _lock = lock::take(lock, lock::TURN)
         .map_err(|e| SettingsError::NoLock { lock: lock.to_path_buf(), why: e.to_string() })?
         .ok_or_else(|| SettingsError::Busy { lock: lock.to_path_buf() })?;
     let mut config = Config::load_from(file);

@@ -8,6 +8,10 @@ use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
+/// How long a change to a file waits for the changes before it. Each takes a moment; on a computer
+/// with a busy disk, seconds, and several assistants may each make one at once.
+pub const TURN: Duration = Duration::from_secs(30);
+
 /// Held until it is dropped. The file stays: deleting it would let one program lock the deleted
 /// file while another locks a new one.
 #[derive(Debug)]
