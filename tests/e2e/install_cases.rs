@@ -159,13 +159,14 @@ fn an_update_goes_where_the_programs_were_put() {
          esac",
     );
     script(release.join("crafthub"), "if [ \"$1\" = --version ]; then echo 'crafthub 9.9'; fi");
-    // In front of the system's: nothing is asked of the network.
-    let path = std::env::join_paths(std::iter::once(stubs).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()))).unwrap();
+    // In front of the system's, so that nothing is asked of the network. The shell puts them there:
+    // the `sh` in the `bin` of Git for Windows starts by putting its own programs before all others.
+    let with_stubs = r#"PATH="$(CDPATH='' cd "$STUBS" && pwd):$PATH"; . "$1""#;
     let slashes = |path: &Path| arg(path).replace('\\', "/");
     let install = |dir: Option<&str>| {
         let mut sh = Command::new("sh");
-        sh.arg(slashes(&Path::new(env!("CARGO_MANIFEST_DIR")).join("install.sh"))).current_dir(&hub.user);
-        sh.env("PATH", &path).env("HOME", slashes(&hub.user)).env("CRAFTHUB_HOME", slashes(&hub.home)).env("RELEASE", slashes(&release));
+        sh.args(["-c", with_stubs, "sh", &slashes(&Path::new(env!("CARGO_MANIFEST_DIR")).join("install.sh"))]).current_dir(&hub.user);
+        sh.env("STUBS", slashes(&stubs)).env("HOME", slashes(&hub.user)).env("CRAFTHUB_HOME", slashes(&hub.home)).env("RELEASE", slashes(&release));
         sh.env_remove("CRAFTHUB_INSTALL_DIR").envs(dir.map(|dir| ("CRAFTHUB_INSTALL_DIR", dir)));
         // Where the shell of who has set it looks for a folder before the one it is in.
         sh.env("CDPATH", "elsewhere");
