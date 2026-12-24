@@ -65,10 +65,10 @@
   ],
   "panel": "Guarda chi lavora a cosa.",
   "panel_lead": "Il pannello di controllo mostra i tuoi assistenti, le app in cui lavorano e quello che ha bisogno di te.",
-  "panel_alt": "Il pannello di controllo: a sinistra gli assistenti, a destra le app in cui lavorano, e in mezzo una linea per ogni chat.",
+  "panel_alt": "Il pannello di controllo: a sinistra gli assistenti, a destra le app in cui lavorano, e in mezzo il polpo, con un braccio per ogni chat.",
   "points": [
-    ["I tuoi assistenti", "Ognuno ha il suo colore, con una linea per ogni chat."],
-    ["Le app in uso", "Una linea spessa sta lavorando adesso. Le barre dicono quanto ha lavorato ogni app nell’ultima ora."],
+    ["I tuoi assistenti", "Ognuno ha il suo colore, con un braccio per ogni chat."],
+    ["Le app in uso", "Un braccio grosso è al lavoro adesso. Le barre dicono quanto ha lavorato ogni app nell’ultima ora."],
     ["Cosa ha bisogno di te", "Ogni problema arriva con il pulsante che lo risolve."],
     ["Le altre app", "Pronte per quando servono a una chat, o spente finché non le accendi."]
   ],

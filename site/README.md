@@ -27,10 +27,10 @@ The page is in the languages of the control panel. When one is added to [`assets
 
 ## The pictures
 
-The design is [`docs/mockups/landing.figcraft`](../docs/mockups/landing.figcraft), made by [`landing.py`](../docs/mockups/landing.py), which takes the words from here. Two parts came after it and are only in the page: why a hub, and the three ways to work.
+The design is [`docs/mockups/landing.figcraft`](../docs/mockups/landing.figcraft), made by [`landing.py`](../docs/mockups/landing.py), which takes the words from here. Two parts came after it and are only in the page: why a hub, and the three ways to work. The panel's pictures are newer than the ones in it.
 
 - `sheet-*` are the design's sheets, 720 × 800: `landing.py <work folder> sheets`.
 - `card-*` are its social cards, 1280 × 640, from its page Screens.
-- `panel-*` are the panel's own pictures of its `readme` scene: `CRAFTHUB_PANEL_DEMO=readme`, with `CRAFTHUB_PANEL_SCREENSHOT`, `CRAFTHUB_PANEL_THEME`, `CRAFTHUB_LANG` and `CRAFTHUB_PANEL_SIZE=480x900` for the narrow ones ([how](../CONTRIBUTING.md#trying-a-change-without-touching-your-own-setup)).
+- `panel-*` are the panel's own pictures of its `readme` scene: `CRAFTHUB_PANEL_DEMO=readme`, with `CRAFTHUB_PANEL_SCREENSHOT`, `CRAFTHUB_PANEL_THEME`, `CRAFTHUB_LANG` and `CRAFTHUB_PANEL_SIZE=480x900` for the narrow ones ([how](../CONTRIBUTING.md#trying-a-change-without-touching-your-own-setup)). The numbers on them are placed in `style.css` (`.spot-1` to `.spot-4`): move them when the panel's rows move.
 - `head.webp` is the icon's octopus down to its eye, and `icon.webp`, `touch.png` and, for small sizes, `mark.svg` are the icon ([credits](../assets/icons/README.md)).
 - The type is Ubuntu, the panel's own, with only the letters of Western languages ([license](fonts/UFL.txt)).
