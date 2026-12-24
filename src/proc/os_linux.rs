@@ -1,5 +1,8 @@
-use super::Running;
+use super::{is_name_of, Running};
 use std::fs;
+
+/// How much of a program's name the system keeps, in bytes (`TASK_COMM_LEN`, less its end).
+const NAME_KEPT: usize = 15;
 
 /// The fields of `/proc/<pid>/stat` after the program's name, which may hold spaces and
 /// brackets of its own: the state is the first.
@@ -13,10 +16,18 @@ fn ended(fields: &[String]) -> bool {
     fields.first().is_some_and(|state| state == "Z" || state == "X")
 }
 
+/// Every process there is.
+fn all() -> impl Iterator<Item = u32> {
+    fs::read_dir("/proc").into_iter().flatten().filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<u32>().ok())
+}
+
+pub fn is_running(file_name: &str) -> bool {
+    let named = |pid: u32| fs::read(format!("/proc/{pid}/comm")).is_ok_and(|name| is_name_of(name.trim_ascii_end(), file_name, NAME_KEPT));
+    all().any(|pid| named(pid) && start_mark(pid).is_some())
+}
+
 pub fn group_members(group: u32) -> Vec<u32> {
-    let Ok(entries) = fs::read_dir("/proc") else { return Vec::new() };
-    entries
-        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<u32>().ok())
+    all()
         // The process group is the third field after the name.
         .filter(|pid| stat_fields(*pid).is_some_and(|fields| fields.get(2).and_then(|g| g.parse::<u32>().ok()) == Some(group)))
         .collect()

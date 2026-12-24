@@ -377,17 +377,17 @@ impl Drop for Detached {
     }
 }
 
-/// Whether a program by this file name is running. On Windows the system is asked directly:
-/// `tasklist` takes a second, and on a busy computer many, while the app's first call waits.
+/// Whether a program by this file name is running. The system is asked directly: `tasklist` takes
+/// a second, and on a busy computer many, while the app's first call waits; `pgrep` takes the name
+/// for a pattern, and on macOS leaves out the programs that started it.
 pub fn is_running(file_name: &str) -> bool {
-    #[cfg(windows)]
-    return os::is_running(file_name);
-    #[cfg(not(windows))]
-    {
-        // `pgrep -x` matches the first 15 characters of the name on Linux.
-        let short: String = file_name.chars().take(15).collect();
-        run(Path::new("pgrep"), &["-x", short.as_str()]).ok
-    }
+    os::is_running(file_name)
+}
+
+/// Whether `kept`, a program's name of which the system keeps at most so many bytes, is this file's.
+#[cfg(any(unix, test))]
+fn is_name_of(kept: &[u8], file_name: &str, at_most: usize) -> bool {
+    kept == &file_name.as_bytes()[..file_name.len().min(at_most)]
 }
 
 #[cfg(windows)]
@@ -581,10 +581,20 @@ mod tests {
         let me = std::env::current_exe().unwrap().file_name().unwrap().to_string_lossy().into_owned();
         assert!(is_running(&me), "{me} runs this test");
         assert!(!is_running("no-such-craft.exe"));
+        assert!(!is_running(&me[1..]), "the whole name");
         if cfg!(windows) {
             assert!(is_running(&me.to_uppercase()), "on Windows, whatever the case");
-            assert!(!is_running(&me[1..]), "the whole name");
         }
+    }
+
+    #[test]
+    fn a_name_longer_than_the_system_keeps_is_known_by_its_start() {
+        let long = "texturecraft-desktop";
+        assert!(is_name_of(b"texturecraft-de", long, 15));
+        assert!(is_name_of(long.as_bytes(), long, 31));
+        assert!(!is_name_of(b"texturecraft-de", long, 31), "all of it is kept: that is another program");
+        assert!(!is_name_of(b"texturecraft", long, 15));
+        assert!(!is_name_of(b"", long, 15));
     }
 
     /// Its handle, or on Unix its entry until it is reaped, is still there: that is no program running.

@@ -1,5 +1,9 @@
 use super::Running;
 
+pub fn is_running(file_name: &str) -> bool {
+    super::run(std::path::Path::new("pgrep"), &["-x", file_name]).ok
+}
+
 pub fn group_members(_group: u32) -> Vec<u32> {
     Vec::new()
 }

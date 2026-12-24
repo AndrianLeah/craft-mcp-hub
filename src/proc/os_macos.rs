@@ -1,4 +1,4 @@
-use super::Running;
+use super::{is_name_of, Running};
 use std::ffi::{c_void, CStr};
 
 /// The status of a process that has ended and only waits for its parent to take note of it
@@ -14,12 +14,27 @@ fn bsd_info(pid: u32) -> Option<libc::proc_bsdinfo> {
     }
 }
 
-pub fn group_members(group: u32) -> Vec<u32> {
+/// The name of its program. The system keeps 31 bytes of it here, and 15 in `pbi_comm`.
+fn name_of(bsd: &libc::proc_bsdinfo) -> Vec<u8> {
+    bsd.pbi_name.iter().take_while(|c| **c != 0).map(|c| *c as u8).collect()
+}
+
+/// Every process there is.
+fn all() -> impl Iterator<Item = u32> {
     let mut pids = vec![0 as libc::pid_t; 4096];
     // SAFETY: a buffer of the size given, which the system fills with process ids.
     let count = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast::<c_void>(), (pids.len() * std::mem::size_of::<libc::pid_t>()) as i32) };
     pids.truncate(count.max(0) as usize);
-    pids.into_iter().filter(|pid| *pid > 0).map(|pid| pid as u32).filter(|pid| bsd_info(*pid).is_some_and(|info| info.pbi_pgid == group)).collect()
+    pids.into_iter().filter(|pid| *pid > 0).map(|pid| pid as u32)
+}
+
+/// Among this user's programs: the system says nothing of the others' here.
+pub fn is_running(file_name: &str) -> bool {
+    all().filter_map(bsd_info).any(|bsd| bsd.pbi_status != ENDED && is_name_of(&name_of(&bsd), file_name, bsd.pbi_name.len() - 1))
+}
+
+pub fn group_members(group: u32) -> Vec<u32> {
+    all().filter(|pid| bsd_info(*pid).is_some_and(|info| info.pbi_pgid == group)).collect()
 }
 
 pub fn boot_id() -> Option<String> {
@@ -48,7 +63,6 @@ pub fn running(pid: u32) -> Option<Running> {
             0
         }
     };
-    let name: String = bsd.pbi_name.iter().chain(bsd.pbi_comm.iter()).take_while(|c| **c != 0).map(|c| *c as u8 as char).collect();
-    let name = if name.is_empty() { bsd.pbi_comm.iter().take_while(|c| **c != 0).map(|c| *c as u8 as char).collect() } else { name };
+    let name = String::from_utf8_lossy(&name_of(&bsd)).into_owned();
     Some(Running { pid, name, memory, started_at: bsd.pbi_start_tvsec })
 }
