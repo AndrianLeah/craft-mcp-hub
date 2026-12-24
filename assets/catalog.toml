@@ -257,6 +257,51 @@ former_ids = []
 former_names = []
 
 [[apps]]
+id = "stencilcraft"
+name = "StencilCraft"
+binary = "stencilcraft"
+tagline = "Vinyl, stencil and laser cut studio"
+kind = "official"
+publisher = "ArtCraft"
+mac_bundle_name = "StencilCraft"
+flatpak_id = "ai.storyteller.stencilcraft"
+repo = "storytold/stencilcraft"
+mac_team = "DJ6XS33FX8"
+color = [112, 35, 135]
+former_ids = []
+former_names = []
+
+[[apps]]
+id = "loopcraft"
+name = "LoopCraft"
+binary = "loopcraft"
+tagline = "Pattern-based music workstation"
+kind = "official"
+publisher = "ArtCraft"
+mac_bundle_name = "LoopCraft"
+flatpak_id = "ai.storyteller.loopcraft"
+repo = "storytold/loopcraft"
+mac_team = "DJ6XS33FX8"
+color = [138, 77, 234]
+former_ids = []
+former_names = []
+
+[[apps]]
+id = "boxcraft"
+name = "BoxCraft"
+binary = "boxcraft"
+tagline = "Virtual machine manager"
+kind = "official"
+publisher = "ArtCraft"
+mac_bundle_name = "BoxCraft"
+flatpak_id = "ai.storyteller.boxcraft"
+repo = "storytold/boxcraft"
+mac_team = "DJ6XS33FX8"
+color = [0, 105, 245]
+former_ids = []
+former_names = []
+
+[[apps]]
 id = "solidcraft"
 name = "SolidCraft"
 binary = "solidcraft"
@@ -277,11 +322,26 @@ name = "MailCraft"
 binary = "mailcraft"
 tagline = "Mail, calendar and contacts"
 kind = "community"
-publisher = "UCS Care Group"
+publisher = "UCS Labs"
 mac_bundle_name = "MailCraft"
 flatpak_id = "io.github.billsecond.mailcraft"
-repo = "UCS-Care-Group/mailcraft"
+repo = "UCSLabs/mailcraft"
 mac_team = ""
 color = [15, 104, 240]
+former_ids = []
+former_names = []
+
+[[apps]]
+id = "notecraft"
+name = "NoteCraft"
+binary = "notecraft"
+tagline = "Notes, notebooks and canvas pages"
+kind = "community"
+publisher = "AlienTech"
+mac_bundle_name = "NoteCraft"
+flatpak_id = "com.alientechsoftware.notecraft"
+repo = "AlienTechSoftware/notecraft"
+mac_team = "A78T59XWYL"
+color = [122, 69, 184]
 former_ids = []
 former_names = []

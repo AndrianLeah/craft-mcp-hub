@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Four more apps: StencilCraft, NoteCraft, LoopCraft and BoxCraft.** The ArtCraft launcher lists them now, and the hub knows how to start each: NoteCraft couldn't be added, because its tool doesn't say in its help that it works with assistants, LoopCraft and BoxCraft didn't start, because they want to be given folders, and StencilCraft couldn't work with its window open. They were added from what their tools say of themselves, and not tried with the real apps yet; LoopCraft and BoxCraft have only test versions so far. An assistant can look at BoxCraft's virtual machines, not change them.
+
 ## 1.2.3
 
 A release of fixes, after a review of the whole hub. Among them: a chat is told when its documents are gone, what you stop is stopped, two changes to the same settings at once are both kept, and an update that fails halfway leaves the version you had.

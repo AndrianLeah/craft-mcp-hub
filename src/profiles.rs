@@ -622,6 +622,8 @@ Commands:
             ("photocraft", true, true),
             ("anicraft", true, true),
             ("figcraft", true, true),
+            ("loopcraft", true, true),
+            ("boxcraft", true, true),
             ("vectorcraft", true, false),
             ("deckcraft", true, false),
             ("designcraft", true, false),
@@ -636,8 +638,8 @@ Commands:
             let profile = builtin(app).unwrap();
             assert_eq!(profile.root_flags, ["--automation-read-root", "--automation-write-root"], "{app}");
             assert_eq!((profile.multi_root, profile.root_required), (several, required), "{app}");
-            // PhotoCraft and AniCraft read from several folders but save into one.
-            assert_eq!(profile.single_write_root, matches!(app, "photocraft" | "anicraft"), "{app}");
+            // PhotoCraft, AniCraft and BoxCraft read from several folders but save into one.
+            assert_eq!(profile.single_write_root, matches!(app, "photocraft" | "anicraft" | "boxcraft"), "{app}");
         }
         // MailCraft's one folder is for both directions, and without it the tool takes no file path.
         let mailcraft = builtin("mailcraft").unwrap();
@@ -647,7 +649,7 @@ Commands:
         assert_eq!(solidcraft.any_args, ["--allow-any-path"]);
         let shapecraft = builtin("shapecraft").unwrap();
         assert_eq!((shapecraft.port, shapecraft.args.as_slice(), shapecraft.probe), (Some(7821), &["mcp".to_string()][..], false));
-        for app in ["gridcraft", "lightcraft", "craft-anything", "shapecraft", "filmcraft"] {
+        for app in ["gridcraft", "lightcraft", "craft-anything", "shapecraft", "filmcraft", "stencilcraft", "notecraft"] {
             assert!(builtin(app).unwrap().root_flags.is_empty(), "{app}");
         }
     }
@@ -676,6 +678,8 @@ Commands:
             "texturecraft",
             "materialcraft",
             "mailcraft",
+            "stencilcraft",
+            "notecraft",
         ];
         for (app, roots) in std::iter::once(("vectorcraft", true)).chain(apps.map(|app| (app, false))) {
             let live = builtin(app).unwrap().live.clone().unwrap_or_else(|| panic!("{app} has a live profile"));
@@ -683,8 +687,11 @@ Commands:
             assert!(live.args.iter().any(|arg| arg.contains("{port}")), "{app}");
         }
         assert_eq!(builtin("cadcraft").unwrap().live.clone().unwrap().args_for(7716), ["mcp", "--connect", "127.0.0.1:7716", "--lazy"]);
-        // Their tools' `mcp` can't attach to the app; AniCraft's wants folders the hub doesn't give a live tool.
-        for app in ["lightcraft", "pdfcraft", "gridcraft", "craft-anything", "anicraft"] {
+        // StencilCraft's tool names the app's port as the app does, and NoteCraft's takes the port alone.
+        assert_eq!(builtin("stencilcraft").unwrap().live.clone().unwrap().args_for(7722), ["mcp", "--control", "7722"]);
+        assert_eq!(builtin("notecraft").unwrap().live.clone().unwrap().args_for(7723), ["mcp", "--connect", "7723"]);
+        // Their tools' `mcp` can't attach to the app; AniCraft's and LoopCraft's want folders the hub doesn't give a live tool.
+        for app in ["lightcraft", "pdfcraft", "gridcraft", "craft-anything", "anicraft", "loopcraft", "boxcraft"] {
             assert_eq!(builtin(app).unwrap().live, None, "{app}");
         }
     }
