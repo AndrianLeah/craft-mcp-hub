@@ -11,7 +11,15 @@ use std::time::{Duration, Instant};
 /// Held until it is dropped. The file stays: deleting it would let one program lock the deleted
 /// file while another locks a new one.
 #[derive(Debug)]
-pub struct Lock(#[allow(dead_code)] File);
+pub struct Lock(File);
+
+impl Drop for Lock {
+    /// Closing the file isn't enough: except on Windows, a program that is being started at that
+    /// moment has a copy of it until it runs, and would keep the lock for as long.
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
 
 /// Takes the lock on `file`, waiting for whoever holds it. `None` when it is still held after `wait`.
 pub fn take(file: &Path, wait: Duration) -> io::Result<Option<Lock>> {
@@ -61,6 +69,20 @@ mod tests {
             drop(first);
         });
         assert!(take(&file, Duration::ZERO).unwrap().is_some());
+    }
+
+    /// On Windows no program gets a copy.
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_is_let_go_of_though_a_program_being_started_has_a_copy() {
+        let dir = Folder::new("lock-copied");
+        let file = dir.join("config.lock");
+        let held = take(&file, Duration::ZERO).unwrap().expect("nobody holds it");
+        let starting = crate::testing::Starting::new();
+        assert!(take(&file, Duration::ZERO).unwrap().is_none(), "held");
+        drop(held);
+        assert!(take(&file, Duration::ZERO).unwrap().is_some());
+        starting.run();
     }
 
     #[test]

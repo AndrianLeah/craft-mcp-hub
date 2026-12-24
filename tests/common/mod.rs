@@ -118,3 +118,40 @@ pub fn once_let_go_of(mut free: impl FnMut() -> bool) -> bool {
         thread::sleep(Duration::from_millis(20));
     }
 }
+
+/// A program held where it has a copy of all that is open here, and doesn't run yet: what each
+/// program is for an instant as it is started, except on Windows.
+#[cfg(unix)]
+pub struct Starting {
+    here: std::os::unix::net::UnixStream,
+    started: thread::JoinHandle<std::io::Result<std::process::ExitStatus>>,
+}
+
+#[cfg(unix)]
+impl Starting {
+    pub fn new() -> Starting {
+        use std::io::{Read, Write};
+        use std::os::unix::{net::UnixStream, process::CommandExt};
+
+        let (mut here, mut there) = UnixStream::pair().expect("a pair of connections");
+        // Were it never told to run, it wouldn't stay for good.
+        there.set_read_timeout(Some(Duration::from_secs(10))).expect("a time to wait");
+        let mut program = Command::new("true");
+        // SAFETY: it only writes and reads, which are async-signal-safe.
+        unsafe {
+            program.pre_exec(move || {
+                there.write_all(b"x")?;
+                there.read_exact(&mut [0])
+            });
+        }
+        let started = thread::spawn(move || program.status());
+        here.read_exact(&mut [0]).expect("it is being started");
+        Starting { here, started }
+    }
+
+    /// Lets it run, which closes its copies, and waits for it to end.
+    pub fn run(mut self) {
+        std::io::Write::write_all(&mut self.here, b"x").expect("it waits to be told");
+        assert!(self.started.join().expect("it was started").is_ok_and(|status| status.success()));
+    }
+}

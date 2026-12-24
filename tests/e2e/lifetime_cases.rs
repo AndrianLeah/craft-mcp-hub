@@ -363,29 +363,18 @@ fn a_port_a_program_being_started_has_a_copy_of_is_let_go_of() {
     skip("on Windows a program being started has no copy of what is open");
     #[cfg(unix)]
     {
-        use std::io::{Read, Write};
-        use std::os::unix::{net::UnixStream, process::CommandExt};
-
         let port = crate::support::free_port();
         let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).expect("the port is free");
-        let (mut here, mut there) = UnixStream::pair().expect("a pair of connections");
-        there.set_read_timeout(Some(Duration::from_secs(10))).expect("a time to wait");
-        let mut program = std::process::Command::new("true");
-        // It says that it is there, and runs when it is told to.
-        // SAFETY: only writes and reads, which are async-signal-safe.
-        unsafe {
-            program.pre_exec(move || {
-                there.write_all(b"x")?;
-                there.read_exact(&mut [0])
-            });
-        }
-        let starting = thread::spawn(move || program.status());
-        here.read_exact(&mut [0]).expect("it is being started");
+        let starting = crate::common::Starting::new();
         drop(listener);
         assert!(port_in_use(port), "it has a copy of the port");
-        here.write_all(b"x").expect("it waits to be told");
-        assert!(let_go_of(port));
-        assert!(starting.join().expect("it was started").is_ok_and(|status| status.success()));
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                thread::sleep(Duration::from_millis(100));
+                starting.run();
+            });
+            assert!(let_go_of(port));
+        });
     }
 }
 
