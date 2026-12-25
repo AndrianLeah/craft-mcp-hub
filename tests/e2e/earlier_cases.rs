@@ -3,7 +3,7 @@
 
 use crate::common::isolate;
 use crate::scenarios::Test;
-use crate::support::{content, initialize_request, listed, log, place_engine, wait_for, wait_gone, Process, Program, Raw, TestHub};
+use crate::support::{content, echo_once_back, initialize_request, listed, log, place_engine, wait_for, wait_gone, Process, Program, Raw, TestHub};
 use crafthub::logger::Logger;
 use crafthub::sync::lock;
 use crafthub::{paths, protocol, timefmt};
@@ -124,7 +124,7 @@ fn a_server_from_before_an_update_works_until_it_is_restarted() {
     // The new one takes the new greeting, which this is, and the chat goes on there.
     let status = hub.wait_for_server(port, "the new server", |status| status["sessions"] == 1);
     assert_eq!(status["version"], crafthub::VERSION, "{status}");
-    assert_eq!(content(&a.tool("echo", json!({ "text": "still here" })))["text"], "still here");
+    assert_eq!(content(&echo_once_back(&mut a))["text"], "back");
 }
 
 /// What the hub says of what answers as those servers do, and isn't known for one of its own.
