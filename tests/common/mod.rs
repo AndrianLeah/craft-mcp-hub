@@ -157,3 +157,56 @@ impl Starting {
         assert!(self.started.join().expect("it was started").is_ok_and(|status| status.success()));
     }
 }
+
+/// Makes `link`, a link that leads to the folder `to`.
+pub fn link_to(link: &Path, to: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(to, link).expect("a link can be made");
+    // Of the kind anybody may make there.
+    #[cfg(windows)]
+    assert!(Command::new("cmd").args(["/c", "mklink", "/J"]).args([link, to]).output().expect("cmd runs").status.success());
+}
+
+/// Closes a folder to the user the tests run as, until what it returns is called.
+pub fn close_to_me(dir: &Path) -> impl FnOnce() + '_ {
+    #[cfg(unix)]
+    let set = move |mode| {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(mode)).expect("the folder's mode can be set");
+    };
+    #[cfg(unix)]
+    set(0o000);
+    #[cfg(windows)]
+    let me = std::env::var("USERNAME").expect("the user's name");
+    #[cfg(windows)]
+    icacls(dir, &["/deny", &format!("{me}:(RD)")]);
+    move || {
+        #[cfg(unix)]
+        set(0o700);
+        #[cfg(windows)]
+        icacls(dir, &["/remove:d", &me]);
+    }
+}
+
+/// The computer's guests, by their number, as `icacls` takes it: for the tests, those who have no
+/// business in the hub's folder. In an access list written as text they are `BG`.
+#[cfg(windows)]
+pub const GUESTS: &str = "*S-1-5-32-546";
+
+/// Changes who may use a file or a folder, with Windows' own program for it.
+#[cfg(windows)]
+pub fn icacls(path: &Path, change: &[&str]) {
+    let out = Command::new("icacls").arg(path).args(change).output().expect("icacls runs");
+    assert!(out.status.success(), "icacls {} {change:?}: {}", path.display(), String::from_utf8_lossy(&out.stderr));
+}
+
+/// Who may use a file or a folder, as Windows writes it in text, the same in every language:
+/// `D:P(A;OICI;FA;;;SY)...`, one bracket for each entry.
+#[cfg(windows)]
+pub fn access_list(path: &Path) -> String {
+    let saved = Folder::new("access-list");
+    let file = saved.join("list.txt");
+    icacls(path, &["/save", &file.to_string_lossy()]);
+    let utf16: Vec<u16> = fs::read(&file).expect("icacls saved it").as_chunks::<2>().0.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
+    String::from_utf16_lossy(&utf16).lines().nth(1).expect("the list is on the second line").to_string()
+}

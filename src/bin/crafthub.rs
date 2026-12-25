@@ -4,7 +4,7 @@ use clap::{Parser, Subcommand};
 use crafthub::clients::{Client, Format, Snapshot};
 use crafthub::config::{self, Config};
 use crafthub::hub::{self, AddOptions, App, Hub, Origin, StateKind};
-use crafthub::{catalog, clients, doctor, guide, linuxapp, macapp, paths, proc, shim, token, uninstall, update_check};
+use crafthub::{access, catalog, clients, doctor, guide, linuxapp, macapp, paths, proc, shim, token, uninstall, update_check};
 use serde_json::json;
 use std::fmt::Display;
 
@@ -199,7 +199,14 @@ enum ClientAction {
 }
 
 fn main() {
-    let ok = match Cli::parse().command {
+    let command = Cli::parse().command;
+    if let Some(why) = access::refused() {
+        eprintln!("{why}");
+        proc::exit(1);
+    }
+    // When it can't, the servers' logs say why (see `server::run`).
+    let _ = access::close_home();
+    let ok = match command {
         Command::List { app, json } => list(app.as_deref(), json),
         Command::Setup => setup(),
         Command::Add { id, cli, desktop, name, like, port, settings, off } => add(&id, AddOptions { cli, desktop, name, like, port, settings }, off),

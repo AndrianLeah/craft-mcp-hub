@@ -62,7 +62,31 @@ pub fn drives() -> Vec<String> {
 pub fn hub_home() -> PathBuf {
     match env_dir("CRAFTHUB_HOME") {
         Some(dir) => std::path::absolute(&dir).unwrap_or(dir),
-        None => home_dir().join(".crafthub"),
+        None => usual_home(),
+    }
+}
+
+/// The hub's folder when no other is given.
+pub fn usual_home() -> PathBuf {
+    home_dir().join(".crafthub")
+}
+
+/// What in the hub's folder is the hub's own: the folder itself, or, when `CRAFTHUB_HOME` or a link
+/// leads to one that holds other things too, only the hub's things in it. What a link in it leads to
+/// isn't. Nothing while it isn't there.
+pub fn hubs_own(home: &Path, usual: &Path) -> Vec<PathBuf> {
+    let Ok(inside) = std::fs::read_dir(home) else { return Vec::new() };
+    let hubs = |path: &PathBuf| {
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        // The last are files being written (see `files::write_atomic`).
+        HUB_FILES.contains(&name.as_str()) || ["bin", "lang"].contains(&name.as_str()) || name.contains(".crafthub-tmp-")
+    };
+    let (own, others): (Vec<PathBuf>, Vec<PathBuf>) = inside.flatten().map(|entry| entry.path()).partition(hubs);
+    let usual = same_place(&home.to_string_lossy(), &usual.to_string_lossy()) && !usual.is_symlink();
+    if others.is_empty() || usual {
+        vec![home.to_path_buf()]
+    } else {
+        own.into_iter().filter(|path| !path.is_symlink()).collect()
     }
 }
 
@@ -371,7 +395,7 @@ pub fn same_path(a: &str, b: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::Folder;
+    use crate::testing::{link_to, Folder};
 
     #[test]
     fn a_typed_path_is_made_whole() {
@@ -429,6 +453,31 @@ mod tests {
         assert!(files.len() > 30, "{files:?}");
         let naming: Vec<_> = files.iter().filter(|file| std::fs::read_to_string(file).unwrap().contains("hub_home().join(")).collect();
         assert!(naming.is_empty(), "give these files' paths a function in src/paths.rs: {naming:?}");
+    }
+
+    #[test]
+    fn a_folder_that_holds_other_things_too_is_not_the_hubs() {
+        let base = Folder::new("hubs-own");
+        let (home, usual) = (base.join("Tools"), base.join(".crafthub"));
+        assert!(hubs_own(&home, &usual).is_empty(), "not there yet");
+        for dir in [&home, &usual] {
+            std::fs::create_dir(dir).unwrap();
+            for file in ["config.toml", "config.toml.crafthub-tmp-12-0"] {
+                std::fs::write(dir.join(file), "").unwrap();
+            }
+            assert_eq!(hubs_own(dir, &usual), std::slice::from_ref(dir));
+            std::fs::write(dir.join("notes.txt"), "").unwrap();
+        }
+        let mut own = hubs_own(&home, &usual);
+        own.sort();
+        assert_eq!(own, ["config.toml", "config.toml.crafthub-tmp-12-0"].map(|file| home.join(file)));
+        assert_eq!(hubs_own(&usual, &usual), std::slice::from_ref(&usual), "the usual one is the hub's whatever is in it");
+        // What a link leads to isn't: neither from inside it, nor when the usual one is a link.
+        link_to(&home.join("logs"), &usual);
+        assert_eq!(hubs_own(&home, &usual).len(), 2, "without the link");
+        let moved = base.join("moved");
+        link_to(&moved, &home);
+        assert_eq!(hubs_own(&home, &moved).len(), 2);
     }
 
     #[test]

@@ -61,6 +61,9 @@ Everything is done with the `crafthub` command:
 
 Do not edit the hub's own files ({home}) by hand.
 
+If your commands run in a sandbox, run these outside it, asking the person first if you must: from
+inside, neither the hub's files nor the settings of the AI clients can be changed.
+
 ## Where things stand
 
 - Apps installed here: {installed}. Apps that are on: {on}.

@@ -9,7 +9,7 @@
 use crafthub::clients;
 use crafthub::config::Theme;
 use eframe::egui::{self, Color32, CornerRadius, Stroke};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::cell::Cell;
 
 /// The icon's three colours, the same in both themes.
 pub const JADE: Color32 = Color32::from_rgb(0x1B, 0xA5, 0x72);
@@ -172,11 +172,14 @@ pub static DARK: Palette = Palette {
     toast_text: INK,
 };
 
-static DARK_NOW: AtomicBool = AtomicBool::new(false);
+thread_local! {
+    /// Of the thread that draws: the panel has one, and each of its tests its own.
+    static DARK_NOW: Cell<bool> = const { Cell::new(false) };
+}
 
 /// The colours of the theme the panel is in now.
 pub fn th() -> &'static Palette {
-    if DARK_NOW.load(Ordering::Relaxed) {
+    if DARK_NOW.get() {
         &DARK
     } else {
         &LIGHT
@@ -185,7 +188,7 @@ pub fn th() -> &'static Palette {
 
 /// Keeps [`th`] in step with the theme egui draws in: the system's, or the one chosen.
 pub fn follow(ctx: &egui::Context) {
-    DARK_NOW.store(ctx.theme() == egui::Theme::Dark, Ordering::Relaxed);
+    DARK_NOW.set(ctx.theme() == egui::Theme::Dark);
 }
 
 /// The theme chosen in the panel, for egui; none is the system's.
@@ -247,6 +250,20 @@ pub fn visuals(palette: &Palette, dark: bool) -> egui::Visuals {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The tests each draw a panel of their own, side by side: one that changes its theme must leave
+    /// the others' as they are.
+    #[test]
+    fn a_panel_s_theme_is_its_own() {
+        let show = |theme| {
+            let ctx = egui::Context::default();
+            ctx.set_theme(theme);
+            follow(&ctx);
+        };
+        show(egui::ThemePreference::Light);
+        std::thread::spawn(move || show(egui::ThemePreference::Dark)).join().unwrap();
+        assert_eq!(th().moon, LIGHT.moon);
+    }
 
     /// How far apart two colours are to the eye, from 1 to 21 (WCAG's contrast ratio).
     fn contrast(a: Color32, b: Color32) -> f32 {

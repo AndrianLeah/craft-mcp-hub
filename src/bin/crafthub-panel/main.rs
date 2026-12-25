@@ -83,6 +83,7 @@ fn window_icon() -> Option<egui::IconData> {
 }
 
 fn main() {
+    let _ = crafthub::access::close_home();
     // `CRAFTHUB_PANEL_SIZE=800x500` opens the window at that size, to take a picture of it small.
     let size = std::env::var("CRAFTHUB_PANEL_SIZE").ok().and_then(|size| {
         let (width, height) = size.split_once('x')?;
