@@ -151,15 +151,18 @@ fn a_program_on_an_apps_port_is_never_told_the_tokens() {
     let hub = TestHub::new("a_program_on_an_apps_port_is_never_told_the_tokens");
     let port = hub.add_app("fake");
     updated_from_earlier(&hub);
-    // One that has ended, and one whose process id is another program's now: this one's.
+    // One that has ended, and one whose process id is another program's now: this one's. The first
+    // began a minute ago: Windows may give its id to another of the hub's programs at any moment, and
+    // one that began since is told from it by the time.
     let ended = {
         let mut ended = Command::new(hub.program()).arg("--version").stdout(Stdio::null()).spawn().expect("crafthub runs");
         let _ = ended.wait();
         ended.id()
     };
-    let started = |pid: u32| format!("{}  Server 1.3.0 started on 127.0.0.1:{port} (pid {pid})\n", timefmt::stamp());
+    let started = |at: &str, pid: u32| format!("{at}  Server 1.3.0 started on 127.0.0.1:{port} (pid {pid})\n");
+    let before = format!("{}.000Z", timefmt::utc(timefmt::now_secs() - 60));
     fs::create_dir_all(hub.home.join("logs")).unwrap();
-    fs::write(hub.home.join("logs").join("fake.log"), started(ended) + &started(std::process::id())).unwrap();
+    fs::write(hub.home.join("logs").join("fake.log"), started(&before, ended) + &started(&timefmt::stamp(), std::process::id())).unwrap();
 
     let heard = Arc::new(Mutex::new(Vec::new()));
     let hears = heard.clone();
