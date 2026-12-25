@@ -43,7 +43,7 @@ use crate::route;
 use crate::rpc::{self, clip, read_line};
 use crate::status::{ChatStatus, EngineState, EngineStatus, LiveStatus, ProgramStatus, Status, WorkspaceStatus, NO_PROGRAM};
 use crate::sync::lock;
-use crate::{earlier, files, greeting, orphans, proc, timefmt, token, VERSION};
+use crate::{access, earlier, files, greeting, orphans, proc, timefmt, token, VERSION};
 use client::*;
 use engine::*;
 use idle::*;
@@ -414,6 +414,9 @@ pub fn run(spec: ServerSpec) -> i32 {
         }
     };
     log.write(&format!("Server {VERSION} started on 127.0.0.1:{} (pid {})", spec.port, std::process::id()));
+    if let Err(why) = access::close_home() {
+        log.write(&format!("The hub's folder may be open to others, and can't be closed: {why}"));
+    }
     // Held for the thread that waits for them, before any other thread starts: they all inherit it.
     #[cfg(unix)]
     let signals = block_stop_signals();

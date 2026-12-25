@@ -12,6 +12,7 @@
 
 #![allow(clippy::disallowed_methods)]
 
+mod access_cases;
 mod app_cases;
 mod bridge_cases;
 mod claude;
@@ -57,6 +58,7 @@ fn main() -> ExitCode {
         lifetime_cases::ALL,
         settings_cases::ALL,
         app_cases::ALL,
+        access_cases::ALL,
         client_cases::ALL,
         install_cases::ALL,
         session_cases::ALL,

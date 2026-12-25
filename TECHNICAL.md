@@ -134,6 +134,8 @@ Tell your AI:
 
 The guide tells it how to see what is installed, register itself (with `crafthub clients add` if it is a client the hub doesn't know), ask you which apps to turn on, and check the result.
 
+An AI that runs its commands in a sandbox has to run these outside it, and may ask you first: from inside, it can't change your AI clients' settings, and on Windows, where a sandbox's commands can run as another user, the hub's folder is closed to them. `crafthub` says so there.
+
 ## AI clients
 
 The hub registers the apps that are on with every client you enable, and all their sessions share the same engines.
@@ -371,6 +373,7 @@ Settings, the access token and logs are in `~/.crafthub` (`%USERPROFILE%\.crafth
 ## Security
 
 - **Local only, with a token.** Servers listen on `127.0.0.1`, and every connection begins with both sides proving that they have the token in `~/.crafthub/access-token`, which only you can read; otherwise any local program, or a web page posting to localhost, could drive the engines. Each sends a random number, and answers with an HMAC-SHA256 made with the token over both numbers, the port and which side it is: a proof is good for that connection alone, and the server gives its own first. Until then a connection can send at most 4 KB and is closed after five seconds, and a browser's HTTP request is refused at its first line.
+- **The hub's folder is yours alone.** It holds the token, the logs and the copies of your AI clients' settings. On macOS and Linux each of these is made for you only. On Windows, every program of the hub looks at the folder as it starts, and closes it to all but you, Windows and the computer's administrators, also when another program has opened it. Whoever could run the hub's programs in `bin` still can, but not change them. When the folder can't be closed, as on a disk without permissions, the servers' logs say so. In a `CRAFTHUB_HOME` that holds other things too, only the hub's own are closed.
 - **Versions up to 1.3.0 have a token of their own,** in `~/.crafthub/token`, and present it as it is. After an update from one of them, the hub uses it only with a server that its log shows to be the hub's own, until that server is restarted, and the servers take it from chats opened before the update for two weeks. A hub first installed with a later version has no such token.
 - **Downloads are checked.** The install scripts check each download against the checksum published with its release. From 0.7.0 on, every release archive also has a build provenance attestation, signed through GitHub and [Sigstore](https://www.sigstore.dev), proving this repository's release workflow built it. A file replaced in the release along with its checksum would fail it. The install scripts don't check it, since that needs the [GitHub CLI](https://cli.github.com); to check a file yourself:
 

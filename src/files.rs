@@ -1,6 +1,6 @@
 //! Writing files that other programs also read, and that may hold their secrets.
 
-use crate::paths;
+use crate::{access, paths};
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -87,7 +87,10 @@ fn replace(path: &Path, content: &[u8], readers: Readers) -> Result<(), WriteErr
         // Before anything is in it.
         #[cfg(windows)]
         if existing.is_some() {
-            access_list::copy(&target, &temp)?;
+            access::copy(&target, &temp)?;
+        }
+        if readers == Readers::OnlyMe {
+            access::close_file(&temp);
         }
         file.write_all(content)?;
         file.sync_all()?;
@@ -116,52 +119,6 @@ pub fn private_options() -> OpenOptions {
     OpenOptions::new()
 }
 
-/// Who may use a file, on Windows, where its permissions are only whether it is read-only.
-#[cfg(windows)]
-mod access_list {
-    use std::ffi::c_void;
-    use std::io;
-    use std::os::windows::ffi::OsStrExt;
-    use std::path::Path;
-
-    const DACL_SECURITY_INFORMATION: u32 = 4;
-
-    #[link(name = "advapi32")]
-    extern "system" {
-        fn GetFileSecurityW(file: *const u16, information: u32, descriptor: *mut c_void, size: u32, needed: *mut u32) -> i32;
-        fn SetFileSecurityW(file: *const u16, information: u32, descriptor: *const c_void) -> i32;
-    }
-
-    fn wide(path: &Path) -> Vec<u16> {
-        path.as_os_str().encode_wide().chain([0]).collect()
-    }
-
-    /// The file's access list, as the system keeps it. `None` on a disk that has none.
-    fn read(path: &Path) -> Option<Vec<u32>> {
-        let path = wide(path);
-        let mut needed = 0;
-        // SAFETY: a NUL-terminated string and a buffer of the size given, both alive for the call;
-        // the first call only asks for the size. The buffer is of `u32`, as the structure is.
-        unsafe {
-            GetFileSecurityW(path.as_ptr(), DACL_SECURITY_INFORMATION, std::ptr::null_mut(), 0, &mut needed);
-            let mut list = vec![0u32; (needed as usize).div_ceil(4)];
-            let read = GetFileSecurityW(path.as_ptr(), DACL_SECURITY_INFORMATION, list.as_mut_ptr().cast(), needed, &mut needed);
-            (read != 0 && !list.is_empty()).then_some(list)
-        }
-    }
-
-    /// Gives the new file `to` the access list of `from`, in the same folder. One like every new
-    /// file's there is left as it is: some network folders let nobody set one.
-    pub fn copy(from: &Path, to: &Path) -> io::Result<()> {
-        let Some(list) = read(from).filter(|list| read(to).as_ref() != Some(list)) else { return Ok(()) };
-        // SAFETY: as in `read`; the structure is one the system gave.
-        match unsafe { SetFileSecurityW(wide(to).as_ptr(), DACL_SECURITY_INFORMATION, list.as_ptr().cast()) } {
-            0 => Err(io::Error::last_os_error()),
-            _ => Ok(()),
-        }
-    }
-}
-
 /// Text without the byte order marks some editors put at its start, which parsers refuse.
 pub fn without_bom(text: &str) -> &str {
     text.trim_start_matches('\u{feff}')
@@ -176,7 +133,13 @@ pub fn create_private_dir(dir: &Path) -> io::Result<()> {
         use std::os::unix::fs::DirBuilderExt;
         builder.mode(0o700);
     }
-    builder.create(dir)
+    let first = !paths::hub_home().exists();
+    builder.create(dir)?;
+    if first {
+        // The hub's folder may have been made just now: closed before anything is in it.
+        let _ = access::close_home();
+    }
+    Ok(())
 }
 
 /// Makes a folder that only the user may enter, also of one that is there: for the hub's own.
