@@ -1,11 +1,13 @@
 # Changelog
 
-## Unreleased
+## 1.3.1
+
+A security release: the hub's programs have a new, safer way to recognize each other. Update when you can.
 
 **When you update:**
 
 - Save what your chats have open, then run `crafthub restart all`: a server that is already running stays on the old version until it's restarted. Until then the new version works with it. Close the control panel too, and open it again.
-- Restart your AI apps within two weeks. A chat opened before the update goes on with the new servers for that long; after that, one that has to connect again is refused, and a new chat works.
+- Restart your AI apps soon, within two weeks at most: a chat opened before the update keeps the old way. It goes on with the new servers for two weeks; after that, one that has to connect again is refused, and a new chat works.
 
 **What's new:**
 
