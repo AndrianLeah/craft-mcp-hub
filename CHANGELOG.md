@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.3.2
+
+A security release: the hub looks after its own folder on Windows. Update when you can.
+
+**When you update:**
+
+- The servers that are running stay on the old version until they're restarted. Save what your chats have open, then run `crafthub restart all`. Close the control panel too, and open it again.
+- If your assistant runs its commands in a sandbox, it now has to run `crafthub` outside it on Windows, and may ask you first. `crafthub` tells it so.
+
+**What's new:**
+
+- **The hub looks after its own folder on Windows.** Each of its programs checks the folder as it starts, and keeps it for you, Windows and the computer's administrators.
+
 ## 1.3.1
 
 A security release: the hub's programs have a new, safer way to recognize each other. Update when you can.
