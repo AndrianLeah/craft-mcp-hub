@@ -4,6 +4,7 @@
 use crate::support::{
     arg, content, initialize_request, kill_hard, let_go_of, log, server_starts, text, text_json, told_another_is_working, wait_for, Raw, Session, TestHub,
 };
+use crafthub::protocol;
 use serde_json::{json, Value};
 use std::time::Duration;
 use std::{fs, thread};
@@ -282,21 +283,30 @@ fn the_token_is_required() {
     let mut a = hub.connect("fake");
     a.initialize("client-a");
 
-    // A wrong token: refused, and the connection closed.
+    // Another token: the server's proof isn't made with it, and one made with it is refused. The
+    // connection is closed.
     let mut wrong = Raw::open(port).expect("the server takes connections");
-    wrong.send(&json!({ "hub": "hello", "token": "0".repeat(64), "v": 1 }));
+    assert!(!wrong.greet(&"0".repeat(64)));
+    wrong.send(&protocol::proof(&"0".repeat(64)));
     assert_eq!(wrong.read(), Some(json!({ "hub": "denied" })));
     assert_eq!(wrong.read(), None);
 
-    // MCP straight away, without the token: the same.
+    // MCP straight away, without a greeting: the same.
     let mut none = Raw::open(port).expect("the server takes connections");
     none.send(&initialize_request(json!(1), "raw"));
     assert_eq!(none.read(), Some(json!({ "hub": "denied" })));
     assert_eq!(none.read(), None);
 
+    // Nor is the token itself taken, as it was up to 1.3.0: this hub never was of those versions.
+    let token = hub.token().expect("the hub has a token");
+    let mut earlier = Raw::open(port).expect("the server takes connections");
+    earlier.send(&protocol::earlier_hello(&token));
+    assert_eq!(earlier.read(), Some(json!({ "hub": "denied" })));
+    assert_eq!(earlier.read(), None);
+
     // The token is all it takes.
     let mut right = Raw::open(port).expect("the server takes connections");
-    right.send(&json!({ "hub": "hello", "token": hub.token().expect("the hub has a token"), "v": 1 }));
+    assert!(right.greet(&token));
     right.send(&initialize_request(json!(1), "raw"));
     let answer = right.answer(&json!(1)).expect("an answer");
     assert_eq!(answer["result"]["serverInfo"]["name"], "fake-engine", "{answer}");

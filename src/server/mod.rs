@@ -1,8 +1,9 @@
 //! The shared server (`crafthub serve <app>`): one engine process, shared by every client session.
 //!
-//! It listens on 127.0.0.1:<port> and speaks newline-delimited JSON-RPC. A connection first presents
-//! the hub token, then talks MCP: `initialize` is answered from the engine's own answer, requests are
-//! forwarded with their ids rewritten so sessions can't collide, and answers go back to whoever asked.
+//! It listens on 127.0.0.1:<port> and speaks newline-delimited JSON-RPC. A connection first shows
+//! that it has the hub's token (see [`greeting`]), then talks MCP: `initialize` is answered from the
+//! engine's own answer, requests are forwarded with their ids rewritten so sessions can't collide,
+//! and answers go back to whoever asked.
 //! `hub/*` methods are the hub's own (status, shutdown, closeLibrary, and workspace, which puts a
 //! session back in its private workspace after a restart).
 //!
@@ -42,7 +43,7 @@ use crate::route;
 use crate::rpc::{self, clip, read_line};
 use crate::status::{ChatStatus, EngineState, EngineStatus, LiveStatus, ProgramStatus, Status, WorkspaceStatus, NO_PROGRAM};
 use crate::sync::lock;
-use crate::{files, orphans, proc, timefmt, token, VERSION};
+use crate::{earlier, files, greeting, orphans, proc, timefmt, token, VERSION};
 use client::*;
 use engine::*;
 use idle::*;
@@ -174,7 +175,7 @@ impl Default for UpdateTiming {
     }
 }
 
-/// The most a connection may send before it has presented the token.
+/// The most a connection may send before it has shown that it has the token.
 const HELLO_LIMIT: u64 = 4096;
 
 /// How recently another session must have worked in a shared engine for a session starting to

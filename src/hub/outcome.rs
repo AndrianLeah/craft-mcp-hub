@@ -76,10 +76,11 @@ pub enum Problem {
     NoPort {
         id: String,
     },
-    /// What has the app's port says nothing: it may be its server, which goes on then.
+    /// What has the app's port may be its server, which goes on then: see [`NoWord`].
     MayRun {
         app: String,
         port: u16,
+        by: Stranger,
     },
     Port(PortConflict),
     /// As [`Problem::Port`], of the port the live server reaches the app's window on: moving the server
@@ -170,9 +171,10 @@ impl fmt::Display for Problem {
             ),
             Problem::NoProfile { like } => write!(f, "`{like}` has no verified profile to copy."),
             Problem::NoPort { id } => write!(f, "{id} has no port: `crafthub port {id} <port>` gives it one."),
-            Problem::MayRun { app, port } => {
+            Problem::MayRun { app, port, by: Stranger::Silent } => {
                 write!(f, "The {app} server may still run as it was: the program on port {port} does not answer.")
             }
+            Problem::MayRun { app, port, by } => write!(f, "The {app} server may still run as it was: port {port} is used by {by}."),
             Problem::Port(conflict) | Problem::ControlPort(conflict) => conflict.fmt(f),
             Problem::NoClient => f.write_str(&no_client_hint()),
             Problem::Clients(clients) => f.write_str(&clients.iter().map(|(client, why)| format!("{client}: {why}")).collect::<Vec<_>>().join("\n")),
@@ -303,7 +305,7 @@ mod tests {
             said(Some(Done::Removed { id: "figcraft".to_string(), stopped: true }), vec![clients()]),
             format!("figcraft is removed from the hub, but it may still be in these clients:\n{of_each}")
         );
-        let may_run = Problem::MayRun { app: "FigCraft".to_string(), port: 7805 };
+        let may_run = Problem::MayRun { app: "FigCraft".to_string(), port: 7805, by: Stranger::Silent };
         assert_eq!(
             said(Some(Done::Removed { id: "figcraft".to_string(), stopped: false }), vec![clients(), may_run]),
             format!(

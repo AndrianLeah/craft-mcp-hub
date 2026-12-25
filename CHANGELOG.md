@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+**When you update:**
+
+- Save what your chats have open, then run `crafthub restart all`: a server that is already running stays on the old version until it's restarted. Until then the new version works with it. Close the control panel too, and open it again.
+- Restart your AI apps within two weeks. A chat opened before the update goes on with the new servers for that long; after that, one that has to connect again is refused, and a new chat works.
+
+**What's new:**
+
+- **The hub's programs have a new way to recognize each other.** Both sides of a connection now prove that they belong to the same hub before anything else passes between them, with a new access token, in `~/.crafthub/access-token`. The one from before stays in `token`, for the servers and chats that were open at the update.
+- **A server from before an update that the hub can't tell to be its own is named as that.** It happens when its log was deleted. The hub leaves it alone, and says to close it or restart the computer.
+
 ## 1.3.0
 
 The octopus of the icon comes to life in the control panel, and the hub knows how to start four more apps.

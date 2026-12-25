@@ -66,12 +66,12 @@ pub(super) fn stop_server(app: &App) -> Result<(), Problem> {
     if app.port == 0 {
         return Ok(());
     }
-    control::shutdown(&app.id, app.port).map_err(|NoWord| Problem::MayRun { app: app.name.clone(), port: app.port })
+    control::shutdown(&app.id, app.port).map_err(|NoWord(by)| Problem::MayRun { app: app.name.clone(), port: app.port, by })
 }
 
 /// Whether the app's server runs.
 pub(super) fn runs(app: &App) -> Result<bool, Problem> {
-    control::runs(&app.id, app.port).map_err(|NoWord| Problem::MayRun { app: app.name.clone(), port: app.port })
+    control::runs(&app.id, app.port).map_err(|NoWord(by)| Problem::MayRun { app: app.name.clone(), port: app.port, by })
 }
 
 /// A full MCP round trip through the app's server. A registered app whose server is waiting for

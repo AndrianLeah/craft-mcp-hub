@@ -19,6 +19,7 @@ mod client_cases;
 #[path = "../common/mod.rs"]
 mod common;
 mod doctor_cases;
+mod earlier_cases;
 mod engine;
 mod engine_cases;
 mod install_cases;
@@ -40,6 +41,9 @@ fn main() -> ExitCode {
     if let Some((port, quiet)) = engine_cases::asked_to_serve() {
         return engine_cases::serve_with_updates(port, quiet);
     }
+    if let Some(port) = earlier_cases::asked_to_serve() {
+        return earlier_cases::serve(port);
+    }
     if std::env::var_os(engine::SLEEP_VAR).is_some() {
         engine::sleep_forever();
     }
@@ -59,6 +63,7 @@ fn main() -> ExitCode {
         engine_cases::ALL,
         bridge_cases::ALL,
         doctor_cases::ALL,
+        earlier_cases::ALL,
     ]
     .concat();
     let outcome = run_tests(&all);

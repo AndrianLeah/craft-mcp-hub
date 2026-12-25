@@ -2,7 +2,9 @@
 //! its session goes on.
 
 use crate::scenarios::Test;
-use crate::support::{arg, echo_once_back, kill_hard, listed, log, server_starts, servers_in, text, use_test_client, wait_for, Program, Session, TestHub};
+use crate::support::{
+    arg, echo_once_back, greet, kill_hard, let_in, listed, log, server_starts, servers_in, text, use_test_client, wait_for, Program, Session, TestHub,
+};
 use serde_json::{json, Value};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -129,10 +131,11 @@ fn an_engine_slow_to_start_ends_no_open_session() {
 /// A server of the test's own in place of the app's. It does `before` each time it is asked who it
 /// is, and a call of `crash` ends the connection on its side; then it does `ended`, once the
 /// bridge has ended it on its own.
-fn server_on(port: u16, before: impl Fn() + Send + Sync + 'static, ended: impl Fn() + Send + Sync + 'static) -> Program {
+fn server_on(hub: &TestHub, port: u16, before: impl Fn() + Send + Sync + 'static, ended: impl Fn() + Send + Sync + 'static) -> Program {
+    let home = hub.home.clone();
     Program::on(port, move |connection| {
-        // The token, then what is asked.
-        for line in BufReader::new(&connection).lines().map_while(Result::ok).skip(1) {
+        let Some(asked) = let_in(&home, &connection) else { return };
+        for line in asked.lines().map_while(Result::ok) {
             let asked: Value = serde_json::from_str(&line).expect("the hub speaks JSON");
             let result = match asked["method"].as_str().unwrap_or_default() {
                 "hub/status" => {
@@ -165,7 +168,7 @@ fn a_server_too_busy_to_say_who_it_is_gets_its_sessions_back() {
             thread::sleep(Duration::from_millis(4500));
         }
     };
-    let _server = server_on(hub.add_app("fake"), before, || {});
+    let _server = server_on(&hub, hub.add_app("fake"), before, || {});
     let mut a = hub.connect("fake");
     a.initialize("client-a");
     busy.store(true, Ordering::SeqCst);
@@ -185,7 +188,7 @@ fn a_session_ends_a_connection_that_its_server_has_ended() {
             thread::sleep(Duration::from_millis(20));
         }
     };
-    let _server = server_on(hub.add_app("fake"), before, move || ended.store(false, Ordering::SeqCst));
+    let _server = server_on(&hub, hub.add_app("fake"), before, move || ended.store(false, Ordering::SeqCst));
     let mut a = hub.connect("fake");
     a.initialize("client-a");
     waits.store(true, Ordering::SeqCst);
@@ -255,22 +258,29 @@ impl Between {
     /// Before the app `fake`, whose server runs on this port: from now on the app's leads to it
     /// through this, and what the server says is held for a `pause`.
     fn before(hub: &TestHub, server: u16, pause: Duration) -> Between {
-        let between = Between::to(server, pause);
+        let between = Between::to(hub, server, pause);
         let settings = hub.home.join("config.toml");
         let text = fs::read_to_string(&settings).unwrap();
         fs::write(&settings, text.replace(&format!("port = {server}"), &format!("port = {}", between.program.port))).unwrap();
         between
     }
 
-    fn to(server: u16, pause: Duration) -> Between {
+    /// It has the hub's token: it is a server to the bridges, and a bridge to the server.
+    fn to(hub: &TestHub, server: u16, pause: Duration) -> Between {
+        let home = hub.home.clone();
         let ends = Arc::new(Mutex::new(Vec::new()));
         let kept = ends.clone();
         let program = Program::anywhere(move |bridge| {
             // (None once it has stopped.)
             let Ok(server) = TcpStream::connect((Ipv4Addr::LOCALHOST, server)) else { return };
             let copy = |stream: &TcpStream| stream.try_clone().expect("a copy of the connection");
+            let Some(mut from_bridge) = let_in(&home, &bridge) else { return };
+            let token = fs::read_to_string(home.join("access-token")).expect("the hub has a token");
+            if !greet(&token, &mut BufReader::new(&server), &server) {
+                return;
+            }
             kept.lock().unwrap().extend([copy(&bridge), copy(&server)]);
-            let (mut from_bridge, mut to_server) = (copy(&bridge), copy(&server));
+            let mut to_server = copy(&server);
             let up = thread::spawn(move || {
                 let _ = std::io::copy(&mut from_bridge, &mut to_server);
                 let _ = to_server.shutdown(Shutdown::Both);

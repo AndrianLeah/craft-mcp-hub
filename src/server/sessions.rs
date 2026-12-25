@@ -40,10 +40,10 @@ impl Server {
         let mut stream = Connection::from(stream);
         let mut reader = BufReader::new(Incoming::hello(stream.clone()));
 
-        // The first line must be the hub token: it keeps other programs (and web pages) out.
-        // Read with a size limit: whoever hasn't shown the token yet can't make us buffer more than this.
-        let hello = read_line(&mut (&mut reader).take(HELLO_LIMIT)).and_then(|line| serde_json::from_str::<Value>(&line).ok());
-        let allowed = hello.as_ref().and_then(protocol::token_of).is_some_and(token::matches);
+        // It must show first that it has the hub's token: that keeps other programs (and web pages) out.
+        // Read with a size limit: whoever hasn't shown it yet can't make us buffer more than this.
+        let greeting = &mut (&mut reader).take(HELLO_LIMIT);
+        let allowed = token::load().is_ok_and(|token| greeting::let_in(greeting, &mut stream, self.common.spec.port, token, earlier::takes));
         if !allowed {
             let _ = stream.write_all(format!("{}\n", protocol::DENIED).as_bytes());
             // A client may send its next line before it reads the refusal. Arriving after the

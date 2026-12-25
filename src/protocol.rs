@@ -1,9 +1,10 @@
 //! What the hub's own programs say to each other: the server on one side; the bridge, the panel and
 //! the commands on the other. Whatever both sides must spell alike is here, once.
 //!
-//! A connection's first line is [`hello`], with the hub token. After it come MCP's own messages and
-//! the hub's methods ([`HubMethod`]). Servers of an earlier version may still be running after an
-//! update, so what is here can gain names, but not change them.
+//! A connection begins with [`hello`], the server's [`challenge`] and a [`proof`] (see
+//! [`greeting`](crate::greeting)). After them come MCP's own messages and the hub's methods
+//! ([`HubMethod`]). Servers of an earlier version may still be running after an update, so what is
+//! here can gain names, but not change them.
 
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -43,18 +44,62 @@ impl HubMethod {
     }
 }
 
-/// A connection's first line.
-pub fn hello(token: &str) -> Value {
+/// A connection's first line: a number made up for it.
+pub fn hello(number: &str) -> Value {
+    json!({ "hub": "hello", "v": 2, "number": number })
+}
+
+/// The first line up to version 1.3.0: the token those programs know.
+pub fn earlier_hello(token: &str) -> Value {
     json!({ "hub": "hello", "token": token, "v": 1 })
 }
 
-/// The token a connection's first line presents, if it is a [`hello`].
-pub fn token_of(hello: &Value) -> Option<&str> {
-    hello.get("hub").filter(|hub| *hub == "hello")?;
-    hello.get("token")?.as_str()
+/// What a connection's first line presents.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Hello<'a> {
+    /// [`hello`]'s number.
+    Number(&'a str),
+    /// The token, as up to version 1.3.0.
+    Earlier { token: &'a str },
 }
 
-/// The server's whole answer to a first line without the hub token.
+/// A first line, if it is one.
+pub fn hello_of(line: &Value) -> Option<Hello<'_>> {
+    line.get("hub").filter(|hub| *hub == "hello")?;
+    let text = |name: &str| line.get(name).and_then(Value::as_str);
+    text("number").map(Hello::Number).or_else(|| text("token").map(|token| Hello::Earlier { token }))
+}
+
+/// The server's answer to [`hello`].
+pub fn challenge(number: &str, proof: &str) -> Value {
+    json!({ "hub": "challenge", "number": number, "proof": proof })
+}
+
+/// What a [`challenge`] says.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Challenge<'a> {
+    pub number: &'a str,
+    pub proof: &'a str,
+}
+
+/// An answer, if it is a [`challenge`].
+pub fn challenge_of(answer: &Value) -> Option<Challenge<'_>> {
+    answer.get("hub").filter(|hub| *hub == "challenge")?;
+    Some(Challenge { number: answer.get("number")?.as_str()?, proof: answer.get("proof")?.as_str()? })
+}
+
+/// The second line of who connects.
+pub fn proof(proof: &str) -> Value {
+    json!({ "hub": "proof", "proof": proof })
+}
+
+/// A second line's proof, if it is one.
+pub fn proof_of(line: &Value) -> Option<&str> {
+    line.get("hub").filter(|hub| *hub == "proof")?;
+    line.get("proof")?.as_str()
+}
+
+/// The server's last word to who hasn't shown that it has the hub's token.
 pub const DENIED: &str = r#"{"hub":"denied"}"#;
 
 /// Whether an answer is [`DENIED`].
@@ -137,7 +182,10 @@ mod tests {
     #[test]
     fn what_goes_over_the_connection_is_spelled_as_ever() {
         assert_eq!(HubMethod::ALL.map(HubMethod::as_str), ["hub/status", "hub/shutdown", "hub/closeLibrary", "hub/workspace"]);
-        assert_eq!(hello("abc").to_string(), r#"{"hub":"hello","token":"abc","v":1}"#);
+        assert_eq!(earlier_hello("abc").to_string(), r#"{"hub":"hello","token":"abc","v":1}"#);
+        assert_eq!(hello("12").to_string(), r#"{"hub":"hello","v":2,"number":"12"}"#);
+        assert_eq!(challenge("12", "ab").to_string(), r#"{"hub":"challenge","number":"12","proof":"ab"}"#);
+        assert_eq!(proof("ab").to_string(), r#"{"hub":"proof","proof":"ab"}"#);
         assert_eq!(DENIED, r#"{"hub":"denied"}"#);
         assert_eq!(initialized().to_string(), r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
         assert_eq!(
@@ -150,12 +198,20 @@ mod tests {
 
     #[test]
     fn a_first_line_and_its_refusal_are_told_from_anything_else() {
-        assert_eq!(token_of(&hello("abc")), Some("abc"));
+        assert_eq!(hello_of(&hello("12")), Some(Hello::Number("12")));
+        assert_eq!(hello_of(&earlier_hello("abc")), Some(Hello::Earlier { token: "abc" }));
         for other in [json!({ "hub": "bye", "token": "abc" }), json!({ "token": "abc" }), json!({ "hub": "hello" }), json!({ "hub": "hello", "token": 1 })] {
-            assert_eq!(token_of(&other), None, "{other}");
+            assert_eq!(hello_of(&other), None, "{other}");
+        }
+        assert_eq!(challenge_of(&challenge("12", "ab")), Some(Challenge { number: "12", proof: "ab" }));
+        assert_eq!(proof_of(&proof("ab")), Some("ab"));
+        for other in
+            [hello("12"), json!({ "hub": "challenge", "number": "12" }), json!({ "hub": "proof", "proof": 1 }), json!({ "proof": "ab", "number": "12" })]
+        {
+            assert_eq!((challenge_of(&other), proof_of(&other)), (None, None), "{other}");
         }
         assert!(is_denied(&serde_json::from_str(DENIED).unwrap()));
-        assert!(!is_denied(&hello("abc")));
+        assert!(!is_denied(&hello("12")) && !is_denied(&challenge("12", "ab")));
         assert_eq!(listed(&json!(list_id("tools/list"))), Some("tools/list"));
         assert_eq!(listed(&json!("hub-init")), None);
         assert_eq!(listed(&json!(7)), None);

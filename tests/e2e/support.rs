@@ -4,6 +4,8 @@
 
 use crate::common::{install_dir, isolate, once_let_go_of};
 use crate::engine;
+use crafthub::greeting::{self, Greeting};
+use crafthub::protocol;
 use crafthub::sync::lock;
 use serde_json::{json, Value};
 use std::collections::{HashSet, VecDeque};
@@ -211,6 +213,34 @@ impl Drop for Program {
             let _ = thread.join();
         }
     }
+}
+
+/// The token of the hub in this folder.
+fn token_in(home: &Path) -> Option<String> {
+    fs::read_to_string(home.join("access-token")).ok().map(|token| token.trim().to_string())
+}
+
+/// Greets the server at the other end as the hub's programs do. Returns whether it has the token
+/// too, and has been shown that this side does.
+pub fn greet(token: &str, reader: &mut impl BufRead, mut stream: &TcpStream) -> bool {
+    let port = stream.peer_addr().expect("where it is connected").port();
+    let greeting = Greeting::to(port).expect("a number for the connection");
+    let mut send = |line: Value| stream.write_all(format!("{line}\n").as_bytes()).is_ok();
+    if !send(greeting.hello()) {
+        return false;
+    }
+    let mut said = String::new();
+    let said = reader.read_line(&mut said).ok().and_then(|_| serde_json::from_str::<Value>(&said).ok());
+    let answer = said.as_ref().and_then(protocol::challenge_of).and_then(|server| greeting.answer(token, &server));
+    answer.is_some_and(send)
+}
+
+/// Greets who has connected to a program of the test's own as a server of the hub in this folder
+/// does. Returns what it goes on to say, once it is let in.
+pub fn let_in(home: &Path, connection: &TcpStream) -> Option<BufReader<TcpStream>> {
+    let port = connection.local_addr().ok()?.port();
+    let mut said = BufReader::new(connection.try_clone().ok()?);
+    greeting::let_in(&mut said, &mut &*connection, port, &token_in(home)?, |_| false).then_some(said)
 }
 
 /// The child an engine with this process id wrote down since its latest start, in the stand-in
@@ -674,10 +704,10 @@ impl TestHub {
 
     /// The hub token, once a server or a bridge has made it.
     pub fn token(&self) -> Option<String> {
-        fs::read_to_string(self.home.join("token")).ok().map(|token| token.trim().to_string())
+        token_in(&self.home)
     }
 
-    /// A connection to the server on the port that has presented the token, as the panel opens one.
+    /// A connection to the server on the port that it has let in, as the panel opens one.
     pub fn hub_connection(&self, port: u16) -> Option<Raw> {
         let token = self.token()?;
         // Only on Windows does connecting to a port nobody has take long. Elsewhere there is no look
@@ -686,8 +716,7 @@ impl TestHub {
             return None;
         }
         let mut raw = Raw::open(port)?;
-        raw.send(&json!({ "hub": "hello", "token": token, "v": 1 }));
-        Some(raw)
+        raw.greet(&token).then_some(raw)
     }
 
     /// What the server on the port says it is doing (`hub/status`); `None` when none answers.
@@ -912,6 +941,11 @@ impl Raw {
         // Each line goes out at once, as the hub's own connections send them.
         stream.set_nodelay(true).ok()?;
         Some(Raw { reader: BufReader::new(stream.try_clone().ok()?), stream })
+    }
+
+    /// As [`greet`].
+    pub fn greet(&mut self, token: &str) -> bool {
+        greet(token, &mut self.reader, &self.stream)
     }
 
     pub fn send(&mut self, message: &Value) {
