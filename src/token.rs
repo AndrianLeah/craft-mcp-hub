@@ -1,10 +1,10 @@
-//! The token every connection to a hub server must present first, and the ones the live servers
-//! share with their desktop apps.
+//! The token that both ends of a connection to a hub server must have (see
+//! [`greeting`](crate::greeting)), and the ones the live servers share with their desktop apps.
 //!
 //! The servers listen on 127.0.0.1, which any local program can reach, and a web page can make a
 //! browser post to it. The token (a file only this user can read) keeps both out.
 
-use crate::{files, lock, paths};
+use crate::{files, greeting, lock, paths};
 use std::fmt::Display;
 use std::fs;
 use std::path::Path;
@@ -26,19 +26,6 @@ pub fn load() -> Result<&'static str, String> {
     Ok(TOKEN.get_or_init(|| token))
 }
 
-/// The hub's token, or nothing, which no server takes, when it can't be read or kept.
-pub fn get() -> &'static str {
-    load().unwrap_or_default()
-}
-
-/// Whether `candidate` is the hub token. Every byte is compared whatever the outcome, so how long
-/// the comparison takes says nothing about how much of a guess was right.
-pub fn matches(candidate: &str) -> bool {
-    let Ok(token) = load() else { return false };
-    let (token, candidate) = (token.as_bytes(), candidate.as_bytes());
-    token.len() == candidate.len() && token.iter().zip(candidate).fold(0u8, |diff, (a, b)| diff | (a ^ b)) == 0
-}
-
 /// The token in `file`: 64 hex characters, made and kept there, for this user only, when it holds
 /// none. Programs that start together all find it missing, or cut short: one of them makes it, under
 /// a lock, and they all return the one on disk.
@@ -55,12 +42,13 @@ pub fn load_or_create(file: &Path) -> Result<String, String> {
     }
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|e| failed(&e))?;
-    let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let token = greeting::hex(&bytes);
     files::write_private(file, token.as_bytes()).map_err(|e| failed(&e))?;
     Ok(token)
 }
 
-fn read(file: &Path) -> Option<String> {
+/// The token in `file`, if it holds one.
+pub(crate) fn read(file: &Path) -> Option<String> {
     let text = fs::read_to_string(file).ok()?;
     let token = text.trim();
     (token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit())).then(|| token.to_string())

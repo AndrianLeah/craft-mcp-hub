@@ -69,14 +69,16 @@ pub fn hub_home() -> PathBuf {
 /// The name of everything the hub keeps in its folder: what uninstalling deletes there. Each has
 /// its path from a function below; the ones beside another (a lock, a signature, a file being
 /// written) are listed too. The languages people add (`lang`) are theirs.
-pub const HUB_FILES: [&str; 16] = [
+pub const HUB_FILES: [&str; 17] = [
     "config.toml",
     "config.lock",
     // The settings' lock up to 1.2.2: while it is there, a program of then left open waits.
     "config.toml.lock",
     "clients.lock",
-    "token",
+    "access-token",
     "token.lock",
+    // The token up to 1.3.0.
+    "token",
     "logs",
     "backup",
     "catalog.toml",
@@ -110,6 +112,11 @@ pub fn clients_lock() -> PathBuf {
 }
 
 pub fn token_file() -> PathBuf {
+    own("access-token")
+}
+
+/// The token of the programs up to version 1.3.0 (see [`earlier`](crate::earlier)).
+pub fn earlier_token_file() -> PathBuf {
     own("token")
 }
 

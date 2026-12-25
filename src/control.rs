@@ -1,9 +1,10 @@
 //! Talking to a hub server from outside: is it up, what is it doing, start it, stop it.
 
 use crate::connection::Connection;
+use crate::greeting::Greeting;
 use crate::protocol::{self, HubMethod, MCP_VERSION, ONCE};
 pub use crate::status::{ChatStatus, EngineState, EngineStatus, LiveStatus, ProgramStatus, Status, WorkspaceStatus};
-use crate::{logger, paths, proc, rpc, token, VERSION};
+use crate::{earlier, logger, paths, proc, rpc, token, VERSION};
 use serde_json::{json, Map, Value};
 use std::fmt;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
@@ -47,6 +48,9 @@ pub enum Stranger {
     System,
     /// A hub server started from another hub folder, which doesn't take this one's token.
     OtherHub,
+    /// It answers as the servers up to version 1.3.0 do, and can't be told to be one of this hub's
+    /// (see [`earlier`]).
+    Earlier,
     /// Something that isn't a hub server.
     Program,
 }
@@ -58,6 +62,7 @@ impl fmt::Display for Stranger {
             Stranger::Silent => f.write_str("a program that does not answer"),
             Stranger::System => f.write_str("the system, which keeps it for itself"),
             Stranger::OtherHub => f.write_str("a hub server started from another hub folder (its token differs)"),
+            Stranger::Earlier => f.write_str("what looks like a hub server from before an update (close it, or restart the computer)"),
             Stranger::Program => f.write_str("another program"),
         }
     }
@@ -90,10 +95,14 @@ const LONGEST_ANSWER: usize = 32 << 20;
 enum Unanswered {
     /// It didn't come in time.
     Silence,
-    /// The connection closed.
+    /// The connection closed, or there was none.
     Closed,
     /// What came isn't what a hub server says.
     Gibberish,
+    /// It hasn't shown that it has this hub's token.
+    NotOurs,
+    /// Nor that it is a server of this hub's from before an update, which is what it answers as.
+    Earlier,
 }
 
 pub struct Conn {
@@ -102,11 +111,44 @@ pub struct Conn {
 }
 
 impl Conn {
-    /// Connects to the server on the port and presents the hub token.
-    pub fn open(port: u16, timeout: Duration) -> Option<Conn> {
-        let stream = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), timeout).ok()?;
-        let mut conn = Conn::over(stream);
-        conn.send_line(&protocol::hello(token::get()).to_string()).then_some(conn)
+    /// Connects to the server on the port, which has `within` to take the connection. `None` when it
+    /// doesn't, or when it isn't a server of this hub.
+    pub fn open(port: u16, within: Duration) -> Option<Conn> {
+        Conn::greeted(port, within, Instant::now() + ANSWER).ok()
+    }
+
+    /// As [`Conn::open`], telling why there is none. It has until `deadline` to say who it is.
+    fn greeted(port: u16, within: Duration, deadline: Instant) -> Result<Conn, Unanswered> {
+        // (Whoever is to say why there is no token has done so.)
+        let (Ok(token), Some(greeting)) = (token::load(), Greeting::to(port)) else { return Err(Unanswered::Silence) };
+        let mut conn = Conn::to(port, within)?;
+        if !conn.send_line(&greeting.hello().to_string()) {
+            return Err(Unanswered::Closed);
+        }
+        let said = conn.read_line_by(deadline)?;
+        let said: Value = serde_json::from_str(&said).map_err(|_| Unanswered::Gibberish)?;
+        if protocol::is_denied(&said) {
+            return Conn::to_earlier(port, within);
+        }
+        let server = protocol::challenge_of(&said).ok_or(Unanswered::Gibberish)?;
+        let answer = greeting.answer(token, &server).ok_or(Unanswered::NotOurs)?;
+        let _ = conn.reader.get_ref().set_read_timeout(None);
+        conn.send_line(&answer.to_string()).then_some(conn).ok_or(Unanswered::Closed)
+    }
+
+    /// Connects to a server of version 1.3.0 or earlier, if it is one that has the port.
+    fn to_earlier(port: u16, within: Duration) -> Result<Conn, Unanswered> {
+        let mut conn = Conn::to(port, within)?;
+        let token = earlier::token().ok_or(Unanswered::NotOurs)?;
+        if !earlier::server_has(port) {
+            return Err(Unanswered::Earlier);
+        }
+        conn.send_line(&protocol::earlier_hello(&token).to_string()).then_some(conn).ok_or(Unanswered::Closed)
+    }
+
+    fn to(port: u16, within: Duration) -> Result<Conn, Unanswered> {
+        let stream = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), within);
+        stream.map(Conn::over).map_err(|_| Unanswered::Closed)
     }
 
     fn over(stream: TcpStream) -> Conn {
@@ -132,7 +174,8 @@ impl Conn {
     }
 
     /// Sends a request and returns its answer, skipping anything else that arrives meanwhile.
-    /// `None` when no answer comes within `timeout`, which is for the whole of it. A refused token comes back as [`protocol::DENIED`].
+    /// `None` when no answer comes within `timeout`, which is for the whole of it. A server that
+    /// doesn't let it in says [`protocol::DENIED`].
     pub fn call(&mut self, id: &str, method: &str, params: Option<Value>, timeout: Duration) -> Option<Value> {
         self.exchange(id, method, params, timeout).ok()
     }
@@ -272,13 +315,17 @@ fn on_port(port: u16, wait: Duration) -> Option<Result<Box<Status>, Stranger>> {
             Err(e) if e.kind() == ErrorKind::PermissionDenied && !listens(port) => return Some(Err(Stranger::System)),
             Err(_) => {}
         }
-        let Some(mut conn) = Conn::open(port, Duration::from_millis(700)) else { continue };
-        let answer = match conn.exchange("hub-status", HubMethod::Status.as_str(), None, wait) {
+        let deadline = Instant::now() + wait;
+        let asked = Conn::greeted(port, Duration::from_millis(700), deadline)
+            .and_then(|mut conn| conn.exchange("hub-status", HubMethod::Status.as_str(), None, deadline.saturating_duration_since(Instant::now())));
+        let answer = match asked {
             Ok(answer) if protocol::is_denied(&answer) => return Some(Err(Stranger::OtherHub)),
             Ok(answer) => answer,
             Err(Unanswered::Closed) => continue,
             Err(Unanswered::Silence) => break,
             Err(Unanswered::Gibberish) => return Some(Err(Stranger::Program)),
+            Err(Unanswered::NotOurs) => return Some(Err(Stranger::OtherHub)),
+            Err(Unanswered::Earlier) => return Some(Err(Stranger::Earlier)),
         };
         return match answer.get("result").cloned().and_then(|result| serde_json::from_value::<Status>(result).ok()) {
             Some(status) if !status.app.is_empty() => Some(Ok(Box::new(status))),
@@ -375,16 +422,16 @@ fn wait_for_server(app: &str, port: u16, mut started: proc::Detached, wait: Dura
     Err(StartError::TooSlow { port, seconds: wait.as_secs(), log: log.to_path_buf() })
 }
 
-/// What has an app's port says nothing for as long as the app's server may need to say who it is: it
-/// may be that server, or another program.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NoWord;
+/// What has an app's port may be the app's server, or another program: it says nothing for as long
+/// as the server may need to say who it is ([`Stranger::Silent`]), or can't be told ([`Stranger::Earlier`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoWord(pub Stranger);
 
 /// Whether the app's server runs.
 pub fn runs(app: &str, port: u16) -> Result<bool, NoWord> {
     match settled_occupant(app, port, ANSWER) {
         Occupant::Ours(_) => Ok(true),
-        Occupant::Other(Stranger::Silent) => Err(NoWord),
+        Occupant::Other(by @ (Stranger::Silent | Stranger::Earlier)) => Err(NoWord(by)),
         Occupant::Free | Occupant::Other(_) => Ok(false),
     }
 }
@@ -393,12 +440,12 @@ pub fn runs(app: &str, port: u16) -> Result<bool, NoWord> {
 pub fn shutdown(app: &str, port: u16) -> Result<(), NoWord> {
     let running = match settled_occupant(app, port, ANSWER) {
         Occupant::Ours(running) => running,
-        Occupant::Other(Stranger::Silent) => return Err(NoWord),
+        Occupant::Other(by @ (Stranger::Silent | Stranger::Earlier)) => return Err(NoWord(by)),
         Occupant::Free | Occupant::Other(_) => return Ok(()),
     };
     // While it is there: its number may be another program's once it has ended.
     let server = proc::Seen::now(running.pid);
-    if let Some(mut conn) = Conn::open(port, Duration::from_millis(700)) {
+    if let Ok(mut conn) = Conn::greeted(port, Duration::from_millis(700), Instant::now() + Duration::from_secs(3)) {
         conn.call("hub-stop", HubMethod::Shutdown.as_str(), None, Duration::from_secs(3));
     }
     if freed(port, STOPS_WITHIN) {
@@ -562,6 +609,7 @@ fn checking(app: &str, port: u16) -> Result<(Conn, Map<String, Value>), CheckErr
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::greeting;
     use crate::rpc::read_line;
     use crate::testing::{once_let_go_of, Folder};
     use std::sync::mpsc;
@@ -705,6 +753,87 @@ mod tests {
         port
     }
 
+    /// A program on a port of its own that does `with` each connection what it likes.
+    fn program(with: impl Fn(TcpStream) + Send + Sync + 'static) -> u16 {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let with = std::sync::Arc::new(with);
+        thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let with = with.clone();
+                thread::spawn(move || with(stream));
+            }
+        });
+        port
+    }
+
+    /// Whatever it answers, all it ever hears is the number made up for the connection.
+    #[test]
+    fn a_program_that_isnt_a_hub_server_hears_nothing_of_the_token() {
+        let made_up = protocol::challenge(&"a".repeat(64), &"b".repeat(64)).to_string();
+        let answers: [(&str, Stranger); 5] = [
+            (protocol::DENIED, Stranger::OtherHub),
+            (&made_up, Stranger::OtherHub),
+            (r#"{"jsonrpc":"2.0","id":"hub-status","result":{"app":"fake"}}"#, Stranger::Program),
+            ("HTTP/1.1 400 Bad Request", Stranger::Program),
+            ("", Stranger::Silent),
+        ];
+        for (answer, stranger) in answers {
+            let (heard, all) = mpsc::channel();
+            let says = answer.to_string();
+            let port = program(move |stream| {
+                let mut lines = BufReader::new(stream.try_clone().unwrap());
+                while let Some(line) = read_line(&mut lines) {
+                    let _ = heard.send(line);
+                    if !says.is_empty() {
+                        let _ = (&stream).write_all(&rpc::framed(&says));
+                    }
+                }
+            });
+            // Long enough for a busy computer, when an answer is to come.
+            let within = Duration::from_secs(if answer.is_empty() { 2 } else { 60 });
+            assert_eq!(occupant_within("fake", port, within), Occupant::Other(stranger), "{answer}");
+            let heard: Vec<String> = all.try_iter().collect();
+            assert!(!heard.is_empty(), "{answer}");
+            for line in heard {
+                let said: Value = serde_json::from_str(&line).unwrap();
+                assert!(matches!(protocol::hello_of(&said), Some(protocol::Hello::Number(_))), "{answer}: it heard {line}");
+                assert!(!line.contains(token::load().unwrap()), "{answer}: it heard {line}");
+            }
+        }
+    }
+
+    /// The server's answer is the right one, for its own port: nobody gets in through the other.
+    #[test]
+    fn a_program_that_passes_everything_on_to_a_server_on_another_port_is_no_way_in() {
+        let (let_in, entered) = mpsc::channel();
+        let server = |port: u16, let_in: mpsc::Sender<bool>| {
+            move |stream: TcpStream| {
+                let mut lines = BufReader::new(stream.try_clone().unwrap());
+                let _ = let_in.send(greeting::let_in(&mut lines, &mut &stream, port, token::load().unwrap(), |_| false));
+            }
+        };
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let theirs = listener.local_addr().unwrap().port();
+        let serve = server(theirs, let_in);
+        thread::spawn(move || listener.incoming().flatten().for_each(serve));
+        let between = program(move |client| {
+            let Ok(server) = TcpStream::connect((Ipv4Addr::LOCALHOST, theirs)) else { return };
+            let (mut from_client, mut to_server) = (client.try_clone().unwrap(), server.try_clone().unwrap());
+            thread::spawn(move || {
+                let _ = std::io::copy(&mut from_client, &mut to_server);
+                let _ = to_server.shutdown(Shutdown::Both);
+            });
+            let _ = std::io::copy(&mut &server, &mut &client);
+            let _ = client.shutdown(Shutdown::Both);
+        });
+        assert!(Conn::open(between, Duration::from_secs(60)).is_none());
+        assert!(!entered.recv_timeout(Duration::from_secs(60)).unwrap(), "the server let it in");
+        // Straight to it, the way is open.
+        assert!(Conn::open(theirs, Duration::from_secs(60)).is_some());
+        assert!(entered.recv_timeout(Duration::from_secs(60)).unwrap());
+    }
+
     /// The look another part of the hub took at the port, or a server that was just stopping.
     #[test]
     fn what_lets_go_of_the_port_without_a_word_does_not_have_it() {
@@ -722,8 +851,7 @@ mod tests {
             for stream in listener.incoming().flatten() {
                 thread::spawn(move || {
                     let mut asked = BufReader::new(stream.try_clone().unwrap());
-                    let _token = read_line(&mut asked);
-                    if read_line(&mut asked).is_some() {
+                    if greeting::let_in(&mut asked, &mut &stream, port, token::load().unwrap(), |_| false) && read_line(&mut asked).is_some() {
                         thread::sleep(GLANCE + Duration::from_millis(1500));
                         let _ = (&stream).write_all(&rpc::framed(&json!({ "id": "hub-status", "result": { "app": "fake" } }).to_string()));
                     }

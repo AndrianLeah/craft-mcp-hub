@@ -63,7 +63,7 @@ fn turning_an_app_off_stops_its_server() {
 /// A request over a connection of its own, without the bridge and without initializing.
 fn raw_request(port: u16, token: &str, request: Value) -> Value {
     let mut raw = Raw::open(port).expect("the server takes connections");
-    raw.send(&json!({ "hub": "hello", "token": token, "v": 1 }));
+    assert!(raw.greet(token), "the server lets it in");
     raw.send(&request);
     raw.answer(&request["id"]).expect("an answer")
 }

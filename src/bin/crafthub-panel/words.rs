@@ -149,6 +149,7 @@ fn used_by(who: &Stranger) -> String {
         Stranger::Silent => tr!("by a program that does not answer"),
         Stranger::System => tr!("by the system, which keeps it for itself"),
         Stranger::OtherHub => tr!("by a hub server started from another hub folder (its token differs)"),
+        Stranger::Earlier => tr!("by what looks like a hub server from before an update (close it, or restart the computer)"),
         Stranger::Program => tr!("by another program"),
     }
 }
@@ -443,8 +444,11 @@ fn problem(problem: &Problem) -> String {
         Problem::Client(why) => client_error(why),
         Problem::OldPlace(why) => tr!("your apps may still be where they were: {why}", why = client_error(why)),
         Problem::Description(why) => description_error(why),
-        Problem::MayRun { app, port } => {
+        Problem::MayRun { app, port, by: Stranger::Silent } => {
             tr!("The {name} server may still run as it was: the program on port {port} does not answer.", name = app, port = port)
+        }
+        Problem::MayRun { app, port, by } => {
+            tr!("The {name} server may still run as it was: port {port} is used {by}.", name = app, port = port, by = used_by(by))
         }
         Problem::EngineFailed { app, why } => tr!("The server is up, but the {name} engine does not start: {why}", name = app, why = why),
         Problem::NoServer(why) => no_start(why),
@@ -590,8 +594,8 @@ mod tests {
     }
 
     /// Whoever can have a port.
-    fn everyone() -> [Stranger; 5] {
-        [Stranger::App(owned("wordcraft")), Stranger::Silent, Stranger::System, Stranger::OtherHub, Stranger::Program]
+    fn everyone() -> [Stranger; 6] {
+        [Stranger::App(owned("wordcraft")), Stranger::Silent, Stranger::System, Stranger::OtherHub, Stranger::Earlier, Stranger::Program]
     }
 
     /// Every explanation of a state but what an engine says itself.
@@ -800,7 +804,8 @@ mod tests {
             Problem::OwnProfile { id: id() },
             Problem::NoProfile { like: owned("fork") },
             Problem::NoPort { id: id() },
-            Problem::MayRun { app: app(), port: 7801 },
+            Problem::MayRun { app: app(), port: 7801, by: Stranger::Silent },
+            Problem::MayRun { app: app(), port: 7801, by: Stranger::Earlier },
             Problem::NoClient,
             Problem::EngineFailed { app: app(), why: owned("no licence") },
             Problem::NoFile(owned("D:/x")),

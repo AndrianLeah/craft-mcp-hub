@@ -70,6 +70,9 @@ fn uninstall_with_settings_that_cant_be_read_still_cleans_the_clients() {
     let broken = fs::read(&file).unwrap();
     fs::create_dir_all(hub.home.join("logs")).unwrap();
     fs::write(hub.home.join("logs").join("photocraft.log"), "a line").unwrap();
+    // What a version up to 1.3.0 kept. Not a token: the apps have their usual ports here, where whoever
+    // runs the tests may have a hub of such a version, and its servers could then be this one's.
+    fs::write(hub.home.join("token"), "a token").unwrap();
 
     // What the person is asked to agree to is what is done.
     let plan = hub.run_failing(&["uninstall"]);
@@ -82,7 +85,7 @@ fn uninstall_with_settings_that_cant_be_read_still_cleans_the_clients() {
     assert_eq!(fs::read(&file).unwrap(), broken, "{said}");
     assert!(said.contains(&format!("{} can't be read: ", file.display())) && said.contains("it may name custom apps still in an AI client"), "{said}");
     assert!(said.contains("Uninstalled, except for what is listed above."), "{said}");
-    for name in ["logs", "backup", "token", "config.lock"] {
+    for name in ["logs", "backup", "access-token", "token", "config.lock"] {
         assert!(!hub.home.join(name).exists(), "{name} is still there");
     }
 }

@@ -5,9 +5,11 @@
 
 use crate::scenarios::Test;
 use crate::support::{
-    content, echo_once_back, initialize_request, kill_hard, let_go_of, listen_on, log, port_in_use, server_starts, use_test_client, wait_for, wait_gone,
-    Process, Program, Session, TestHub, DEADLINE,
+    content, echo_once_back, greet, initialize_request, kill_hard, let_go_of, let_in, listen_on, log, port_in_use, server_starts, use_test_client, wait_for,
+    wait_gone, Process, Program, Session, TestHub, DEADLINE,
 };
+use crafthub::greeting::Greeting;
+use crafthub::protocol;
 use serde_json::{json, Value};
 use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
@@ -38,7 +40,7 @@ pub const ALL: &[Test] = &[
     ("a_session_that_leaves_mid_request_leaves_nothing_pending", a_session_that_leaves_mid_request_leaves_nothing_pending),
     ("a_session_that_stops_reading_is_disconnected_and_the_others_carry_on", a_session_that_stops_reading_is_disconnected_and_the_others_carry_on),
     ("lines_that_are_not_json_get_a_parse_error_and_the_connection_goes_on", lines_that_are_not_json_get_a_parse_error_and_the_connection_goes_on),
-    ("a_hello_past_the_limit_is_refused_even_with_the_right_token", a_hello_past_the_limit_is_refused_even_with_the_right_token),
+    ("a_greeting_past_the_limit_is_refused_even_with_the_right_token", a_greeting_past_the_limit_is_refused_even_with_the_right_token),
     ("a_connection_that_never_shows_the_token_is_let_go", a_connection_that_never_shows_the_token_is_let_go),
     ("the_doctor_reports_a_stopped_app", the_doctor_reports_a_stopped_app),
     ("the_doctor_checks_a_running_app_end_to_end", the_doctor_checks_a_running_app_end_to_end),
@@ -67,10 +69,10 @@ impl Wire {
         Wire { reader: BufReader::new(stream.try_clone().unwrap()), stream }
     }
 
-    /// A connection that has presented the hub token.
+    /// A connection the server has let in.
     fn hello(hub: &TestHub, port: u16) -> Wire {
         let mut wire = Wire::open(port);
-        wire.send(&json!({ "hub": "hello", "token": hub.token().expect("the hub has a token"), "v": 1 }));
+        assert!(greet(&hub.token().expect("the hub has a token"), &mut wire.reader, &wire.stream), "the server lets it in");
         wire
     }
 
@@ -139,7 +141,7 @@ fn a_token_file_cut_short_is_replaced_and_everything_connects() {
 /// a new token in its place and the others read it.
 fn connects_on_a_broken_token_file(name: &str, broken: &str) {
     let hub = TestHub::new(name);
-    let file = hub.home.join("token");
+    let file = hub.home.join("access-token");
     fs::write(&file, broken).unwrap();
     #[cfg(unix)]
     {
@@ -180,7 +182,7 @@ fn connects_on_a_broken_token_file(name: &str, broken: &str) {
 fn bridges_that_start_together_on_a_broken_token_file_all_connect() {
     for round in 1..=3 {
         let hub = TestHub::new(&format!("bridges_that_start_together_on_a_broken_token_file_all_connect-{round}"));
-        fs::write(hub.home.join("token"), "").unwrap();
+        fs::write(hub.home.join("access-token"), "").unwrap();
         let apps: Vec<String> = (1..=8).map(|n| format!("app{n}")).collect();
         for app in &apps {
             hub.add_app(app);
@@ -200,8 +202,8 @@ fn a_token_that_cant_be_kept_is_said_and_nothing_waits_for_it() {
     let hub = TestHub::new("a_token_that_cant_be_kept_is_said_and_nothing_waits_for_it");
     let port = hub.add_app("fake");
     // A folder in its place can be neither read nor replaced.
-    let _ = fs::remove_file(hub.home.join("token"));
-    fs::create_dir(hub.home.join("token")).unwrap();
+    let _ = fs::remove_file(hub.home.join("access-token"));
+    fs::create_dir(hub.home.join("access-token")).unwrap();
     let _listening = listen_on(port);
     let listed = hub.run(&["list"]);
     assert!(listed.contains("fake"), "{listed}");
@@ -449,11 +451,10 @@ fn a_server_whose_port_is_another_programs_gives_up_on_it() {
 fn a_server_slow_to_answer_is_still_the_apps_own() {
     let hub = TestHub::new("a_server_slow_to_answer_is_still_the_apps_own");
     let port = hub.add_app("fake");
-    let _slow = Program::on(port, |connection| {
-        let mut lines = BufReader::new(connection.try_clone().expect("a second handle")).lines().map_while(Result::ok);
-        // The token, then what is asked.
-        lines.next();
-        for line in lines {
+    let home = hub.home.clone();
+    let _slow = Program::on(port, move |connection| {
+        let Some(asked) = let_in(&home, &connection) else { return };
+        for line in asked.lines().map_while(Result::ok) {
             let asked: Value = serde_json::from_str(&line).expect("the hub speaks JSON");
             let result = match asked["method"].as_str().unwrap_or_default() {
                 "hub/status" => {
@@ -712,17 +713,31 @@ fn lines_that_are_not_json_get_a_parse_error_and_the_connection_goes_on() {
 /// Before the token, the server reads at most a few kilobytes: a first line past that is refused
 /// even with the right token in it, and one with no end isn't kept in memory. Neither hurts the
 /// server.
-fn a_hello_past_the_limit_is_refused_even_with_the_right_token() {
-    let hub = TestHub::new("a_hello_past_the_limit_is_refused_even_with_the_right_token");
+fn a_greeting_past_the_limit_is_refused_even_with_the_right_token() {
+    let hub = TestHub::new("a_greeting_past_the_limit_is_refused_even_with_the_right_token");
     let port = hub.add_app("fake");
     let mut a = hub.connect("fake");
     a.initialize("client-a");
     let server = hub.status(port).expect("the server answers")["pid"].clone();
     let token = hub.token().expect("the hub has a token");
 
-    // The right token, in a line longer than the limit: not read whole, so not taken.
+    // The right first line, longer than the limit: not read whole, so not taken.
+    let padded = |mut line: Value| {
+        line["padding"] = json!("x".repeat(5000));
+        line
+    };
+    let greeting = Greeting::to(port).expect("a number for the connection");
     let mut long = Wire::open(port);
-    long.send(&json!({ "hub": "hello", "token": token, "v": 1, "padding": "x".repeat(5000) }));
+    long.send(&padded(greeting.hello()));
+    long.send(&ping("after"));
+    assert_eq!(long.read(), Some(json!({ "hub": "denied" })));
+    assert_eq!(long.read(), None);
+    // The right second one.
+    let mut long = Wire::open(port);
+    long.send(&greeting.hello());
+    let challenge = long.read().expect("the server's answer");
+    let proof = greeting.answer(&token, &protocol::challenge_of(&challenge).expect("its proof")).expect("the server has the token");
+    long.send(&padded(proof));
     long.send(&ping("after"));
     assert_eq!(long.read(), Some(json!({ "hub": "denied" })));
     assert_eq!(long.read(), None);
